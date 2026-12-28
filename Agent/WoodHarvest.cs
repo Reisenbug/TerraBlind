@@ -20,8 +20,10 @@ public interface IWoodHarvestWorld
 public static class WoodHarvest
 {
     public static async Task<JsonObject> Run(int wanted, string constraints, IWoodHarvestWorld world,
-        Func<JsonObject, CancellationToken, Task<string>> choose, CancellationToken token)
+        Func<JsonObject, CancellationToken, Task<string>> choose, CancellationToken token, int treesWanted = 0)
     {
+        if (choose == null && !string.IsNullOrWhiteSpace(constraints))
+            throw new ArgumentException("Constrained harvest requires a tree selector.", nameof(choose));
         var timer = Stopwatch.StartNew();
         var attempts = new Dictionary<string, int>();
         var initial = await world.Observe(token);
@@ -34,18 +36,25 @@ public static class WoodHarvest
             token.ThrowIfCancellationRequested();
             var scene = await world.Observe(token);
             gained = Math.Max(0, scene["wood"].GetValue<int>() - baseline);
-            if (gained >= wanted) { outcome = "enough"; break; }
+            if (treesWanted > 0 ? felled >= treesWanted : gained >= wanted) break;
             if (scene["error"] != null) { outcome = scene["error"].ToString(); break; }
             var trees = scene["trees"].AsArray().OfType<JsonObject>()
                 .Where(t => attempts.GetValueOrDefault(t["id"].ToString()) < 2).ToArray();
             if (trees.Length == 0) { outcome = "no_available_trees"; break; }
             scene["trees"] = new JsonArray(trees.Select(t => t.DeepClone()).ToArray());
             scene["wanted_additional_wood"] = wanted;
+            if (treesWanted > 0) scene["trees_remaining"] = treesWanted - felled;
             scene["gained"] = gained;
             scene["constraints"] = constraints;
             scene["last_failure"] = failure?.DeepClone();
-            string selected = await choose(scene, token);
-            decisions++;
+            string selected;
+            if (choose == null)
+                selected = trees.OrderBy(t => attempts.GetValueOrDefault(t["id"].ToString())).First()["id"].ToString();
+            else
+            {
+                selected = await choose(scene, token);
+                decisions++;
+            }
             if (selected == "stop") { outcome = "needs_agent_decision"; break; }
             var tree = trees.FirstOrDefault(t => t["id"].ToString() == selected)
                 ?? throw new InvalidOperationException("Jev 选择了不存在的树。");
@@ -67,7 +76,7 @@ public static class WoodHarvest
         }
         var final = await world.Observe(token);
         gained = Math.Max(0, final["wood"].GetValue<int>() - baseline);
-        if (gained >= wanted) outcome = "enough";
+        if (treesWanted > 0 ? felled >= treesWanted : gained >= wanted) outcome = "enough";
         return new JsonObject { ["outcome"] = outcome, ["wanted"] = wanted, ["gained"] = gained,
             ["trees_felled"] = felled, ["jev_calls"] = decisions, ["elapsed_ms"] = timer.ElapsedMilliseconds,
             ["last_failure"] = failure?.DeepClone() };
@@ -83,6 +92,7 @@ public sealed class WoodHarvestDecision
 
     public async Task<string> Choose(JsonObject scene, CancellationToken token)
     {
+        if (!Config.I.AgentDecisionEnabled) return "stop";
         var criteria = new JsonObject { ["stop"] = "没有候选符合玩家限制，或现有信息不足以安全继续，交还给上层 Agent。" };
         foreach (var tree in scene["trees"].AsArray().OfType<JsonObject>())
             criteria[tree["id"].ToString()] = tree.DeepClone();
@@ -99,7 +109,7 @@ public sealed class WoodHarvestDecision
         using var request = backend.Request(payload.ToJsonString());
         try
         {
-            using var response = await _http.SendAsync(request, token);
+            using var response = await backend.SendAsync(_http, request, token);
             if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"Wood harvest {backend.Provider} HTTP {(int)response.StatusCode}");
             var body = JsonNode.Parse(backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token)));
             string choice = body?["answers"]?["tree"]?["choice"]?.GetValue<string>();

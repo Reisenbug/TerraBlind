@@ -1,5 +1,6 @@
 using Microsoft.Xna.Framework;
 using System;
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using Terraria;
 
@@ -12,19 +13,92 @@ namespace TerraBlind
     // one DispatchPlan does. Window A* is still complete within its budget (not greedy), it can back up locally.
     public static class RecedingNav
     {
-        public static bool Active;
+        sealed class ActorState
+        {
+            public readonly WingTravel Flight = new();
+            public bool Active;
+            public string LastStop;
+            public bool AvoidPressurePlates;
+            public JsonObject PressurePlateStop;
+            public NavigationHazards hazards;
+            public NavigationHazards.Trap? disarming;
+            public int disarmSlot;
+            public int disarmPreviousSlot;
+            public uint disarmAt;
+            public bool retreating;
+            public bool approachingPlate;
+            public bool detourAfterMove;
+            public bool searchingAroundHazard;
+            public long hazardSearchStarted;
+            public string _waitOn = "";
+            public int _goalWx;
+            public Action RefreshLeader;
+            public int _goalWy;
+            public int _descentSteps;
+            public Mode _mode;
+            public bool _dryField;
+            public Dictionary<(int, int), int> _startupSurveyField;
+            public int? _toolReachBoost;
+            public int? _arrivalRadius;
+            public bool _braking;
+            public bool _standAlignmentTried;
+            public (int, int)? _lastFrom;
+            public (int, int)? _lastTarget;
+            public bool _haveLast;
+            public bool _lastPillar;
+            public float _lastLandPx;
+            public float _lastLandPy;
+            public readonly NavigationCycleGuard cycle = new();
+            public Terraria.IO.WorldFileData _cycleWorld;
+            public Player _cyclePlayer;
+            public int _lastEdgeContext;
+            public int _altered;
+            public volatile bool _rebuilding;
+            public (int, int) _offFieldCell = (int.MinValue, int.MinValue);
+            public int _offFieldTries;
+            public System.Threading.Tasks.Task<bool> fieldJob;
+            public int _fieldGeneration;
+            public ulong LastDrivenTick;
+            public long _startedAt;
+            public bool _startupWalkReported;
+            public bool _startupSegment;
+            public bool _openSurfaceFailed;
+            public (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
+            public Vector2 _attemptStart;
+            public int _attemptTerrain;
+            public int _noProgressSteps;
+            public uint _lastEdgeEvasionRevision;
+            public bool _preferPlacementFreeEdge;
+            public bool _failureRecoveryPending;
+            public bool _failureRecoveryTried;
+            public bool _cycleEscapePending;
+            public string _settlingRecoveryReason;
+            public long _cycleEscapeStartedAt;
+            public long _failureRecoveryStartedAt;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        public static ref bool Active => ref BotState.Active;
         // outcome of the last run, for the HTTP bridge: null while running/never-ran,
         // "done" | "walled_in" | "loop_unresolved" | "stopped" after it ends.
-        public static string LastStop;
-        static bool AvoidPressurePlates;
-        internal static JsonObject PressurePlateStop { get; private set; }
-        static NavigationHazards hazards;
-        static NavigationHazards.Trap? disarming;
-        static int disarmSlot, disarmPreviousSlot;
-        static uint disarmAt;
-        static bool retreating, approachingPlate, detourAfterMove, searchingAroundHazard;
-        static long hazardSearchStarted;
+        public static ref string LastStop => ref BotState.LastStop;
+        static ref bool AvoidPressurePlates => ref BotState.AvoidPressurePlates;
+        internal static JsonObject PressurePlateStop { get => BotState.PressurePlateStop; private set => BotState.PressurePlateStop = value; }
+        static ref NavigationHazards hazards => ref BotState.hazards;
+        static ref NavigationHazards.Trap? disarming => ref BotState.disarming;
+        static ref int disarmSlot => ref BotState.disarmSlot;
+        static ref int disarmPreviousSlot => ref BotState.disarmPreviousSlot;
+        static ref uint disarmAt => ref BotState.disarmAt;
+        static ref bool retreating => ref BotState.retreating;
+        static ref bool approachingPlate => ref BotState.approachingPlate;
+        static ref bool detourAfterMove => ref BotState.detourAfterMove;
+        static ref bool searchingAroundHazard => ref BotState.searchingAroundHazard;
+        static ref long hazardSearchStarted => ref BotState.hazardSearchStarted;
         internal static bool HazardRecoveryActive => disarming.HasValue || retreating || searchingAroundHazard;
+        internal static bool ExecutingSegmentInto(IReadOnlyDictionary<(int, int), int> field)
+            => Active && StateSpacePlanner.IsActive && _lastTarget is { } landing && field.ContainsKey(landing);
         internal static NavigationHazards.Trap[] HazardSnapshot => hazards?.Known;
         internal static bool TracksHazard(int x, int y, int type)
         {
@@ -39,33 +113,43 @@ namespace TerraBlind
             if (Active) hazards = new NavigationHazards(accepted);
         }
         const string Owner = "recede";
-        static string _waitOn = "";   // 上一次被谁挡的,变了才打日志
-        static int _goalWx, _goalWy;
-        static int _descentSteps;
+        static ref string _waitOn => ref BotState._waitOn;   // 上一次被谁挡的,变了才打日志
+        static ref int _goalWx => ref BotState._goalWx;
+        static ref int _goalWy => ref BotState._goalWy;
+        static ref int _descentSteps => ref BotState._descentSteps;
         // 三种目标语义:
         //   Snap。悬空目标掉到下面的地面,到达=人站在那格上。走路默认。
         //   Mine。不 snap,到达=目标格被挖空。挖矿:目标是岩石里的矿,身体(2x3)根本站不上去。
         //   Stand。不 snap,到达=人站在那格上。房址:目标本来就悬空,必须真站上去。
         // Reach = 目标悬空,站不上去也放不了东西,人挨着它伸手就算到
         public enum Mode { Snap, Mine, Stand, Reach }
-        static Mode _mode;
-        static int? _toolReachBoost;
+        static ref Mode _mode => ref BotState._mode;
+        static ref bool _dryField => ref BotState._dryField;
+        static ref Dictionary<(int, int), int> _startupSurveyField => ref BotState._startupSurveyField;
+        static ref int? _toolReachBoost => ref BotState._toolReachBoost;
+        static ref int? _arrivalRadius => ref BotState._arrivalRadius;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
+        internal static bool BreathableRoute => Active && _dryField;
+        internal static (int Cells, int MiningFrames) UpcomingExcavation(Player player)
+            => Active && FieldReady ? MazeWand.UpcomingExcavation(MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField),
+                StateSpacePlanner.StandCell(player.position.X, player.position.Y), (_goalWx, _goalWy)) : default;
+        internal static Player DisplayActor => Active ? _cyclePlayer : null;
         internal static string MovementWaitOwner => _waitOn;
         const float GoalDistPx = 24f;
         const float StandDistPx = 8f;    // 建房契约要求脚踩准那一格,±24px 会站到隔壁列
-        static bool _braking;   // 位置到了,正在刹停
-        static bool _standAlignmentTried;
-        static (int, int)? _lastFrom;    // cell the last edge started FROM (to key the attention mismatch report)
-        static (int, int)? _lastTarget;  // cell the last edge planned to land on (compared to the real landing)
-        static bool _haveLast;
-        static bool _lastPillar;         // pillar 边只承诺往上,判到没到时要放宽行号
-        static float _lastLandPx, _lastLandPy;   // 上条边【规划】的像素落点,MISS 时和真实落点比
+        static ref bool _braking => ref BotState._braking;   // 位置到了,正在刹停
+        static ref bool _standAlignmentTried => ref BotState._standAlignmentTried;
+        static ref (int, int)? _lastFrom => ref BotState._lastFrom;    // cell the last edge started FROM (to key the attention mismatch report)
+        static ref (int, int)? _lastTarget => ref BotState._lastTarget;  // cell the last edge planned to land on (compared to the real landing)
+        static ref bool _haveLast => ref BotState._haveLast;
+        static ref bool _lastPillar => ref BotState._lastPillar;         // pillar 边只承诺往上,判到没到时要放宽行号
+        static ref float _lastLandPx => ref BotState._lastLandPx;
+        static ref float _lastLandPy => ref BotState._lastLandPy;   // 上条边【规划】的像素落点,MISS 时和真实落点比
 
-        static readonly NavigationCycleGuard cycle = new();
-        static Terraria.IO.WorldFileData _cycleWorld;
-        static Player _cyclePlayer;
-        static int _lastEdgeContext;
+        static NavigationCycleGuard cycle => BotState.cycle;
+        static ref Terraria.IO.WorldFileData _cycleWorld => ref BotState._cycleWorld;
+        static ref Player _cyclePlayer => ref BotState._cyclePlayer;
+        static ref int _lastEdgeContext => ref BotState._lastEdgeContext;
 
         public static void Toggle()
         {
@@ -77,29 +161,38 @@ namespace TerraBlind
 
         // 场会过期:自己挖/放的多了、换镐、人走出 flood box。三者都触发后台重建,旧场先顶着用
         const int RebuildAltered = 40;      // our altered tiles before a background re-flood (coarse; big-方向 shifts need dozens of tiles)
-        static int _altered;
-        static volatile bool _rebuilding;
+        static ref int _altered => ref BotState._altered;
+        static bool _rebuilding { get => BotState._rebuilding; set => BotState._rebuilding = value; }
         // 同一格重建过还在场外 = 那格 Dijkstra 根本到不了(不是场旧了)。再建多少次都一样,
         // 而 off-field 分支直接 return,人连安全逃逸步都跑不到。每 50 帧烧 420ms 建场,永不停。
-        static (int, int) _offFieldCell = (int.MinValue, int.MinValue);
-        static int _offFieldTries;
+        static ref (int, int) _offFieldCell => ref BotState._offFieldCell;
+        static ref int _offFieldTries => ref BotState._offFieldTries;
         static void QueueField(int gx, int gy, int latencyRequest = 0)
         {
             int generation = ++_fieldGeneration;
+            bool dry = _dryField;
             var player = Main.LocalPlayer;
-            int sx = player == null ? gx : (int)(player.Center.X / 16f);
-            int sy = player == null ? gy : (int)(player.Bottom.Y / 16f) - 1;
+            var (sx, sy) = player == null ? (gx, gy) : StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             var miningTool = MazeWand.ReadMiningTool();
+            bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            fieldJob = System.Threading.Tasks.Task.Run(() =>
+            var shared = MazeWand.ShareInitialField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+            var world = Main.ActiveWorldFileData;
+            long revision = AgentTools.Control.Revision;
+            fieldJob = WorldNavigationWork.RunAsync(async cancellation =>
             {
                 long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool);
+                    var field = shared == null ? null : await shared;
+                    if (cancellation.IsCancellationRequested || generation != _fieldGeneration || !ReferenceEquals(world, Main.ActiveWorldFileData)) return false;
+                    field = field != null && revision == AgentTools.Control.Revision && MazeWand.CanShareInitialField()
+                        ? MazeWand.StoreInitialField(gx, gy, field)
+                        : MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
                 catch (Exception error)
                 {
                     DiagLog.Write($"[recede] field build EXC {error.Message}");
@@ -122,15 +215,22 @@ namespace TerraBlind
             // 重建的 box 锚在当前位置,格子的 H 会整体变(有的格子新进场,有的出场)。地板记的是旧场的数,
             // 换了尺子还留着就会把正常的一步误判成"没前进" → 一路 PUSH。所以重建时清掉。
             StateSpacePlanner.ResetFloor();
+            int generation = _fieldGeneration;
             int gx = _goalWx, gy = _goalWy;
+            bool dry = _dryField;
             var p = Main.LocalPlayer;
-            int sx = p != null ? (int)(p.Center.X / 16f) : gx;
-            int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
+            var (sx, sy) = p == null ? (gx, gy) : StateSpacePlanner.StandCell(p.position.X, p.position.Y);
             var miningTool = MazeWand.ReadMiningTool();
+            bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
-                try { MazeWand.Rebuild(gx, gy, sx, sy, miningTool); }
+                try
+                {
+                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation);
+                    if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (System.Exception e) { DiagLog.Write($"[recede] rebuild EXC {e.Message}"); }
                 finally { _rebuilding = false; }
             });
@@ -164,41 +264,41 @@ namespace TerraBlind
 
         static void SmashWeb(Player p)
         {
-            int x0 = (int)(p.position.X / 16f), x1 = (int)((p.position.X + p.width) / 16f);
-            int y0 = (int)(p.position.Y / 16f), y1 = (int)((p.position.Y + p.height) / 16f);
-            for (int x = x0; x <= x1; x++)
-                for (int y = y0; y <= y1; y++)
-                {
-                    if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) continue;
-                    var t = Main.tile[x, y];
-                    if (!t.HasTile || t.TileType != Terraria.ID.TileID.Cobweb) continue;
-                    int slot = -1, bp = 0;
-                    for (int i = 0; i < 10; i++)
-                    { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > bp) { bp = it.pick; slot = i; } }
-                    if (slot < 0) return;
-                    p.selectedItem = slot;
-                    Main.SmartCursorWanted_Mouse = false;
-                    Cursor.AimTile(x, y);
-                    if (p.itemTime == 0) p.controlUseItem = true;
-                    return;
-                }
+            if (p.itemTime != 0) return;
+            int slot = -1, bp = 0;
+            for (int i = 0; i < 10; i++)
+            { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > bp) { bp = it.pick; slot = i; } }
+            if (slot < 0 || StateSpacePlanner.FirstWebInPath(p, p.inventory[slot]) is not { } web) return;
+            p.selectedItem = slot;
+            Main.SmartCursorWanted_Mouse = false;
+            Cursor.AimTile(web.x, web.y);
+            p.controlUseItem = true;
         }
 
-        static System.Threading.Tasks.Task<bool> fieldJob;
+        static ref System.Threading.Tasks.Task<bool> fieldJob => ref BotState.fieldJob;
         internal static bool ComputingRoute => Active && (fieldJob is { IsCompleted: false } || TrapEscape.Computing);
-        static int _fieldGeneration;
+        static ref int _fieldGeneration => ref BotState._fieldGeneration;
         internal static bool FieldReady => fieldJob is { IsCompletedSuccessfully: true, Result: true };
-        internal static ulong LastDrivenTick { get; private set; }
-        static long _startedAt;
-        static bool _startupWalkReported, _startupSegment;
-        static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
-        static Vector2 _attemptStart;
-        static int _attemptTerrain, _noProgressSteps;
-        static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
-        static string _settlingRecoveryReason;
-        static long _cycleEscapeStartedAt;
+        internal static ulong LastDrivenTick { get => BotState.LastDrivenTick; private set => BotState.LastDrivenTick = value; }
+        static ref long _startedAt => ref BotState._startedAt;
+        static ref bool _startupWalkReported => ref BotState._startupWalkReported;
+        static ref bool _startupSegment => ref BotState._startupSegment;
+        static ref bool _openSurfaceFailed => ref BotState._openSurfaceFailed;
+        static bool PrefersOpenSurface(int startY, int goalY)
+            => !_openSurfaceFailed && _mode == Mode.Reach && startY <= Main.worldSurface && goalY <= Main.worldSurface;
+        static ref (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath => ref BotState._noStartupPath;
+        static ref Vector2 _attemptStart => ref BotState._attemptStart;
+        static ref int _attemptTerrain => ref BotState._attemptTerrain;
+        static ref int _noProgressSteps => ref BotState._noProgressSteps;
+        static ref uint _lastEdgeEvasionRevision => ref BotState._lastEdgeEvasionRevision;
+        static ref bool _preferPlacementFreeEdge => ref BotState._preferPlacementFreeEdge;
+        static ref bool _failureRecoveryPending => ref BotState._failureRecoveryPending;
+        static ref bool _failureRecoveryTried => ref BotState._failureRecoveryTried;
+        static ref bool _cycleEscapePending => ref BotState._cycleEscapePending;
+        static ref string _settlingRecoveryReason => ref BotState._settlingRecoveryReason;
+        static ref long _cycleEscapeStartedAt => ref BotState._cycleEscapeStartedAt;
         const double LocalRecoveryBudgetSeconds = 1.5;
-        static long _failureRecoveryStartedAt;
+        static ref long _failureRecoveryStartedAt => ref BotState._failureRecoveryStartedAt;
 
         static int TerrainStamp(Player player)
             => TerrainStamp(((int)(player.Center.X / 16f), (int)(player.Center.Y / 16f)));
@@ -212,6 +312,7 @@ namespace TerraBlind
                 {
                     var tile = Main.tile[x, y];
                     hash.Add(tile.LiquidAmount); hash.Add(tile.LiquidType);
+                    hash.Add(tile.WallType);
                     hash.Add(tile.HasTile);
                     if (!tile.HasTile) continue;
                     hash.Add(tile.TileType); hash.Add(tile.Slope);
@@ -227,6 +328,13 @@ namespace TerraBlind
         internal static bool BlocksCycleEdge(Player player, (int, int) from, (int, int) target)
             => Active && cycle.TryGetBlockedContext(from, target, out int context)
                 && context == EdgeContext(player, from, target);
+
+        internal static void RejectUnsupportedLanding(Player player, (int, int) from, (int, int) target)
+        {
+            if (!Active) return;
+            cycle.Reject(from, target, EdgeContext(player, from, target));
+            DiagLog.Write($"[recede-edge-rejected] from={from} target={target} reason=native_unsupported_placement");
+        }
 
         static bool AttemptProgressed(Player player)
             => Vector2.DistanceSquared(player.position, _attemptStart) >= 1f
@@ -251,6 +359,7 @@ namespace TerraBlind
 
         static void RecoverNoProgress(Player player, (int, int) cell, string reason)
         {
+            if (FallBackFromOpenSurface(reason)) return;
             if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.TryStartClimb(player, _goalWx, HazardSnapshot))
             {
                 StuckSentinel.Reset();
@@ -263,9 +372,12 @@ namespace TerraBlind
                 StuckSentinel.Reset();
                 return;
             }
-            if ((reason == "local_route_cycle" || reason == "terrain_preserving_trap")
-                && player.velocity != Vector2.Zero)
+            if (!_failureRecoveryTried && player.velocity != Vector2.Zero)
             {
+                if (player.velocity.Y == 0f && !SettleAt.IsRunning
+                    && VanillaContactRegion.ConnectedSupport(player.position,
+                        new Vector2(cell.Item1 * 16f + 8f - player.width / 2f, player.position.Y), player.width, player.height))
+                    SettleAt.Start(cell.Item1, out _);
                 _cycleEscapePending = true;
                 _settlingRecoveryReason = reason;
                 _cycleEscapeStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -275,7 +387,7 @@ namespace TerraBlind
             if (!_failureRecoveryTried)
             {
                 _failureRecoveryTried = true;
-                if (reason == "local_route_cycle" || (reason == "unverified_lethal_drop" && cell.Item2 < _goalWy))
+                if (!_dryField && (reason == "local_route_cycle" || (reason == "unverified_lethal_drop" && cell.Item2 < _goalWy)))
                 {
                     TrapEscape.Reset();
                     var descent = StateSpacePlanner.PlanPlatformDescent(player, _goalWx);
@@ -288,7 +400,7 @@ namespace TerraBlind
                         return;
                     }
                 }
-                var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+                var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
                 if (field != null)
                 {
                     int h = field.TryGetValue(cell, out int value) ? value : int.MaxValue;
@@ -306,11 +418,30 @@ namespace TerraBlind
             Stop();
         }
 
+        static bool FallBackFromOpenSurface(string reason)
+        {
+            if (_openSurfaceFailed || !FieldReady || StateSpacePlanner.PreserveTerrain
+                || !MazeWand.UsesOpenSurface(MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField))) return false;
+            _openSurfaceFailed = true;
+            InterruptForRecovery();
+            StuckSentinel.Reset();
+            QueueField(_goalWx, _goalWy);
+            DiagLog.Write($"[recede-open-surface-fallback] goal=({_goalWx},{_goalWy}) reason={reason}");
+            return true;
+        }
+
         static void PollFailureRecovery()
         {
             if (TrapEscape.Poll())
             {
                 _failureRecoveryPending = false;
+                if (StateSpacePlanner.ExecRunning && StateSpacePlanner.LastExecResult is { } plan)
+                {
+                    var p = Main.LocalPlayer;
+                    _attemptStart = p.position;
+                    _attemptTerrain = TerrainStamp(p);
+                    TrackLanding(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), plan);
+                }
                 StuckSentinel.Reset(); return;
             }
             if (TrapEscape.Busy && System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
@@ -325,11 +456,13 @@ namespace TerraBlind
         public static void Start(int goalWx, int goalWy, Mode mode)
             => Start(goalWx, goalWy, mode, false);
 
-        internal static void Start(int goalWx, int goalWy, Mode mode, bool avoidPressurePlates, int? toolReachBoost = null)
+        internal static void Start(int goalWx, int goalWy, Mode mode, bool avoidPressurePlates, int? toolReachBoost = null,
+            int? arrivalRadius = null, bool dryField = false, Dictionary<(int, int), int> surveyField = null)
         {
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
             { LastStop = "agent_navigation_forbidden"; Stop(); return; }
             long requestedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            BotState.RefreshLeader = null;
             // 【同一个目标已经在跑就别重来】。Start 会作废建场任务、清掉 Commitment/Trap
             // 的全部记录。每帧调一次的话场永远建不完,人一步不动,屏幕刷满 building field
             // (现场:WofPrep 的兜底每帧调,日志 6413~6857 连着几百条)。
@@ -339,28 +472,44 @@ namespace TerraBlind
             if (mode == Mode.Snap)
                 goalWy = StateSpacePlanner.SnapGoalToStandable(goalWx, goalWy);   // clicked air → fall to ground (same as navwand)
             if (Active && _goalWx == goalWx && _goalWy == goalWy && _mode == mode && AvoidPressurePlates == avoidPressurePlates
-                && _toolReachBoost == toolReachBoost) return;
+                && _toolReachBoost == toolReachBoost && _arrivalRadius == arrivalRadius && _dryField == dryField) return;
             AvoidPressurePlates = avoidPressurePlates;
             PressurePlateStop = null;
             ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
+            BotState.Flight.Reset();
             NavigationGrapple.Reset();
             _startupWalkReported = _startupSegment = false;
+            _openSurfaceFailed = false;
             _noStartupPath = null;
+            if (_cycleEscapePending) SettleAt.Stop();
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
+            _preferPlacementFreeEdge = false;
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
             VanillaNavBridge.Reset();
             StateSpacePlanner.StopNav();
             _mode = mode;
+            _dryField = dryField;
             _toolReachBoost = toolReachBoost;
+            _arrivalRadius = arrivalRadius;
             // 按【在不在地狱】开,不按模式开:Stand 那一段照样会掉熔岩,而掉了就是重开。
             StateSpacePlanner.PreciseMode = goalWy >= Main.UnderworldLayer
                 || ActExecutor.OriginCy(Main.LocalPlayer) >= Main.UnderworldLayer;
             _braking = _standAlignmentTried = false;
             _goalWx = goalWx; _goalWy = goalWy; Active = true; LastStop = null; _haveLast = false; _lastTarget = null; _lastFrom = null;
             var player = Main.LocalPlayer;
+            _startupSurveyField = null;
+            if (dryField && surveyField != null && player != null && !MazeWand.FieldPickStale(surveyField))
+            {
+                var startCell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+                if (surveyField.ContainsKey(startCell))
+                {
+                    _startupSurveyField = surveyField;
+                    DiagLog.Write($"[recede] using dry survey while routing from {startCell} to ({goalWx},{goalWy})");
+                }
+            }
             var world = Main.ActiveWorldFileData;
             cycle.Reset(keepBlocked: world != null && ReferenceEquals(world, _cycleWorld) && ReferenceEquals(player, _cyclePlayer));
             _cycleWorld = world;
@@ -382,18 +531,28 @@ namespace TerraBlind
                 return;
             }
             QueueField(goalWx, goalWy, latencyRequest);
-            if (!VanillaNavBridge.Enabled && mode != Mode.Mine)
+            NavigationGrapple.Prepare(player, player.Center, goalWx, goalWy);
+            if (!dryField && !VanillaNavBridge.Enabled && mode != Mode.Mine)
                 LegacyMovementLookahead.PrepareDirectClimb(player, goalWx, goalWy);
             EventLog.W(Ev.Goal, $"new goal ({goalWx},{goalWy}) — building field");
             Chatter.Say($"[TerraBlind] receding nav → ({goalWx},{goalWy}) (building field…)");
         }
 
+        internal static void TrackLeader(Action refresh) => BotState.RefreshLeader = refresh;
+
         internal static bool RetargetFollow(int x, int y)
         {
-            if (!Active || _mode != Mode.Reach || _braking || HazardRecoveryActive || ComputingRoute
+            if (!Active || _mode != Mode.Reach || HazardRecoveryActive || ComputingRoute
                 || _failureRecoveryPending || _cycleEscapePending) return false;
-            if (Math.Max(Math.Abs(x - _goalWx), Math.Abs(y - _goalWy)) < 4) return false;
-            NavigationGrapple.Stop();
+            if (_braking)
+            {
+                if (Reach.CanInteract(Main.LocalPlayer, x, y)) return false;
+                SettleAt.Stop();
+                StateSpacePlanner.StopExec();
+                StateSpacePlanner.StopSteps();
+                _braking = false;
+                DiagLog.Write($"[follow-brake-released] old=({_goalWx},{_goalWy}) live=({x},{y})");
+            }
             _goalWx = x;
             _goalWy = y;
             StateSpacePlanner.ResetFloor();
@@ -406,34 +565,79 @@ namespace TerraBlind
             return true;
         }
 
-        static bool CanReachGoal(Player player) => _toolReachBoost is int boost
-            ? Reach.CanMine(player, _goalWx, _goalWy, boost)
-            : Reach.CanInteract(player, _goalWx, _goalWy);
+        static bool CanReachGoal(Player player)
+            => (!_arrivalRadius.HasValue || AgentTaskEvidence.PositionMatches(player, _goalWx, _goalWy, _arrivalRadius.Value))
+                && (_toolReachBoost is int boost ? Reach.CanMine(player, _goalWx, _goalWy, boost)
+                    : Reach.CanInteract(player, _goalWx, _goalWy));
 
         static bool AlreadyAtDestination(Player player)
         {
+            if (_mode == Mode.Stand) return IsStandingAt(player, _goalWx, _goalWy);
             if (player == null || !player.active || player.dead || !WorldGen.InWorld(_goalWx, _goalWy)) return false;
             if (_mode == Mode.Mine) return !Predicates.IsSolid(_goalWx, _goalWy);
             if (_mode == Mode.Reach)
-                return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player);
-            float tolerance = _mode == Mode.Stand ? StandDistPx : GoalDistPx;
-            return (_mode != Mode.Stand || player.velocity.Y == 0 && ActExecutor.OriginCy(player) == _goalWy)
-                && System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8)) <= tolerance
-                && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16) <= tolerance;
+                return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player)
+                    && !AgentTools.TryFollowStride(player, out _, out _);
+            float dx = System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8));
+            return dx <= GoalDistPx && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16f) <= GoalDistPx;
+        }
+
+        static bool OnStandSlope(Player player, int x, int y)
+        {
+            if (player.gravDir != 1f || ActExecutor.OriginCx(player) != x || ActExecutor.OriginCy(player) != y)
+                return false;
+            float depth = player.Bottom.Y - y * 16f;
+            if (depth <= 0 || depth >= 16) return false;
+            for (int col = (int)(player.Left.X / 16); col <= (int)(player.Right.X / 16); col++)
+            {
+                var tile = Main.tile[col, y];
+                if (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType]) continue;
+                float surface = tile.Slope switch
+                {
+                    Terraria.ID.SlopeType.SlopeDownLeft => player.Left.X - col * 16f,
+                    Terraria.ID.SlopeType.SlopeDownRight => (col + 1) * 16f - player.Right.X,
+                    _ => -1f
+                };
+                if (MathF.Abs(depth - surface) < .01f) return true;
+            }
+            return false;
+        }
+
+        internal static bool IsStandingAt(Player player, int x, int y)
+        {
+            if (player == null || !player.active || player.dead || !WorldGen.InWorld(x, y)) return false;
+            float dx = System.MathF.Abs(player.Center.X - (x * 16 + 8));
+            float floorOffset = player.Bottom.Y - (y + 1) * 16f;
+            if (player.velocity.Y != 0f || System.MathF.Abs(player.velocity.X) > SettleAt.VxDead || dx > StandDistPx) return false;
+            if (ActExecutor.OriginCy(player) == y && System.MathF.Abs(floorOffset) <= StandDistPx) return true;
+            if (OnStandSlope(player, x, y)) return true;
+            if (floorOffset != 8f || player.gravDir != 1f || !WorldGen.InWorld(x, y + 1)) return false;
+            var support = Main.tile[x, y + 1];
+            return support.HasUnactuatedTile && support.IsHalfBlock
+                && Main.tileSolid[support.TileType] && !Main.tileSolidTop[support.TileType]
+                && VanillaContactRegion.Supported(player.position, player.width, player.height);
         }
 
         public static void Stop()
         {
+            BotState.Flight.Reset();
+            BotState.RefreshLeader = null;
+            if (Active && LastStop is ("repeated_action_failure" or "local_escape_search_budget" or "local_cycle_no_stable_start"
+                or "stuck" or "walled_in" or "hazard_route_blocked" or "pressure_plate_guard" or "route_field_error")
+                && Main.LocalPlayer is { } player)
+                NavigationAirPocket.NavigationFailed(player);
             NavigationGrapple.Reset();
             ResetHazards();
             ++_fieldGeneration;
             fieldJob = null;
+            _startupSurveyField = null;
             TrapEscape.Reset();
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
             VanillaNavBridge.Reset();
             // 刹车没停稳就被外部叫停:别让 SettleAt 留在后台继续抢控制
-            if (_braking) { SettleAt.Stop(); _braking = false; }
+            if (_braking || _cycleEscapePending) SettleAt.Stop();
+            _braking = _cycleEscapePending = false;
             if (Active && LastStop == null) LastStop = "stopped";
             if (Active)   // only fire on an actual running→stopped transition
                 HttpServerSystem.PushEvent("nav_done", "{\"result\":\"" + (LastStop ?? "stopped") + "\"}");
@@ -451,6 +655,7 @@ namespace TerraBlind
 
         internal static void InterruptForRecovery()
         {
+            BotState.Flight.Reset();
             NavigationGrapple.ResetClimb();
             NavigationGrapple.ResetCorridor();
             NavigationGrapple.Stop();
@@ -459,6 +664,7 @@ namespace TerraBlind
             StateSpacePlanner.StopNav();
             SkillExecutor.Stop(); MineCoordinator.Stop(); BridgeBuilder.Stop(); ItemUseCoordinator.Stop();
             TrapEscape.Reset();
+            if (_cycleEscapePending) SettleAt.Stop();
             _haveLast = false; _failureRecoveryPending = false; _cycleEscapePending = false;
             _noProgressSteps = 0; _failureRecoveryTried = false;
         }
@@ -505,7 +711,7 @@ namespace TerraBlind
                 if (approached && StartDisarm(player)) return true;
                 if (needsDetour && hazards.Nearby.Length > 0)
                 {
-                    if (!TryHazardDetour(player)) StopAtHazard("no_safe_local_exit");
+                    if (!TryHazardDetour(player, seekDisarm: !approached)) StopAtHazard("no_safe_local_exit");
                     return true;
                 }
             }
@@ -514,16 +720,19 @@ namespace TerraBlind
             {
                 searchingAroundHazard = false;
                 retreating = true;
+                detourAfterMove = approachingPlate;
                 return true;
             }
             if (TrapEscape.Busy)
             {
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(hazardSearchStarted).TotalSeconds < 1.5) return true;
+                if (FallbackFromDisarmSearch(player)) return true;
                 StopAtHazard("local_detour_search_budget");
                 return true;
             }
             searchingAroundHazard = false;
             if (hazards.Known.Length == 0) return false;
+            if (FallbackFromDisarmSearch(player)) return true;
             StopAtHazard("local_detour_not_found");
             return true;
         }
@@ -539,6 +748,11 @@ namespace TerraBlind
         static bool StartDisarm(Player player)
         {
             if (!hazards.TryDisarm(player, out var plate, out disarmSlot)) return false;
+            if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, plate.X, plate.Y))
+            {
+                StopAtHazard("pressure_plate_in_reach");
+                return true;
+            }
             disarming = plate;
             disarmPreviousSlot = player.selectedItem;
             disarmAt = Main.GameUpdateCount;
@@ -564,12 +778,30 @@ namespace TerraBlind
             if (!TryHazardDetour(player)) StopAtHazard("no_safe_local_action");
         }
 
-        static bool TryHazardDetour(Player player)
+        static bool FallbackFromDisarmSearch(Player player)
         {
-            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+            if (!approachingPlate) return false;
+            approachingPlate = false;
+            TrapEscape.Reset();
+            return TryHazardDetour(player, seekDisarm: false);
+        }
+
+        static bool TryHazardDetour(Player player, bool seekDisarm = true)
+        {
+            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
             var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             if (field != null && player.velocity.Y == 0 && field.TryGetValue(cell, out int cost))
             {
+                if (seekDisarm && hazards.PlanDisarmApproach(player) is { } approach)
+                {
+                    TrapEscape.TryPressurePlateApproach(field, cell.Item1, cell.Item2, cost, approach.Plate, approach.CanReach);
+                    if (TrapEscape.Busy)
+                    {
+                        searchingAroundHazard = approachingPlate = true;
+                        hazardSearchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                        return true;
+                    }
+                }
                 bool dispatched = TrapEscape.TryHazardDetour(field, cell.Item1, cell.Item2, cost, _goalWx, _goalWy);
                 searchingAroundHazard = TrapEscape.Busy;
                 if (searchingAroundHazard) hazardSearchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -596,6 +828,53 @@ namespace TerraBlind
             }
         }
 
+        static bool ContinueAirborneFollow(Player player)
+        {
+            if (BotState.RefreshLeader == null || ExplorationOpportunities.TakingDetour || player.wet
+                || player.gravDir != 1 || player.mount.Active || player.grappling[0] >= 0
+                || AgentTools.FollowTarget() is not { } target || player.velocity.X == 0) return false;
+            float? stop = AgentTools.FollowStopX;
+            float goal = stop ?? target.X * 16 + 8;
+            int direction = Math.Sign(player.velocity.X);
+            bool braking = (goal - player.Center.X) * direction <= 0;
+            if (braking ? !stop.HasValue : Reach.CanInteract(player, target.X, target.Y)) return false;
+            var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.honey, Collision.shimmer);
+            try { return SteerToLanding(player, goal, braking ? -direction : direction, braking); }
+            finally { (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.honey, Collision.shimmer) = flags; }
+        }
+
+        static bool SteerToLanding(Player player, float goal, int direction, bool braking)
+        {
+            var state = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y,
+                Vx = player.velocity.X, Vy = player.velocity.Y };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
+            var from = player.position;
+            for (int frame = 1; frame <= 60; frame++)
+            {
+                state = PhysicsSimulator.Step(state, input, physics);
+                var to = new Vector2(state.Px, state.Py);
+                if (state.WasWet || !VanillaContactRegion.SafeBody(to, player.width, player.height)
+                    || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, to.X / 16, to.Y / 16, player.width / 16f, player.height / 16f)
+                    || hazards != null && !NavigationHazards.BodySafe(hazards.Nearby, from, to, player.width, player.height)) return false;
+                from = to;
+                if (braking && direction * state.Vx >= 0) input = default;
+                if (!state.Grounded) continue;
+                float gap = direction * (goal - to.X - player.width * .5f);
+                if (!braking && gap < state.Vx * state.Vx / (2 * physics.RunSlowdown)
+                    || FallSafety.LandingDamage(player, to, player.fallStart) > 0
+                    || hazards != null && !NavigationHazards.CoastSafe(hazards.Nearby, to, state.Vx, player.width, player.height)) return false;
+                VanillaPrediction.ApplyInput(player, new VanillaPrediction.Input(direction < 0 ? VanillaKeys.Left : VanillaKeys.Right));
+                if (!_startupWalkReported)
+                {
+                    DiagLog.Write($"[recede-first-input] source=air_follow braking={braking} landing={to} frames={frame} gap={gap:F1} vx={player.velocity.X:F2}");
+                    _startupWalkReported = true;
+                }
+                return true;
+            }
+            return false;
+        }
+
         static void TickInner()
         {
             if (!Active) return;
@@ -613,7 +892,7 @@ namespace TerraBlind
             // 【别人正拿着控制权就这一帧不动】。岩浆堤放一格要 90 帧,期间寻路把人挪走
             // 就 out_of_reach 作废(日志 29503 开填、29625"被挪开了"),两边都白干。
             // 不 Stop 自己:导航是长期状态,停了整段就没了;等它放开接着走。
-            if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical | Ax.Use, () => Active))
+            if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Active))
             {
                 NavigationGrapple.ResetClimb();
                 NavigationGrapple.ResetCorridor();
@@ -628,6 +907,7 @@ namespace TerraBlind
                 return;
             }
             _waitOn = "";
+            TrapEscape.CancelDepartedSearch(p);
             if (hazards != null)
             {
                 hazards.Observe(p);
@@ -635,8 +915,21 @@ namespace TerraBlind
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
             }
+            bool waterFooting = p.wet && p.canFloatInWater && _goalWy >= StateSpacePlanner.StandCell(p.position.X, p.position.Y).cy
+                && StateSpacePlanner.HasFloatingFooting(p);
+            if (waterFooting) p.controlDown = true;
             if (NavigationGrapple.TickClimb(p, HazardSnapshot) || NavigationGrapple.TickCorridor(p, HazardSnapshot)
                 || NavigationGrapple.Tick(p, HazardSnapshot)) return;
+            if (BotState.RefreshLeader != null && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
+                && !VanillaNavBridge.Enabled && !_braking && !_failureRecoveryPending && !_cycleEscapePending
+                && !TrapEscape.Busy && !NavigationGrapple.Active && !StateSpacePlanner.ReservesItemUse
+                && BotState.Flight.Follow(p, AgentTools.DefenseLeader(p), _goalWx, _goalWy, HazardSnapshot))
+            {
+                if (StateSpacePlanner.ExecRunning) StateSpacePlanner.StopNav();
+                LegacyMovementLookahead.Reset();
+                _startupSegment = _haveLast = false;
+                return;
+            }
             if (_startupSegment)
             {
                 if (StateSpacePlanner.ExecRunning && !(StateSpacePlanner.ReplayAtHandoff && p.velocity.Y == 0)) return;
@@ -646,16 +939,22 @@ namespace TerraBlind
             }
 
             bool fieldReady = FieldReady;
-            var routeField = fieldReady ? MazeWand.PeekFieldOrNull(_goalWx, _goalWy) : null;
+            var routeField = fieldReady ? MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField) : null;
             if (routeField == null && fieldReady)
             {
                 DiagLog.Write($"[recede] field cache invalidated goal=({_goalWx},{_goalWy}); rebuilding in background");
                 QueueField(_goalWx, _goalWy);
             }
-            // 蜘蛛网压身体会把移动拖到爬(原版要 20-100 tick 才顶开),一镐就没,所以主动砸
-            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
-            // 抢同一帧的 controlUseItem,网优先(网拖慢移动,罐子晚一帧无所谓)
-            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain && !p.controlUseItem) SmashPot(p);
+            if (routeField != null) _startupSurveyField = null;
+            else if (_startupSurveyField is { } survey &&
+                survey.ContainsKey(StateSpacePlanner.StandCell(p.position.X, p.position.Y)))
+                routeField = survey;
+            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain
+                && !p.controlUseItem && !StateSpacePlanner.ReservesItemUse)
+            {
+                SmashWeb(p);
+                if (!p.controlUseItem) SmashPot(p);
+            }
 
             // EXACT (mining): the goal is a solid ore the body can't stand on, arrival is the tile being MINED OUT.
             // The field digs a shaft toward it; the moment that cell is no longer a block, we've reached (dug) it.
@@ -683,6 +982,32 @@ namespace TerraBlind
                 // 拿 CanPlace 判就会在够不着的地方报"到了",人站定却开不了箱。
                 if (p.velocity.Y == 0f && CanReachGoal(p))
                 {
+                    if (BotState.RefreshLeader is { } refresh && !ExplorationOpportunities.TakingDetour)
+                    {
+                        refresh();
+                        if (!CanReachGoal(p))
+                        {
+                            DiagLog.Write($"[follow-arrival-retarget] live=({_goalWx},{_goalWy})");
+                            return;
+                        }
+                    }
+                    if (StateSpacePlanner.IsActive && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
+                        && AgentTools.FollowTarget() is { } live && !Reach.CanInteract(p, live.X, live.Y)
+                        && p.velocity.X * (live.X * 16 + 8 - p.Center.X) > 0)
+                    {
+                        DiagLog.Write($"[follow-continue] waypoint=({_goalWx},{_goalWy}) live=({live.X},{live.Y}) vx={p.velocity.X:0.##}");
+                        return;
+                    }
+                    if (AgentTools.TryFollowStride(p, out var stride, out var target, reachedWaypoint: true)
+                        && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position, target, null, null)))
+                    {
+                        if (!StateSpacePlanner.ExecRunning)
+                        {
+                            VanillaPrediction.ApplyInput(p, new VanillaPrediction.Input(stride));
+                            return;
+                        }
+                        if (p.velocity.X * (target.X - p.position.X) > 0) return;
+                    }
                     DiagLog.Write($"[recede] 够到了 goal=({_goalWx},{_goalWy}) 人=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)}) vx={p.velocity.X:0.##}");
                     if (System.MathF.Abs(p.velocity.X) > SettleAt.VxDead
                         && SettleAt.StartWithin(Predicates.PillarCol(p), CanReachGoal))
@@ -709,22 +1034,40 @@ namespace TerraBlind
                 // 局部坐标就全偏一格。收到半格,并且要求真落地。
                 if (AlreadyAtDestination(p))
                 {
+                    if (_mode == Mode.Stand && NavigationGrapple.ReleaseForGroundAlignment(p)) return;
                     DiagLog.Write($"[recede] reached goal mode={_mode} goal=({_goalWx},{_goalWy}) dx={cx - gx:0.#} dy={fy - gy:0.#} body=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)})");
                     LastStop = "done"; Stop(); Chatter.Say("[TerraBlind] receding nav done"); return;
                 }
                 var standTarget = new Vector2(gx - p.width / 2f, p.position.Y);
                 if (_mode == Mode.Stand && !VanillaNavBridge.Enabled && !_standAlignmentTried && p.velocity.Y == 0f
-                    && System.MathF.Abs(fy - gy) <= StandDistPx
-                    && System.MathF.Abs(cx - gx) <= 16f
-                    && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height)
-                    && SettleAt.Start(_goalWx, out _))
+                    && p.gravDir == 1f
+                    && ((System.MathF.Abs(fy - gy) <= StandDistPx
+                        && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height))
+                        || (System.MathF.Abs(cx - gx) <= StandDistPx && OnStandSlope(p, _goalWx, _goalWy)))
+                    && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(p.position.X, standTarget.X) / 16f,
+                        p.position.Y / 16f, (Math.Abs(standTarget.X - p.position.X) + p.width) / 16f, p.height / 16f)
+                    && (hazards == null || NavigationHazards.EdgeSafe(hazards.Known, p.position, standTarget, null, null)))
                 {
-                    InterruptForRecovery();
-                    if (VanillaNavigationDemo.Instance.NavigationOwned) VanillaNavigationDemo.Instance.Stop();
-                    _braking = _standAlignmentTried = true;
-                    DiagLog.Write($"[recede] align with stand goal=({_goalWx},{_goalWy}) dx={cx - gx:0.##} dy={fy - gy:0.##}");
-                    return;
+                    if (NavigationGrapple.ReleaseForGroundAlignment(p)) return;
+                    if (p.grapCount == 0 && SettleAt.Start(_goalWx, out _))
+                    {
+                        InterruptForRecovery();
+                        if (VanillaNavigationDemo.Instance.NavigationOwned) VanillaNavigationDemo.Instance.Stop();
+                        _braking = _standAlignmentTried = true;
+                        DiagLog.Write($"[recede] align with stand goal=({_goalWx},{_goalWy}) dx={cx - gx:0.##} dy={fy - gy:0.##}");
+                        return;
+                    }
                 }
+            }
+
+            if (!VanillaNavBridge.Enabled && _mode != Mode.Mine && !_braking && !_failureRecoveryPending
+                && !_cycleEscapePending && !TrapEscape.Busy && !LegacyNativePrediction.HoldingAnchor
+                && !StateSpacePlanner.ExecRunning && !NavigationGrapple.Active && !StuckSentinel.Nudging
+                && BotState.Flight.Tick(p, _goalWx, _goalWy, HazardSnapshot, routeField))
+            {
+                LegacyMovementLookahead.Reset();
+                _haveLast = false;
+                return;
             }
 
             if (LegacyMovementLookahead.DirectClimbPending)
@@ -739,7 +1082,7 @@ namespace TerraBlind
 
             if (routeField == null)
             {
-                if (!StateSpacePlanner.ExecRunning && !StartLocalSegment(p)
+                if (!StateSpacePlanner.ExecRunning && (_dryField || !StartLocalSegment(p))
                     && fieldJob is { IsCompletedSuccessfully: true, Result: false })
                 {
                     LastStop = "route_field_error";
@@ -766,8 +1109,12 @@ namespace TerraBlind
                     StuckSentinel.Reset();
                     DispatchLegacy(nativePlan, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
                 }
-                else if (LegacyNativePrediction.Rejected && RecordAttempt(p, false))
-                    RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "native_prediction_rejected");
+                else if (LegacyNativePrediction.Rejected)
+                {
+                    if (LegacyNativePrediction.UnsupportedPlacement) _preferPlacementFreeEdge = true;
+                    if (RecordAttempt(p, false))
+                        RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "native_prediction_rejected");
+                }
                 return;
             }
 
@@ -777,9 +1124,10 @@ namespace TerraBlind
             }
             if (_cycleEscapePending)
             {
-                if (p.velocity != Vector2.Zero)
+                if (SettleAt.IsRunning || p.velocity != Vector2.Zero)
                 {
                     if (System.Diagnostics.Stopwatch.GetElapsedTime(_cycleEscapeStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
+                    SettleAt.Stop();
                     LastStop = "local_cycle_no_stable_start";
                     DiagLog.Write($"[recede] {LastStop} velocity={p.velocity}");
                     Stop();
@@ -794,13 +1142,14 @@ namespace TerraBlind
             if (StateSpacePlanner.NativeReplayMatches(p)) StuckSentinel.Reset();
             if (StuckSentinel.Tick(p, _goalWx, _goalWy))
             {
+                if (FallBackFromOpenSurface("stuck")) return;
                 // 【判死之前先叫一次 A*】。sentinel 数满四次说的正是"贪心蹭不动了",
                 // 而那恰恰是 A* 该接手的时刻。可 A* 的唯一入口是 Trap(候选里没有一条降 H),
                 // 黑曜石那种"每步降 3 分却走不出去"的局面够不上 Trap,A* 从头到尾没被叫过。
                 // 现场:(1040,953) 下面一整片黑曜石,场知道要绕(往右挖穿几格或从左边走),
                 // 可那收益要走十几格才兑现,贪心只看下一步,在 1036~1044 来回蹭到判死。
                 var scell = ActExecutor.OriginCx(p);
-                var sfield = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+                var sfield = routeField;
                 int scy = ActExecutor.OriginCy(p);
                 int sh = sfield != null && sfield.TryGetValue((scell, scy), out int h0) ? h0 : int.MaxValue;
                 if (sfield != null && !TrapEscape.Busy
@@ -829,13 +1178,34 @@ namespace TerraBlind
                 return;
             }
 
-            if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff) return;
-            if (p.velocity.Y != 0f) return;                   // wait until landed + settled
+            if (p.velocity.Y != 0 && !StateSpacePlanner.ExecRunning && ContinueAirborneFollow(p)) return;
+            bool splicing = LegacyMovementLookahead.CanSplice;
+            if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff && !splicing) return;
+            bool diveHandoff = StateSpacePlanner.ReplayAtHandoff && StateSpacePlanner.LastExecResult?.ControlledDive == true;
+            if ((!StateSpacePlanner.ExecRunning || diveHandoff) && !waterFooting && p.wet && p.canFloatInWater && _mode != Mode.Mine)
+            {
+                var dive = StateSpacePlanner.PlanControlledDive(p, _goalWx, _goalWy, routeField, HazardSnapshot);
+                if (dive != null)
+                {
+                    LegacyMovementLookahead.Reset();
+                    DispatchLegacy(dive, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
+                    DiagLog.Write($"[recede-controlled-dive] target=({dive.GoalWx},{dive.GoalWy}) frames={dive.CostFrames}");
+                    return;
+                }
+            }
+            if (p.velocity.Y != 0f && !waterFooting) return;                   // wait until landed + settled
+            if (AgentTools.YieldFollowLanding(p)) return;
             var prepared = LegacyMovementLookahead.Take(p, _goalWx, _goalWy);
             if (StateSpacePlanner.ExecRunning && prepared == null) return;
 
             // one label function everywhere: same rounding AND same body-fit snap as the planner's landing labels.
             var cell = StateSpacePlanner.StandCell(p.position.X, p.position.Y);
+            if (splicing)
+            {
+                if (!BlocksCycleEdge(p, cell, (prepared.GoalWx, prepared.GoalWy)))
+                    DispatchLegacy(prepared, cell);
+                return;
+            }
             if (_haveLast && _lastFrom.HasValue && _lastTarget.HasValue)
             {
                 StateSpacePlanner.DecayMiss();
@@ -865,18 +1235,24 @@ namespace TerraBlind
                     + $"{(nearbyLanding ? "HIT nearby support" : hit ? "HIT" : $"MISS d=({dxc},{dyc})")}{(_lastPillar ? " pillar" : "")} "
                     + $"px={p.position.X:0.#},{p.position.Y:0.#} cols[{bl}..{br}] feet={feetRow} under={(under == "" ? "空" : under.Trim())}{gap}");
                 StateSpacePlanner.ReportLanding(f.Item1, f.Item2, t.Item1, t.Item2, cell.Item1, cell.Item2, hit);
+                if (!hit && StateSpacePlanner.ExecFailCode == "local_edge_placement_actor_overlap")
+                    _preferPlacementFreeEdge = true;
+                if (!hit && StateSpacePlanner.ExecFailCode is "local_edge_drift" or "local_edge_stuck" or "local_edge_placement_blocked"
+                    && FightCoordinator.EvasionRevision == _lastEdgeEvasionRevision && !p.immune
+                    && _lastEdgeContext == EdgeContext(p, f, t))
+                {
+                    cycle.Reject(f, t, _lastEdgeContext);
+                    DiagLog.Write($"[recede-edge-rejected] from={f} target={t} actual={cell} reason={StateSpacePlanner.ExecFailCode}");
+                }
                 if (cycle.Landed(f, t, cell, _lastEdgeContext))
                 {
                     DiagLog.Write($"[recede-cycle] from={f} planned={t} landed={cell}");
                     Commitment.Clear();
-                    if (!StateSpacePlanner.ExecRunning && StateSpacePlanner.PreserveTerrain)
+                    if (!StateSpacePlanner.ExecRunning && (_dryField || StateSpacePlanner.PreserveTerrain))
                     {
                         RecoverNoProgress(p, cell, "local_route_cycle");
                         return;
                     }
-                }
-                if (!StateSpacePlanner.ExecRunning && !hit && StateSpacePlanner.RepeatedLanding(cell, f))
-                {
                     if (!StateSpacePlanner.ExecRunning && !StateSpacePlanner.PreserveTerrain && cell.Item2 < _goalWy
                         && StateSpacePlanner.PlanPlatformDescent(p, _goalWx) is { } descent)
                     {
@@ -885,6 +1261,9 @@ namespace TerraBlind
                         DispatchLegacy(descent, cell);
                         return;
                     }
+                }
+                if (!StateSpacePlanner.ExecRunning && !hit && StateSpacePlanner.RepeatedLanding(cell, f))
+                {
                     RecoverNoProgress(p, cell, "repeated_missed_landing");
                     return;
                 }
@@ -902,10 +1281,13 @@ namespace TerraBlind
             if (StateSpacePlanner.ExecRunning) return;
             // freshness triggers (see RebuildFieldAsync). Off-field must wait for the swap, no compass here, and
             // letting StepAlongField run would fake a "walled_in" out of a coverage hole.
-            if (MazeWand.FieldPickStale(routeField))
+            if (_altered >= RebuildAltered)
+                RebuildFieldAsync($"altered {_altered} tiles");
+            else if (MazeWand.FieldPickStale(routeField))
                 RebuildFieldAsync("pick change");
             if (!routeField.ContainsKey(cell))
             {
+                if (_rebuilding || !ReferenceEquals(routeField, MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField))) return;
                 if (cell != _offFieldCell) { _offFieldCell = cell; _offFieldTries = 0; }
                 if (++_offFieldTries <= 1)
                 {
@@ -935,7 +1317,20 @@ namespace TerraBlind
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
+            StateSpacePlanner.SSResult res = null;
+            if (_preferPlacementFreeEdge)
+            {
+                _preferPlacementFreeEdge = false;
+                res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField, includePlacement: false);
+                if (res?.Steps.Count > 0)
+                    DiagLog.Write($"[recede-placement-alternative] from={cell} to=({res.GoalWx},{res.GoalWy})");
+                else
+                {
+                    res = null;
+                    Trap.JustTrapped = false;
+                }
+            }
+            res ??= StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds, "first_segment");
             if (res?.BlockedByHazard == true && hazards != null)
             { RecoverHazard(p); return; }
@@ -943,11 +1338,28 @@ namespace TerraBlind
             { RecoverNoProgress(p, cell, "local_route_cycle"); return; }
             // 贪心当场承认走不动(物理候选没一个降 H)。这是它的理论缺陷,补丁修不好。
             // 只在这一刻叫 A*,而且只搜"出这个坑"那一小段。别处照旧走贪心,它的好处一条不丢。
-            if (Trap.JustTrapped)
+            bool canExcavate = _dryField && !StateSpacePlanner.PreserveTerrain &&
+                res?.Steps.Count > 0 && res.Steps[0] is { Dig: true, MineTiles.Count: > 0 };
+            if (Trap.JustTrapped && canExcavate)
+                DiagLog.Write($"[recede-excavate] from={cell} target=({res.GoalWx},{res.GoalWy}) tiles={res.Steps[0].MineTiles.Count}");
+            if (Trap.JustTrapped && !canExcavate)
             {
                 if (StateSpacePlanner.PreserveTerrain)
                 {
                     RecoverNoProgress(p, cell, "terrain_preserving_trap");
+                    return;
+                }
+                if (AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
+                    && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, cell.Item1, cell.Item2)
+                    && PlatformStock.TrySupplyMissing(p))
+                {
+                    Trap.Reset();
+                    StuckSentinel.Reset();
+                    return;
+                }
+                if (_dryField)
+                {
+                    RecoverNoProgress(p, cell, "breathable_route_trap");
                     return;
                 }
                 // 【只观测,不接管】。下面那几条既判断又动手(TryEscape 开搜就返回、Unstick 直接派活),
@@ -962,7 +1374,7 @@ namespace TerraBlind
                     CommitmentActive = Commitment.Active,
                     AnyPhysicsEdge = res != null && res.Steps.Count > 0,
                 });
-                var escField = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+                var escField = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
                 if (escField != null
                     && TrapEscape.TryEscape(escField, Trap.JustAt.x, Trap.JustAt.y, Trap.JustH, _goalWx, _goalWy))
                 {
@@ -988,15 +1400,19 @@ namespace TerraBlind
                 if (TrapEscape.Busy) StuckSentinel.Reset();
             }
             if (res == null || res.Steps.Count == 0)
-            { DiagLog.Write($"[recede] STOP at {cell}: no physics edge at all (unbreakable seal — a human couldn't pass either)"); LastStop = "walled_in"; Stop(); Chatter.Say("[TerraBlind] receding: walled in"); return; }
+            {
+                if (FallBackFromOpenSurface("walled_in")) return;
+                DiagLog.Write($"[recede] STOP at {cell}: no physics edge at all");
+                LastStop = "walled_in"; Stop(); Chatter.Say("[TerraBlind] receding: walled in"); return;
+            }
+
+            if (_mode != Mode.Mine && p.ZoneOverworldHeight && _goalWy <= cell.Item2
+                && res.Steps[0] is { Dig: true, DigDir: MineDir.Down } && StartLocalSegment(p)) return;
 
             _altered += res.Altered;
             if (res.Steps.Exists(step => step.Dig || step.Pillar || step.Bridge
                 || step.MineTiles?.Count > 0 || step.Frames?.Exists(frame => frame.Place) == true))
                 VanillaNavBridge.TerrainAction();
-            if (_altered >= RebuildAltered)
-                RebuildFieldAsync($"altered {_altered} tiles");
-
             BeginAttempt(p);
             if (res.Steps.Exists(step => step.Frames is { Count: > 0 } frames && frames[0].Grapple.HasValue)
                 || !LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
@@ -1022,6 +1438,9 @@ namespace TerraBlind
                 return true;
             }
 
+            if (!FieldReady && player.velocity.Y == 0f && PrefersOpenSurface(ActExecutor.OriginCy(player), _goalWy))
+                return false;
+
             int mobility = HashCode.Combine(player.releaseJump, player.wet, player.slowFall, player.mount.Active,
                 player.gravDir, player.grapCount, player.maxRunSpeed, player.jumpSpeedBoost);
             var stamp = (player.position, player.velocity, TerrainStamp(player), mobility, AgentTools.Control.Revision);
@@ -1036,7 +1455,10 @@ namespace TerraBlind
             StateSpacePlanner.DispatchRecedingEdge(segment);
             _startupSegment = StateSpacePlanner.ExecRunning;
             if (_startupSegment)
+            {
+                NavigationGrapple.Prepare(player, new Vector2(segment.GoalWx * 16 + 8, (segment.GoalWy + 1) * 16 - player.height / 2f), _goalWx, _goalWy);
                 DiagLog.Write($"[recede-local-segment] target=({segment.GoalWx},{segment.GoalWy}) frames={segment.CostFrames} field_pending=true");
+            }
             return _startupSegment;
         }
 
@@ -1058,7 +1480,7 @@ namespace TerraBlind
         internal static bool UpgradeAfterMining(Player player, StateSpacePlanner.ExecStep step, float frames)
         {
             if (!Active || !player.AnyExtraJumpUsable()) return false;
-            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
             var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             if (field == null || !field.TryGetValue(cell, out int cost)) return false;
             var candidate = new StateSpacePlanner.SSResult { Found = true, StartPx = player.position.X,
@@ -1083,6 +1505,13 @@ namespace TerraBlind
             if (!res.NativeVerified && res.Steps.Count == 1 && res.Steps[0].Frames is { Count: > 0 } frames
                 && !FallSafety.Immune(player))
             {
+                if (FallSafety.LethalWithoutPlacement(player, frames))
+                {
+                    _preferPlacementFreeEdge = true;
+                    DiagLog.Write($"[recede-unverified-placement-fall] from={cell} destination={target} frames={frames.Count}");
+                    if (RecordAttempt(player, false)) RecoverNoProgress(player, cell, "unverified_lethal_drop");
+                    return;
+                }
                 if (LethalLanding(player, frames[^1]) && !NavigationSurvival.CanMitigateFall(player))
                 {
                     if (player.velocity == Vector2.Zero)
@@ -1094,14 +1523,26 @@ namespace TerraBlind
                     return;
                 }
             }
-            _lastFrom = cell; _lastTarget = target; _haveLast = true;
-            _lastEdgeContext = EdgeContext(player, cell, target);
-            _lastPillar = res.Steps.Count > 0 && res.Steps[0].Pillar;
-            _lastLandPx = res.Steps.Count > 0 ? res.Steps[0].LandPx : 0f;
-            _lastLandPy = res.Steps.Count > 0 ? res.Steps[0].LandPy : 0f;
+            TrackLanding(player, cell, res);
+            res.KeepSubmerged = !res.ControlledDive && player.controlDown && StateSpacePlanner.HasFloatingFooting(player);
             StateSpacePlanner.DispatchRecedingEdge(res);
-            if (StateSpacePlanner.ExecRunning)
+            if (StateSpacePlanner.ExecRunning && !res.ControlledDive)
+            {
+                if (res.Steps.Count > 0 && res.Steps[^1].LandPx > 0)
+                    NavigationGrapple.Prepare(player, new Vector2(res.Steps[^1].LandPx, res.Steps[^1].LandPy) + player.Size / 2, _goalWx, _goalWy);
                 LegacyMovementLookahead.Start(Main.LocalPlayer, res, _goalWx, _goalWy);
+            }
+        }
+
+        static void TrackLanding(Player player, (int, int) cell, StateSpacePlanner.SSResult res)
+        {
+            var target = (res.GoalWx, res.GoalWy);
+            _lastFrom = cell; _lastTarget = target; _haveLast = true;
+            _lastEdgeEvasionRevision = FightCoordinator.EvasionRevision;
+            _lastEdgeContext = EdgeContext(player, cell, target);
+            _lastPillar = res.Steps.Count > 0 && res.Steps[^1].Pillar;
+            _lastLandPx = res.Steps.Count > 0 ? res.Steps[^1].LandPx : 0f;
+            _lastLandPy = res.Steps.Count > 0 ? res.Steps[^1].LandPy : 0f;
         }
 
         internal static bool LethalLanding(Player player, PhysicsSimulator.ControlInput last)

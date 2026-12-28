@@ -10,26 +10,52 @@ namespace TerraBlind;
 
 public static partial class PvpDuel
 {
-    static readonly Queue<JsonObject> events = new();
-    static readonly Dictionary<string, (ulong Tick, JsonObject Entry)> recentEvents = new();
-    static long eventSequence, requestRevision;
-    static int sessionTarget;
-    static long actionCounter, actionLease, actionSession;
+    sealed class ActorStateTactics
+    {
+        public readonly Queue<JsonObject> events = new();
+        public readonly Dictionary<string, (ulong Tick, JsonObject Entry)> recentEvents = new();
+        public long eventSequence;
+        public long requestRevision;
+        public int sessionTarget;
+        public long actionCounter;
+        public long actionLease;
+        public long actionSession;
+        public JsonObject latestScene;
+        public JsonObject loadout;
+        public long loadoutRevision;
+        public long supervisedLoadoutRevision;
+        public readonly PvpHistory history = new();
+        public int obstructedFrames;
+        public long Session;
+        public PvpDirective Directive;
+    }
+
+    static readonly HostedAgentState<ActorStateTactics> actorStatesTactics = new();
+    static ActorStateTactics BotStateTactics => actorStatesTactics.For(NativeAgent.TaskActor);
+
+    static Queue<JsonObject> events => BotStateTactics.events;
+    static Dictionary<string, (ulong Tick, JsonObject Entry)> recentEvents => BotStateTactics.recentEvents;
+    static ref long eventSequence => ref BotStateTactics.eventSequence;
+    static ref long requestRevision => ref BotStateTactics.requestRevision;
+    static ref int sessionTarget => ref BotStateTactics.sessionTarget;
+    static ref long actionCounter => ref BotStateTactics.actionCounter;
+    static ref long actionLease => ref BotStateTactics.actionLease;
+    static ref long actionSession => ref BotStateTactics.actionSession;
     public static bool ExternalAction => actionLease != 0;
-    static JsonObject latestScene;
-    static JsonObject loadout;
-    static long loadoutRevision, supervisedLoadoutRevision;
-    static readonly PvpHistory history = new();
-    static int obstructedFrames;
-    public static long Session { get; private set; }
+    static ref JsonObject latestScene => ref BotStateTactics.latestScene;
+    static ref JsonObject loadout => ref BotStateTactics.loadout;
+    static ref long loadoutRevision => ref BotStateTactics.loadoutRevision;
+    static ref long supervisedLoadoutRevision => ref BotStateTactics.supervisedLoadoutRevision;
+    static PvpHistory history => BotStateTactics.history;
+    static ref int obstructedFrames => ref BotStateTactics.obstructedFrames;
+    public static long Session { get => BotStateTactics.Session; private set => BotStateTactics.Session = value; }
     public static long EventSequence => eventSequence;
     public static bool RecoveryRequired => obstructedFrames >= 180;
-    public static PvpDirective Directive { get; private set; }
+    public static PvpDirective Directive { get => BotStateTactics.Directive; private set => BotStateTactics.Directive = value; }
 
     internal static void TraceShot(string phase, Projectile shot)
     {
-        if (Active && shot.owner == Main.myPlayer && shot.damage > 0)
-            history.TraceShot(Session, phase, shot);
+        PvpHistory.ObserveShot(phase, shot);
     }
 
     public static long BeginAction(string kind)
@@ -37,6 +63,7 @@ public static partial class PvpDuel
         if (!Active) return 0;
         if (ExternalAction) throw new InvalidOperationException("combat_action_busy");
         actionLease = ++actionCounter; actionSession = Session;
+        BotState.Skills.Reset();
         Movement.Release(Main.LocalPlayer); ClearControls(Main.LocalPlayer);
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
         if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
@@ -59,15 +86,18 @@ public static partial class PvpDuel
         if (!Active) return;
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
         if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-        pending = null; fireIntent = false; Main.LocalPlayer.controlUseItem = false;
+        BotState.Skills.Reset();
+        pending = null; fireIntent = false; Main.LocalPlayer.controlUseItem = Main.LocalPlayer.controlUseTile = false;
         Event("inventory_changed", "Weapon references invalidated; resampling before the next attack.");
     }
 
     static void BeginSession(int target)
     {
         Session++; sessionTarget = target;
-        events.Clear(); recentEvents.Clear(); eventSequence = 0; latestScene = null; history.Reset(); obstructedFrames = 0;
-        loadout = ReadLoadout(Main.LocalPlayer); loadoutRevision = 1; supervisedLoadoutRevision = 0;
+        events.Clear(); recentEvents.Clear(); eventSequence = 0; latestScene = null; obstructedFrames = 0;
+        var current = ReadLoadout(Main.LocalPlayer);
+        history.BeginRound(Main.LocalPlayer, Main.player[target], Session, JsonNode.DeepEquals(current, loadout));
+        loadout = current; loadoutRevision = 1; supervisedLoadoutRevision = 0;
         Event("started", "running");
     }
 
@@ -207,8 +237,10 @@ public static partial class PvpDuel
     public static JsonObject Report(long afterEvent = 0, bool detailed = false) => new()
     {
         ["session"] = Session, ["tick"] = Main.GameUpdateCount, ["active"] = Active, ["outcome"] = Outcome,
-        ["directive"] = Directive?.ToJson(), ["remaining_active_frames"] = UntilStopped ? (int?)null : frames,
+        ["directive"] = Directive?.ToJson(), ["remaining_active_frames"] = frames,
+        ["single_round"] = !UntilStopped && frames == null,
         ["loadout"] = Active ? LoadoutReport() : null,
+        ["agent_trial"] = latestScene?["agent_trial"]?.DeepClone(),
         ["until_stopped"] = UntilStopped, ["jev_decisions"] = Decisions,
         ["self"] = Body(Main.LocalPlayer),
         ["perception"] = Active ? Perception(Main.LocalPlayer, Main.player[sessionTarget], detailed) : null,
@@ -235,7 +267,9 @@ public static partial class PvpDuel
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
         if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         pending = null;
-        if (!Directive.AllowsWeapon(Main.LocalPlayer.HeldItem.type)) Main.LocalPlayer.controlUseItem = false;
+        BotState.Skills.Reset();
+        if (!Directive.AllowsWeapon(Main.LocalPlayer.HeldItem.type))
+            Main.LocalPlayer.controlUseItem = Main.LocalPlayer.controlUseTile = false;
         Event("directive_updated", "revision=" + Directive.Revision);
         if (patch["instructions"] is JsonObject changes && changes.ContainsKey("loadout") && Directive.HasLoadoutAdvice)
             DiagLog.Write($"[pvp-loadout] session={Session} loadout_revision={loadoutRevision} directive_revision={Directive.Revision} " +

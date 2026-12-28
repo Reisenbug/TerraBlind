@@ -1,8 +1,12 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ReLogic.Graphics;
@@ -15,16 +19,23 @@ namespace TerraBlind;
 
 public static class TerrainMap
 {
-    public static JsonObject Read(JsonObject args)
+    public static JsonObject Read(JsonObject args) => ReadAsync(args).GetAwaiter().GetResult();
+
+    internal static Task<JsonObject> ReadAsync(JsonObject args)
     {
         int Number(string key, int fallback) => args[key]?.GetValue<int>() ?? fallback;
         var player = Main.LocalPlayer;
         int width = Number("width", 120), height = Number("height", 80), scale = 6;
-        if (width is < 20 or > 200 || height is < 20 or > 160) throw new ArgumentException("地图宽度20..200格，高度20..160格。");
+        string format = args["format"]?.GetValue<string>() ?? "image";
+        int min = format == "grid" ? 1 : 20;
+        if (width < min || width > 200 || height < min || height > 160)
+            throw new ArgumentException($"地图宽度{min}..200格，高度{min}..160格。");
         int cx = Number("x", (int)(player.Center.X / 16)), cy = Number("y", (int)(player.Center.Y / 16));
         if (!WorldGen.InWorld(cx, cy, 1)) throw new ArgumentException("地图中心须在世界内。");
         int left = Math.Clamp(cx - width / 2, 1, Main.maxTilesX - width - 1);
         int top = Math.Clamp(cy - height / 2, 1, Main.maxTilesY - height - 1);
+        if (format == "grid") return Task.FromResult(ReadGrid(player, left, top, width, height));
+        if (format != "image") throw new ArgumentException("format须为image或grid。");
         const int margin = 54, header = 48, footer = 46;
         int imageWidth = width * scale + margin + 12, imageHeight = height * scale + header + footer;
         var device = Main.instance.GraphicsDevice;
@@ -38,8 +49,20 @@ public static class TerrainMap
         {
             device.SetRenderTarget(texture);
             device.Clear(new Color(8, 12, 18));
-            batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone);
-            void Box(Rectangle rect, Color color) => batch.Draw(TextureAssets.MagicPixel.Value, rect, color);
+            void Begin() => batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone);
+            Begin();
+            int boxes = 0;
+            void Box(Rectangle rect, Color color)
+            {
+                if (boxes == 2048)
+                {
+                    batch.End();
+                    Begin();
+                    boxes = 0;
+                }
+                batch.Draw(TextureAssets.MagicPixel.Value, rect, color);
+                boxes++;
+            }
             void Text(string value, int x, int y, Color color, float size = .7f)
                 => batch.DrawString(FontAssets.MouseText.Value, value, new Vector2(x, y), color, 0, Vector2.Zero, size, SpriteEffects.None, 0);
             void Outline(Rectangle r, Color color)
@@ -50,6 +73,8 @@ public static class TerrainMap
             Text($"LIVE TERRAIN   tile x={left}..{left + width - 1}   y={top}..{top + height - 1}", 10, 5, Color.White);
             Text("P=player  bright=solid  dark=wall  orange=falling  red=trap", 10, imageHeight - 39, Color.White, .6f);
             Text("Blue=water  red=lava  gold=honey  violet=shimmer  grid=10 tiles", 10, imageHeight - 21, Color.LightGray, .6f);
+            batch.End();
+            Begin();
             for (int y = top; y < top + height; y++)
             for (int x = left; x < left + width; x++)
             {
@@ -73,10 +98,12 @@ public static class TerrainMap
                 if (foreground)
                 {
                     int type = tile.TileType;
-                    string name = Lang.GetMapObjectName(map.Type);
-                    if (string.IsNullOrWhiteSpace(name)) name = TileID.Search.GetName(type);
-                    var old = legend.GetValueOrDefault(type, (name, raw, 0));
-                    legend[type] = (old.Item1, raw, old.Item3 + 1);
+                    if (!legend.TryGetValue(type, out var old))
+                    {
+                        old.Name = Lang.GetMapObjectName(map.Type);
+                        if (string.IsNullOrWhiteSpace(old.Name)) old.Name = TileID.Search.GetName(type);
+                    }
+                    legend[type] = (old.Name, raw, old.Cells + 1);
                 }
             }
             for (int x = left + (10 - left % 10) % 10; x < left + width; x += 10)
@@ -114,13 +141,9 @@ public static class TerrainMap
             if (body.Intersects(new Rectangle(margin, header, width * scale, height * scale)))
             { Outline(body, Color.White); Text("P", body.Right + 2, body.Top - 10, Color.White, .7f); }
             batch.End();
-            using var stream = new MemoryStream();
-            texture.SaveAsPng(stream, imageWidth, imageHeight);
-            byte[] png = stream.ToArray();
-            string id = AgentImages.Register(png);
-            string directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "maps"); Directory.CreateDirectory(directory);
-            string path = Path.Combine(directory, $"map-{Main.GameUpdateCount}-{id}.png"); File.WriteAllBytes(path, png);
-            return new JsonObject { ["ok"] = true, ["image_id"] = id, ["image_path"] = path, ["tick"] = Main.GameUpdateCount,
+            string directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "maps");
+            uint tick = Main.GameUpdateCount;
+            var result = new JsonObject { ["ok"] = true, ["tick"] = tick,
                 ["bounds"] = new JsonObject { ["x"] = left, ["y"] = top, ["width"] = width, ["height"] = height },
                 ["pixel_origin"] = new JsonArray(margin, header), ["pixels_per_tile"] = scale, ["grid_tiles"] = 10,
                 ["coordinate_rule"] = "世界格x=bounds.x+(图片像素x-pixel_origin[0])/pixels_per_tile；y同理，向下增大。",
@@ -132,7 +155,85 @@ public static class TerrainMap
                     { ["tile_type"] = p.Key, ["name"] = p.Value.Name, ["tile_cells"] = p.Value.Cells,
                         ["rgb"] = new JsonArray((int)p.Value.Color.R, (int)p.Value.Color.G, (int)p.Value.Color.B) }).ToArray()),
                 ["detail"] = "用于布局和粗略地形判断。精确施工、碰撞和危险确认使用原始方块查询与实际执行结果。" };
+            int count = imageWidth * imageHeight;
+            var pixels = ArrayPool<Color>.Shared.Rent(count);
+            try { texture.GetData(pixels, 0, count); }
+            catch { ArrayPool<Color>.Shared.Return(pixels); throw; }
+            return Task.Run(() =>
+            {
+                using var stream = new MemoryStream();
+                var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try { FNA3D.WritePNGStream(stream, imageWidth, imageHeight, imageWidth, imageHeight, pin.AddrOfPinnedObject()); }
+                finally { pin.Free(); ArrayPool<Color>.Shared.Return(pixels); }
+                byte[] png = stream.ToArray();
+                string id = AgentImages.Register(png);
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, $"map-{tick}-{id}.png");
+                File.WriteAllBytes(path, png);
+                result["image_id"] = id;
+                result["image_path"] = path;
+                return result;
+            });
         }
         finally { device.SetRenderTargets(previous); device.Viewport = viewport; }
+    }
+
+    static JsonObject ReadGrid(Player player, int left, int top, int width, int height)
+    {
+        var rows = new JsonArray();
+        var row = new StringBuilder(width);
+        var objects = new Dictionary<int, char>();
+        var actors = new JsonArray();
+        var area = new Rectangle(left * 16, top * 16, width * 16, height * 16);
+        void AddActor(string kind, Entity actor)
+        {
+            var box = actor.Hitbox;
+            if (!area.Intersects(box)) return;
+            actors.Add(new JsonObject { ["kind"] = kind, ["id"] = actor.whoAmI,
+                ["left"] = box.Left / 16, ["top"] = box.Top / 16,
+                ["right"] = (box.Right - 1) / 16, ["bottom"] = (box.Bottom - 1) / 16 });
+        }
+        foreach (var p in Main.ActivePlayers)
+            if (!p.dead && !p.ghost) AddActor(p == player ? "self" : "player", p);
+        foreach (var npc in Main.ActiveNPCs) AddActor("npc", npc);
+        var legend = new JsonObject { ["."] = "open", ["#"] = "solid", ["_"] = "half block",
+            ["1–4"] = "Terraria slope values", ["="] = "platform", ["F"] = "falling block", ["!"] = "trap or contact hazard",
+            ["~"] = "water", ["H"] = "honey", ["L"] = "lava", ["S"] = "shimmer" };
+        for (int y = top; y < top + height; y++)
+        {
+            row.Clear();
+            for (int x = left; x < left + width; x++)
+            {
+                Tile tile = Main.tile[x, y];
+                int type = tile.TileType;
+                bool active = tile.HasUnactuatedTile;
+                char cell;
+                if (active && (TileID.Sets.TouchDamageImmediate[type] > 0
+                    || type is TileID.PressurePlates or TileID.Traps or TileID.Boulder or TileID.Explosives)) cell = '!';
+                else if (active && Main.tileSolid[type] && !Main.tileSolidTop[type])
+                    cell = TileID.Sets.Falling[type] ? 'F' : tile.IsHalfBlock ? '_' : tile.Slope == SlopeType.Solid ? '#' : (char)('0' + (int)tile.Slope);
+                else if (tile.LiquidAmount > 0)
+                    cell = tile.LiquidType switch { LiquidID.Lava => 'L', LiquidID.Honey => 'H', LiquidID.Shimmer => 'S', _ => '~' };
+                else if (active && Main.tileSolidTop[type]) cell = '=';
+                else if (active && PlaceSpot.Blocks(x, y))
+                {
+                    if (!objects.TryGetValue(type, out cell))
+                    {
+                        cell = objects.Count < 26 ? (char)('a' + objects.Count) : '?';
+                        objects[type] = cell;
+                        legend[cell.ToString()] = cell == '?' ? "other occupied" : $"{TileID.Search.GetName(type)} ({type})";
+                    }
+                }
+                else cell = '.';
+                row.Append(cell);
+            }
+            rows.Add(row.ToString());
+        }
+        return new JsonObject { ["ok"] = true, ["format"] = "grid", ["tick"] = Main.GameUpdateCount,
+            ["bounds"] = new JsonObject { ["x"] = left, ["y"] = top, ["width"] = width, ["height"] = height },
+            ["player"] = new JsonObject { ["x"] = player.Center.X / 16, ["y"] = player.Center.Y / 16,
+                ["width_tiles"] = player.width / 16f, ["height_tiles"] = player.height / 16f },
+            ["rows"] = rows, ["legend"] = legend, ["solid_placement_blockers_inclusive_tiles"] = actors,
+            ["detail"] = "rows[dy][dx] at (bounds.x+dx,bounds.y+dy). Lowercase and ? are passable but occupied for placement. Read this grid's legend. Inspect exact cells before editing." };
     }
 }

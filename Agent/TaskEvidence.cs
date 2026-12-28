@@ -11,33 +11,55 @@ namespace TerraBlind;
 public class AgentTaskEvidence : GlobalNPC
 {
     static readonly Dictionary<int, int> Kills = new();
-    static readonly HashSet<(int X, int Y)> LootedChests = new();
-    static readonly HashSet<(int X, int Y)> UnlockedLootedChests = new();
-    internal static ulong ChestRevision { get; private set; }
-    internal static void NoteChestTransfer() => ChestRevision++;
-    internal static void Reset() { Kills.Clear(); LootedChests.Clear(); UnlockedLootedChests.Clear(); ChestRevision = 0; }
+    sealed class ChestEvidence
+    {
+        public readonly HashSet<(int X, int Y)> Looted = new(), Unlocked = new();
+        public readonly Dictionary<(int X, int Y), (int World, Chest Chest)> Emptied = new();
+        public ulong Revision;
+    }
 
-    internal sealed record ChestObservation(int X, int Y, bool Locked, Dictionary<int, int> Contents, Dictionary<int, int> Inventory);
+    static readonly HostedAgentState<ChestEvidence> chests = new();
+    static ChestEvidence Chests => chests.For(NativeAgent.TaskActor);
+    internal static ulong ChestRevision => Chests.Revision;
+    internal static void NoteChestTransfer() => Chests.Revision++;
+    internal static void Reset() { Kills.Clear(); Chests.Looted.Clear(); Chests.Unlocked.Clear(); Chests.Emptied.Clear(); Chests.Revision = 0; }
+
+    internal sealed record ChestObservation(int X, int Y, bool Locked, Dictionary<int, int> Contents, Dictionary<int, int> Inventory,
+        int World, Chest Source);
     static Dictionary<int, int> Counts(IEnumerable<Item> items) => items.Where(i => i != null && !i.IsAir)
         .GroupBy(i => i.type).ToDictionary(g => g.Key, g => g.Sum(i => i.stack));
 
     internal static ChestObservation ObserveChest(int x, int y)
     {
         var chest = Main.chest.FirstOrDefault(c => c != null && x >= c.x && x < c.x + 2 && y >= c.y && y < c.y + 2);
-        return chest == null ? null : new ChestObservation(chest.x, chest.y, Chest.IsLocked(chest.x, chest.y), Counts(chest.item), Counts(Main.LocalPlayer.inventory));
+        return chest == null ? null : new ChestObservation(chest.x, chest.y, Chest.IsLocked(chest.x, chest.y), Counts(chest.item), Counts(Main.LocalPlayer.inventory),
+            Main.worldID, chest);
+    }
+
+    internal static JsonObject PriorCollection(int x, int y)
+    {
+        if (Main.netMode != NetmodeID.SinglePlayer || Chests.Emptied.Count == 0) return null;
+        var now = ObserveChest(x, y);
+        if (now == null || now.Locked || now.Contents.Count != 0
+            || !Chests.Emptied.TryGetValue((now.X, now.Y), out var prior)
+            || now.World != prior.World || !ReferenceEquals(now.Source, prior.Chest)) return null;
+        return new JsonObject { ["outcome"] = "done", ["reason"] = "already_collected",
+            ["anchor"] = new JsonArray(now.X, now.Y), ["new_chest_loot_verified"] = false };
     }
 
     internal static bool VerifyChest(ChestObservation before)
     {
         if (before == null || Main.netMode != NetmodeID.SinglePlayer) return false;
         var after = ObserveChest(before.X, before.Y);
-        if (after == null) return false;
+        if (after == null || before.World != after.World || !ReferenceEquals(before.Source, after.Source)) return false;
         bool transferred = before.Contents.Any(item => item.Value > after.Contents.GetValueOrDefault(item.Key)
             && after.Inventory.GetValueOrDefault(item.Key) > before.Inventory.GetValueOrDefault(item.Key));
         if (!transferred) return false;
+        if (after.Contents.Count == 0) Chests.Emptied[(after.X, after.Y)] = (after.World, after.Source);
         NoteChestTransfer();
-        if (!LootedChests.Add((before.X, before.Y))) return false;
-        if (before.Locked && !after.Locked) UnlockedLootedChests.Add((before.X, before.Y));
+        if (!Chests.Looted.Add((before.X, before.Y))) return false;
+        if (before.Locked && !after.Locked) Chests.Unlocked.Add((before.X, before.Y));
+        if (AgentTools.FollowingHuman) NativeAgent.ReportSharedLoot(before, after);
         return true;
     }
 
@@ -46,11 +68,15 @@ public class AgentTaskEvidence : GlobalNPC
         if (Main.netMode == NetmodeID.SinglePlayer)
         {
             Kills[npc.type] = Kills.GetValueOrDefault(npc.type) + 1;
-            if (Config.I.AgentEnabled && AgentNetwork.CanAutomate && AgentTools.Watches.Subscribed("nearby_npc_killed")
-                && Microsoft.Xna.Framework.Vector2.Distance(npc.Center, Main.LocalPlayer.Center) / 16 <= AgentTools.Watches.Radius)
-                AgentTools.Watches.Emit("nearby_npc_killed", npc.type + ":" + Kills[npc.type], new JsonObject
-                { ["npc_type"] = npc.type, ["x"] = npc.Center.X / 16, ["y"] = npc.Center.Y / 16,
-                    ["killer_verified"] = false, ["drops_verified"] = false });
+            if (!Config.I.AgentEnabled) return;
+            NativeAgent.RunForTaskActors(() =>
+            {
+                if (AgentNetwork.CanAutomate && AgentTools.Watches.Subscribed("nearby_npc_killed")
+                    && Microsoft.Xna.Framework.Vector2.Distance(npc.Center, Main.LocalPlayer.Center) / 16 <= AgentTools.Watches.Radius)
+                    AgentTools.Watches.Emit("nearby_npc_killed", npc.type + ":" + Kills[npc.type], new JsonObject
+                    { ["npc_type"] = npc.type, ["x"] = npc.Center.X / 16, ["y"] = npc.Center.Y / 16,
+                        ["killer_verified"] = false, ["drops_verified"] = false });
+            });
         }
     }
 
@@ -61,8 +87,8 @@ public class AgentTaskEvidence : GlobalNPC
         return kind switch
         {
             "permanent_health" => Main.LocalPlayer.statLifeMax,
-            "position" => AtPosition(condition) ? 1 : 0,
-            "biome" => AtBiome(condition) ? 1 : 0,
+            "position" or "biome" => Arrived(condition, Main.LocalPlayer,
+                AgentTools.BoundLeader ?? AgentTools.DefenseLeader(Main.LocalPlayer)) ? 1 : 0,
             "tiles" => CountTiles(condition),
             "housing" => AgentTools.HousingCount(condition),
             "item" => Main.LocalPlayer.inventory.Where(item => item != null && !item.IsAir && item.type == type).Sum(item => item.stack),
@@ -73,7 +99,7 @@ public class AgentTaskEvidence : GlobalNPC
             "npc_kills" when Main.netMode == NetmodeID.SinglePlayer => Kills.GetValueOrDefault(type),
             "npc_kills" => throw new InvalidOperationException("当前本次击杀证据仅支持单人游戏；联机需要服务器确认，不能用历史Boss进度代替。"),
             "chests_looted" when Main.netMode == NetmodeID.SinglePlayer => condition["initially_locked"]?.GetValue<bool>() == true
-                ? UnlockedLootedChests.Count : LootedChests.Count,
+                ? Chests.Unlocked.Count : Chests.Looted.Count,
             "chests_looted" => throw new InvalidOperationException("开箱转移证据目前仅支持单人游戏。"),
             _ => throw new InvalidOperationException("未知完成条件。")
         };
@@ -95,9 +121,18 @@ public class AgentTaskEvidence : GlobalNPC
         return count;
     }
 
-    static bool AtBiome(JsonObject condition)
+    internal static bool Arrived(JsonObject condition, Player bot, Player leader)
     {
-        var p = Main.LocalPlayer;
+        bool Matches(Player player) => condition["kind"].ToString() == "position"
+            ? AtPosition(condition, player) : AtBiome(condition, player);
+        if (!Matches(bot)) return false;
+        if (condition["together"]?.GetValue<bool>() != true) return true;
+        return leader != null && leader != bot && Matches(leader)
+            && Microsoft.Xna.Framework.Vector2.Distance(bot.Center, leader.Center) <= 12 * 16;
+    }
+
+    static bool AtBiome(JsonObject condition, Player p)
+    {
         bool biome = condition["name"].ToString() switch
         {
             "jungle" => p.ZoneJungle,
@@ -124,13 +159,17 @@ public class AgentTaskEvidence : GlobalNPC
         return p.active && !p.dead && p.statLife > 0 && biome && depth;
     }
 
-    static bool AtPosition(JsonObject condition)
+    static bool AtPosition(JsonObject condition, Player player)
     {
-        var player = Main.LocalPlayer;
         int x = condition["x"].GetValue<int>(), y = condition["y"].GetValue<int>();
         if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
             throw new InvalidOperationException("position目标超出当前世界。");
-        float radius = condition["radius"].GetValue<int>() * 16f;
+        return PositionMatches(player, x, y, condition["radius"].GetValue<int>());
+    }
+
+    internal static bool PositionMatches(Player player, int x, int y, int radiusTiles)
+    {
+        float radius = radiusTiles * 16f;
         float dx = player.Center.X - (x + 0.5f) * 16f, dy = player.Center.Y - (y + 0.5f) * 16f;
         return player.active && !player.dead && player.statLife > 0 && dx * dx + dy * dy <= radius * radius;
     }

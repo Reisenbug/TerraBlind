@@ -8,6 +8,95 @@ namespace TerraBlind.JevariaCombat;
 
 public sealed class ProjectileAim : IAttackDriver
 {
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Player, Flight> flights = new();
+
+    internal sealed class Flight(int item, int type, float speed)
+    {
+        readonly float[] distance = new float[DecisionFacts.DodgeForecastTicks + 1];
+        int measured;
+        int placements;
+        float previousLimit;
+        public bool Placed => placements >= 2;
+        public float Reach { get; private set; } = float.PositiveInfinity;
+
+        public void ObservePlacement(Vector2 offset, Vector2 aim)
+        {
+            float length = offset.Length();
+            if (length < 64 || aim.Length() < length - 32 ||
+                Vector2.Distance(offset, Vector2.Normalize(aim) * length) > 32) return;
+            if (aim.Length() <= length + 32)
+            {
+                placements++;
+                if (length > Reach + 32) Reach = float.PositiveInfinity;
+                return;
+            }
+            if (Math.Abs(previousLimit - length) <= 32 && placements > 0)
+            {
+                placements++;
+                Reach = (length + previousLimit) / 2;
+            }
+            previousLimit = length;
+        }
+        public bool Matches(int weapon, int projectile) => item == weapon && type == projectile;
+        public bool Current(Item weapon, CombatSnapshot snapshot) =>
+            Matches(weapon.type, snapshot.ShotProjectileType) && speed == snapshot.ShotSpeed;
+
+        public bool Record(int tick, Vector2 offset, Vector2 direction)
+        {
+            float forward = Vector2.Dot(offset, direction);
+            if (tick >= distance.Length || forward <= distance[tick - 1] ||
+                !float.IsFinite(forward) || (offset - direction * forward).LengthSquared() > 1f) return false;
+            if (tick > measured && (tick == 1 || tick == 10))
+                DiagLog.Write($"[boss_aim] weapon={item} projectile={type} tick={tick} nominal={speed * tick:F1}px measured={forward:F1}px");
+            distance[tick] = forward;
+            measured = Math.Max(measured, tick);
+            return true;
+        }
+
+        public bool Solve(Vector2 origin, Vector2 point, Vector2 velocity, float lifetime, out Vector2 aim)
+        {
+            float gap = Vector2.Distance(origin, point);
+            if (Placed)
+            {
+                aim = point;
+                return gap <= Reach;
+            }
+            for (int i = 1; i <= measured && i <= lifetime; i++)
+            {
+                var future = point + velocity * i;
+                float next = Vector2.Distance(origin, future) - distance[i];
+                if (next > 0) { gap = next; continue; }
+                aim = point + velocity * (i - 1 + (gap > 0 ? gap / (gap - next) : 0));
+                return true;
+            }
+            return Intercept.TrySolve(origin, point, velocity, speed, out aim, lifetime);
+        }
+    }
+
+    internal static Flight MatchFlight(Player owner, Item weapon, Projectile projectile) =>
+        flights.TryGetValue(owner, out var flight) && flight.Matches(weapon.type, projectile.type) ? flight : null;
+
+    internal static Flight CurrentFlight(Player player, CombatSnapshot snapshot)
+    {
+        if (!flights.TryGetValue(player, out var flight) || !flight.Current(player.HeldItem, snapshot))
+        {
+            flights.Remove(player);
+            flight = new Flight(player.HeldItem.type, snapshot.ShotProjectileType, snapshot.ShotSpeed);
+            flights.Add(player, flight);
+        }
+        return flight;
+    }
+
+    internal static bool Lead(Player player, CombatSnapshot snapshot, Vector2 origin, Vector2 point, out Vector2 aim)
+    {
+        int type = snapshot.ShotProjectileType;
+        ContentSamples.ProjectilesByType.TryGetValue(type, out var shot);
+        float lifetime = shot is { timeLeft: > 0 } ? shot.timeLeft / (float)(shot.extraUpdates + 1) : float.PositiveInfinity;
+        if (type == ProjectileID.ThornChakram)
+            lifetime = Math.Min(lifetime, 30f / ((shot?.extraUpdates ?? 0) + 1));
+        return CurrentFlight(player, snapshot).Solve(origin, point, snapshot.Boss.Velocity, lifetime, out aim);
+    }
+
     private bool _weaponSelected;
     private int _previousSlot = -1;
     private int _autoSlot = -1;
@@ -51,10 +140,20 @@ public sealed class ProjectileAim : IAttackDriver
         Status = "no firing solution";
         Item weapon = player.HeldItem;
         int type = snapshot.ShotProjectileType;
-        if (type == ProjectileID.None || snapshot.ShotSpeed <= 0f) return false;
+        Vector2 origin = player.MountedCenter;
+        Vector2 ClosestBossPoint()
+        {
+            Vector2 halfSize = snapshot.Boss.Size * .5f;
+            return Vector2.Clamp(origin, snapshot.Boss.Center - halfSize, snapshot.Boss.Center + halfSize);
+        }
+        if (type == ProjectileID.None)
+        {
+            if (!FightCoordinator.CanHitTargetFrom(player, weapon, origin, ClosestBossPoint())) return false;
+            ApplyAim(player, weapon, target);
+            return true;
+        }
         ContentSamples.ProjectilesByType.TryGetValue(type, out var shot);
         if (shot?.aiStyle == ProjAIStyleID.Flail) return TryFlail(player, snapshot.Boss, shot, out target);
-        Vector2 origin = player.MountedCenter;
         if (weapon.type == ItemID.DartPistol)
         {
             int facing = snapshot.Boss.Center.X >= origin.X ? 1 : -1;
@@ -66,18 +165,41 @@ public sealed class ProjectileAim : IAttackDriver
         }
         else
         {
-            float lifetime = shot is { timeLeft: > 0 } ? shot.timeLeft / (float)(shot.extraUpdates + 1) : float.PositiveInfinity;
-            if (type == ProjectileID.ThornChakram)
-                lifetime = Math.Min(lifetime, 30f / ((shot?.extraUpdates ?? 0) + 1));
-            if (!Intercept.TrySolve(origin, snapshot.Boss.Center, snapshot.Boss.Velocity, snapshot.ShotSpeed, out target, lifetime)
-                || !FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
+            bool CanReach(Vector2 hitPoint, out Vector2 aim)
+                => Lead(player, snapshot, origin, hitPoint, out aim)
+                    && FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim);
+            if (!CanReach(snapshot.Boss.Center, out target) && !CanReach(ClosestBossPoint(), out target))
+            {
+                // A failed constant-velocity intercept need not stop a cost-free shot.
+                if (weapon.consumable || weapon.useAmmo != AmmoID.None || weapon.mana > 0) return false;
+                target = snapshot.Boss.Center;
+                if (!FightCoordinator.CanHitTargetFrom(player, weapon, origin, target))
+                {
+                    target = ClosestBossPoint();
+                    if (!FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
+                }
+                ApplyAim(player, weapon, target);
+                if (player.controlUseItem) Status = "firing at current position";
+                return true;
+            }
         }
-        Cursor.AimPx(target.X, target.Y);
-        player.controlUseItem = type != ProjectileID.ThornChakram || player.releaseUseItem
-            && player.ownedProjectileCounts[type] == 0;
-        Status = player.controlUseItem ? "firing" : "waiting for chakram release";
+        ApplyAim(player, weapon, target);
         return true;
     }
+
+    private void ApplyAim(Player player, Item weapon, Vector2 target)
+    {
+        Cursor.AimPx(target.X, target.Y);
+        player.controlUseItem = WantsUseInput(player, weapon);
+        Status = player.controlUseItem ? "firing" : weapon.shoot == ProjectileID.ThornChakram
+            ? "waiting for chakram release" : "releasing attack input";
+    }
+
+    internal static bool WantsUseInput(Player player, Item weapon)
+        => weapon.shoot == ProjectileID.ThornChakram
+            ? player.itemAnimation == 0 && player.releaseUseItem
+                && player.ownedProjectileCounts[ProjectileID.ThornChakram] == 0
+            : weapon.channel || player.itemAnimation > 0 || player.CanAutoReuseItem(weapon) || player.releaseUseItem;
 
     static bool TryThrown(Vector2 origin, CombatEntity boss, Projectile shot, float speed, out Vector2 aim)
     {

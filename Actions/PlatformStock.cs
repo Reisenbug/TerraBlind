@@ -16,11 +16,33 @@ namespace TerraBlind
 		private const int RetryCooldown = 600; // 合失败了别每半秒重试一次
 		private const int ShortRetry = 60;     // 配方表还没建好那种,过一秒就能成
 
-		private static int _nextTry;
+		sealed class ActorState
+		{
+		    public int _nextTry;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref int _nextTry => ref BotState._nextTry;
 
 		// 【跨局要清】:GameUpdateCount 每次进世界从头数,上一局留下的 _nextTry
 		// 会让新一局开头几十秒不补货
 		public override void OnWorldLoad() => _nextTry = 0;
+
+		internal static bool TrySupplyMissing(Player player)
+		{
+			if (Main.GameUpdateCount < _nextTry || NavCoordinator.PlatformInventorySlot(player) >= 0
+				|| Predicates.Have(ItemID.Wood) <= WoodReserve || !Main.mouseItem.IsAir) return false;
+			int crafted = CraftCoordinator.Craft(ItemId, 1);
+			if (crafted == 0)
+			{
+				_nextTry = (int)Main.GameUpdateCount + (CraftCoordinator.LastStop == "no_recipe" ? ShortRetry : RetryCooldown);
+				return false;
+			}
+			DiagLog.Write($"[platstock] navigation crafted={crafted}");
+			return true;
+		}
 
 		public static void Tick()
 		{

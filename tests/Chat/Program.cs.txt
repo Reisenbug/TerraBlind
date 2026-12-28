@@ -30,8 +30,14 @@ class Program
 
 namespace Terraria
 {
+    public class Player { public int whoAmI; public string name; }
     public static class Main
     {
+        public const int maxPlayers = 255;
+        public static int netMode, myPlayer;
+        public static bool gameMenu;
+        public static readonly Player[] player = new Player[maxPlayers];
+        public static Player LocalPlayer => player[myPlayer];
         public static int screenWidth = 1280;
         public static float UIScale = 1;
         public static readonly List<string> Chat = new();
@@ -41,6 +47,19 @@ namespace Terraria
     {
         public static string[] WordwrapString(string text, DynamicSpriteFont font, int width, int maxLines, out int count)
             => engine::Terraria.Utils.WordwrapString(text, font, width, maxLines, out count);
+    }
+}
+namespace Terraria.ID
+{
+    public static class NetmodeID { public const int SinglePlayer = 0; }
+}
+namespace Terraria.Chat.Commands
+{
+    public class SayChatCommand { }
+    public static class On_SayChatCommand
+    {
+        public delegate void orig_ProcessIncomingMessage(SayChatCommand self, string text, byte clientId);
+        public static Action<orig_ProcessIncomingMessage, SayChatCommand, string, byte> ProcessIncomingMessage;
     }
 }
 namespace Terraria.GameContent
@@ -53,7 +72,13 @@ namespace Terraria.GameContent
 }
 namespace Terraria.ModLoader
 {
-    public class ModSystem { public virtual void PostUpdateEverything() { } public virtual void OnWorldUnload() { } }
+    public class ModSystem
+    {
+        public virtual void Load() { }
+        public virtual void Unload() { }
+        public virtual void PostUpdateEverything() { }
+        public virtual void OnWorldUnload() { }
+    }
     public enum CommandType { Chat }
     public class CommandCaller { public void Reply(string text) { } }
     public abstract class ModCommand
@@ -67,10 +92,31 @@ namespace Terraria.ModLoader
 }
 namespace TerraBlind
 {
+    using Terraria;
+    public partial class AgentChat
+    {
+        static void DeliverGroups() { }
+        static void ClearGroups() { }
+        static void SubmitGroup(string text) { }
+    }
+    public static class HostedBot
+    {
+        public static int Count => 0;
+        public static Player GetPlayer(int slot) => null;
+    }
+    public static class HostedAgentContext { public static Player Actor => null; }
+    public static class AgentPanel
+    {
+        public static Player ChatRecipient => null;
+        public static void Record(int slot, bool user, string text, bool conversation = true) { }
+        public static void PlayerSpeech(string text) { }
+        public static void SpeechComplete(Player player, string text) { }
+        public static string DescribeItemLinks(string text) => text;
+    }
     public class Config { public static Config I = new(); public bool AgentEnabled; }
-    public static class NativeAgent { public static void Submit(string text) { } }
+    public static class NativeAgent { public static void Submit(Player target, string text) { } }
     public static class DiagLog { public static void Write(string text) { } }
-    public static class AgentNetwork { public static bool RelayAgentReply(string text) => false; }
+    public static class AgentNetwork { public static bool RelayAgentReply(string text, bool conversation) => false; }
     public static class HttpServerSystem
     {
         public static string JsonEscPublic(string text) => text;

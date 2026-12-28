@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.Localization;
 using Port = TerraBlind.JevariaCombat;
 using V = System.Numerics.Vector2;
 
@@ -17,38 +18,115 @@ namespace TerraBlind;
 public static partial class PvpDuel
 {
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
-    static readonly Port.GameSensor Sensor = new();
-    static Port.GameMovement Movement = NewMovement();
-    static Port.GameMovement NewMovement() => new() { CommitGrapple = true };
-    static CancellationTokenSource lifetime;
-    static Task<PvpTactics.Decision> pending;
-    static Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose;
-    static readonly Stopwatch requestClock = new();
-    static Dictionary<string, Port.DodgeOption> options;
-    static Dictionary<string, (int Slot, int Type, int Prefix)> requestItems;
-    static Port.CombatSnapshot requestSnapshot, appliedSnapshot;
-    static Port.DodgeIntent intent = Port.DodgeIntent.Idle;
-    static Vector2 requestSelf, requestTarget, lastPosition;
-    static int frames, preferredSlot, choiceAge, lastHp, lastTargetHp;
-    static bool lastAimClear, fireIntent = true;
-    static string aimKind = "velocity";
-    static int plannedType, plannedPrefix;
-    static int observedHp;
-    static string strategy, mode, movementReason, attackReason;
-    static ulong sequence;
-    static float range;
-    static bool waitingForRespawn;
-    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile);
-    static CoverCell? offeredCover, queuedCover, activeCover;
-    static long coverLease, coverRevision;
-    static ulong coverDeadline, coverRetryTick, coverQueueDeadline;
-    static ulong moveSequence;
-    static Vector2 moveFrom;
-    public static bool UntilStopped { get; private set; }
-    public static int Target { get; private set; } = -1;
+    sealed class ActorState
+    {
+        public readonly Port.GameSensor Sensor = new();
+        public readonly BossSkills Skills = new();
+        public readonly Dictionary<string, BossSkills.Choice> Techniques = new();
+        public string LastInput;
+        public string LastProjectile;
+        public Port.GameMovement Movement = NewMovement();
+        public CancellationTokenSource lifetime;
+        public Task<PvpTactics.Decision> pending;
+        public Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose;
+        public readonly Stopwatch requestClock = new();
+        public Dictionary<string, Port.DodgeOption> options;
+        public Dictionary<string, (int Slot, int Type, int Prefix)> requestItems;
+        public Port.CombatSnapshot requestSnapshot;
+        public Port.CombatSnapshot appliedSnapshot;
+        public Port.DodgeIntent intent = Port.DodgeIntent.Idle;
+        public Vector2 requestSelf;
+        public Vector2 requestTarget;
+        public Vector2 lastPosition;
+        public int? frames;
+        public int preferredSlot;
+        public int choiceAge;
+        public int lastHp;
+        public int lastTargetHp;
+        public bool lastAimClear;
+        public bool fireIntent = true;
+        public string aimKind = "velocity";
+        public int plannedType;
+        public int plannedPrefix;
+        public int observedHp;
+        public string strategy;
+        public string mode;
+        public string movementReason;
+        public string attackReason;
+        public ulong sequence;
+        public float range;
+        public bool waitingForRespawn;
+        public CoverCell? offeredCover;
+        public CoverCell? offeredBreach;
+        public readonly Dictionary<string, CoverCell> placements = new();
+        public CoverCell? queuedCover;
+        public CoverCell? activeCover;
+        public long coverLease;
+        public long coverRevision;
+        public ulong coverDeadline;
+        public ulong coverRetryTick;
+        public ulong breachRetryTick;
+        public ulong coverQueueDeadline;
+        public ulong moveSequence;
+        public Vector2 moveFrom;
+        public bool UntilStopped;
+        public int Target = -1;
+        public string Outcome = "idle";
+        public int Decisions;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static Port.GameSensor Sensor => BotState.Sensor;
+    static ref Port.GameMovement Movement => ref BotState.Movement;
+    static Port.GameMovement NewMovement() => new();
+    static ref CancellationTokenSource lifetime => ref BotState.lifetime;
+    static ref Task<PvpTactics.Decision> pending => ref BotState.pending;
+    static ref Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose => ref BotState.choose;
+    static Stopwatch requestClock => BotState.requestClock;
+    static ref Dictionary<string, Port.DodgeOption> options => ref BotState.options;
+    static ref Dictionary<string, (int Slot, int Type, int Prefix)> requestItems => ref BotState.requestItems;
+    static ref Port.CombatSnapshot requestSnapshot => ref BotState.requestSnapshot;
+    static ref Port.CombatSnapshot appliedSnapshot => ref BotState.appliedSnapshot;
+    static ref Port.DodgeIntent intent => ref BotState.intent;
+    static ref Vector2 requestSelf => ref BotState.requestSelf;
+    static ref Vector2 requestTarget => ref BotState.requestTarget;
+    static ref Vector2 lastPosition => ref BotState.lastPosition;
+    static ref int? frames => ref BotState.frames;
+    static ref int preferredSlot => ref BotState.preferredSlot;
+    static ref int choiceAge => ref BotState.choiceAge;
+    static ref int lastHp => ref BotState.lastHp;
+    static ref int lastTargetHp => ref BotState.lastTargetHp;
+    static ref bool lastAimClear => ref BotState.lastAimClear;
+    static ref bool fireIntent => ref BotState.fireIntent;
+    static ref string aimKind => ref BotState.aimKind;
+    static ref int plannedType => ref BotState.plannedType;
+    static ref int plannedPrefix => ref BotState.plannedPrefix;
+    static ref int observedHp => ref BotState.observedHp;
+    static ref string strategy => ref BotState.strategy;
+    static ref string mode => ref BotState.mode;
+    static ref string movementReason => ref BotState.movementReason;
+    static ref string attackReason => ref BotState.attackReason;
+    static ref ulong sequence => ref BotState.sequence;
+    static ref float range => ref BotState.range;
+    static ref bool waitingForRespawn => ref BotState.waitingForRespawn;
+    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false, bool Finish = false, string Move = null, int Top = 0);
+    static ref CoverCell? offeredCover => ref BotState.offeredCover;
+    static ref CoverCell? queuedCover => ref BotState.queuedCover;
+    static ref CoverCell? activeCover => ref BotState.activeCover;
+    static ref long coverLease => ref BotState.coverLease;
+    static ref long coverRevision => ref BotState.coverRevision;
+    static ref ulong coverDeadline => ref BotState.coverDeadline;
+    static ref ulong coverRetryTick => ref BotState.coverRetryTick;
+    static ref ulong coverQueueDeadline => ref BotState.coverQueueDeadline;
+    static ref ulong moveSequence => ref BotState.moveSequence;
+    static ref Vector2 moveFrom => ref BotState.moveFrom;
+    public static bool UntilStopped { get => BotState.UntilStopped; private set => BotState.UntilStopped = value; }
+    public static int Target { get => BotState.Target; private set => BotState.Target = value; }
     public static bool Active => Target >= 0;
-    public static string Outcome { get; private set; } = "idle";
-    public static int Decisions { get; private set; }
+    public static string Outcome { get => BotState.Outcome; private set => BotState.Outcome = value; }
+    public static int Decisions { get => BotState.Decisions; private set => BotState.Decisions = value; }
     static V N(Vector2 value) => new(value.X, value.Y);
     static bool IsCombatWeapon(Item item) => !item.IsAir && item.damage > 0 && item.useStyle > 0
         && item.ammo <= 0 && item.pick <= 0 && item.axe <= 0 && item.hammer <= 0;
@@ -73,7 +151,7 @@ public static partial class PvpDuel
         return result;
     }
 
-    public static bool Start(int target, int seconds, int weaponSlot, float maxDistance, string instructions, out string reason,
+    public static bool Start(int target, int? seconds, int weaponSlot, float maxDistance, string instructions, out string reason,
         Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> decide = null, bool untilStopped = false)
     {
         Stop();
@@ -83,6 +161,7 @@ public static partial class PvpDuel
         if (reason == "" && (!self.active || self.dead)) reason = "self_dead";
         if (reason == "" && (!AgentPermissions.Attack || !AgentPermissions.Dodge)) reason = "combat_permission_denied";
         var backend = DecisionBackend.Select();
+        if (reason == "" && !Config.I.AgentDecisionEnabled) reason = "decision_disabled";
         if (reason == "" && string.IsNullOrWhiteSpace(backend.Key)) reason = "missing_jev_key";
         preferredSlot = Math.Clamp(weaponSlot, 0, 9);
         var weapons = Weapons(self);
@@ -98,35 +177,44 @@ public static partial class PvpDuel
             HostedBot.ReturnInputToHuman();
         mode = weapons.ContainsKey("ranged") ? "ranged" : "melee";
         self.selectedItem = weapons[mode];
-        aimKind = "velocity"; fireIntent = true; plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
+        aimKind = "velocity"; fireIntent = string.IsNullOrWhiteSpace(instructions); plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
         UntilStopped = untilStopped;
-        frames = Math.Clamp(seconds, 1, 120) * 60; range = maxDistance * 16;
+        frames = !untilStopped && seconds.HasValue ? Math.Clamp(seconds.Value, 1, 120) * 60 : null;
+        range = maxDistance * 16;
         strategy = instructions;
         lastHp = self.statLife; lastTargetHp = Main.player[target].statLife; lastPosition = self.Center;
         observedHp = self.statLife;
         coverRetryTick = 0;
+        BotState.breachRetryTick = 0;
+        lastAimClear = false;
         moveSequence = 0;
         intent = Port.DodgeIntent.Idle; appliedSnapshot = requestSnapshot = null;
         choiceAge = 999; Decisions = 0; sequence = 0; movementReason = attackReason = "";
         choose = decide ?? ((scene, token) => PvpTactics.Choose(Http, backend, scene, token));
         lifetime = new CancellationTokenSource(); waitingForRespawn = false; Target = target; Outcome = "running";
         BeginSession(target);
-        DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={seconds} strategy={strategy}");
+        DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={frames / 60} until_stopped={UntilStopped} provider={(decide == null ? backend.Provider : "custom")} strategy={strategy}");
         return true;
     }
 
     static void ClearControls(Player self)
     {
         self.controlLeft = self.controlRight = self.controlUp = self.controlDown = false;
-        self.controlJump = self.controlHook = self.controlUseItem = false;
+        self.controlJump = self.controlHook = self.controlUseItem = self.controlUseTile = false;
     }
 
     public static void Stop(string outcome = "stopped")
     {
+        BotState.Skills.Reset();
+        BotState.Techniques.Clear();
+        BotState.LastInput = null;
+        BotState.LastProjectile = null;
         if (coverLease != 0) ItemUseCoordinator.Stop();
-        coverLease = 0; activeCover = offeredCover = queuedCover = null;
+        coverLease = 0; activeCover = offeredCover = BotState.offeredBreach = queuedCover = null;
         if (Active)
         {
+            if (outcome == "duration_complete") history.FinishLife("timeout");
+            history.EndRound();
             Movement.Release(Main.LocalPlayer); ClearControls(Main.LocalPlayer);
             Outcome = outcome;
             Event("stopped", outcome);
@@ -142,6 +230,77 @@ public static partial class PvpDuel
 
     static float MeleeReach(Player self, Player target, Item item)
         => Math.Max(32, Math.Max(item.width, item.height) * item.scale + self.width / 2f) + target.width / 2f;
+
+    internal static bool InSwing(Player self, Player target, Item item, int lead = 0)
+    {
+        Vector2 delta = target.Center - self.Center + (target.velocity - self.velocity) * lead;
+        if (item.useStyle != 1) return delta.Length() <= MeleeReach(self, target, item);
+        var frame = self.GetItemDrawFrame(item.type);
+        float scale = self.GetAdjustedItemScale(item);
+        float width = frame.Width * scale, height = frame.Height * scale;
+        float x = Math.Abs(delta.X) - target.width * .5f;
+        float y = delta.Y * self.gravDir;
+        // The overhead part of a swing reaches higher but not as far forward as the follow-through.
+        return (x <= width * .8f + self.width * .5f && y >= -height * 1.4f - target.height * .5f && y <= target.height * .5f)
+            || (x <= width + self.width * .5f && y >= -height * .5f - target.height * .5f && y <= height * .5f + target.height * .5f);
+    }
+
+    static bool CanSwing(Player self, Player target, Item item) =>
+        (InSwing(self, target, item) || InSwing(self, target, item, 2)) && Clear(self.Center, target.Center);
+
+    static int AttackCommitment(Item item) => Math.Max(1, Math.Max(item.useTime, item.useAnimation) + item.reuseDelay);
+
+    static bool PrepareSwing(Player self, Player target, Item blade, Item ranged)
+    {
+        if (CanSwing(self, target, blade)) return true;
+        if (blade.useStyle != 1) return false;
+        int horizon = Math.Min(8, AttackCommitment(ranged) - 1);
+        for (int tick = 3; tick <= horizon; tick++)
+            if (InSwing(self, target, blade, tick))
+                return Clear(self.Center, target.Center) && Clear(self.Center + self.velocity * tick, target.Center + target.velocity * tick);
+        return false;
+    }
+
+    static bool FreeDuel => string.IsNullOrWhiteSpace(strategy) && !Directive.HasInstructions;
+
+    static void ReactToContact(Player self, Player target, Dictionary<string, int> weapons)
+    {
+        if (!FreeDuel || !fireIntent || queuedCover != null || BotState.Skills.WeaponPending ||
+            self.controlHook || self.itemAnimation > 1 || self.itemTime > 1 ||
+            !weapons.TryGetValue(mode, out int slot) || self.inventory[slot].type != plannedType ||
+            self.inventory[slot].prefix != plannedPrefix) return;
+
+        string next = mode;
+        if (ContactMode(mode))
+        {
+            if (!weapons.TryGetValue("ranged", out int ranged)
+                || PrepareSwing(self, target, self.inventory[slot], self.inventory[ranged])) return;
+            next = "ranged";
+        }
+        else
+        {
+            var current = self.inventory[slot];
+            float best = FirstHitPerCommitment(current);
+            foreach (var pair in weapons)
+            {
+                var blade = self.inventory[pair.Value];
+                if (!ContactMode(pair.Key) || blade.useStyle != 1) continue;
+                float pressure = FirstHitPerCommitment(blade);
+                if (pressure <= best || !PrepareSwing(self, target, blade, current)) continue;
+                next = pair.Key;
+                best = pressure;
+            }
+        }
+        if (next == mode) return;
+        var item = self.inventory[weapons[next]];
+        mode = next;
+        plannedType = item.type;
+        plannedPrefix = item.prefix;
+        aimKind = ContactMode(mode) ? "body" : "coverage";
+        DiagLog.Write($"[pvp] contact_swap={mode} delta={target.Center - self.Center} item={item.type}");
+
+        float FirstHitPerCommitment(Item weapon) => self.GetWeaponDamage(weapon) / (float)AttackCommitment(weapon);
+    }
 
     readonly record struct ShotWeapon(int Projectile, PvpTactics.ShotFlight Flight, int Width, int Height, bool ThroughTiles, int Ammo);
 
@@ -228,71 +387,196 @@ public static partial class PvpDuel
 
     static bool ContactMode(string value) => value.StartsWith("melee", StringComparison.Ordinal);
 
+    static bool CoverUseful(Player self, Player target, Dictionary<string, int> weapons)
+    {
+        int enemyShot = target.HeldItem.shoot;
+        if (enemyShot <= 0 || !ContentSamples.ProjectilesByType.TryGetValue(enemyShot, out var incoming)
+            || !incoming.tileCollide || incoming.aiStyle is not (0 or 1)) return false;
+        return weapons.Values.Any(slot => ReadShot(self, self.inventory[slot])?.ThroughTiles == true)
+            || FreeDuel && Main.GameUpdateCount < history.PressureUntil && self.statLife < target.statLife;
+    }
+
+    static bool UnderScreenFire(Player self, Player target) => FreeDuel
+        && Main.GameUpdateCount < history.PressureUntil && !lastAimClear
+        && PvpTerrain.TargetScreen(self, target).HasValue;
+
     static CoverCell? FindCover(Player self, Player target, Dictionary<string, int> weapons)
     {
         if (Main.GameUpdateCount < coverRetryTick || self.grapCount > 0 || Movement.GrappleActive
             || Main.mouseItem?.IsAir == false) return null;
-        int slot = -1;
-        for (int i = 0; i < 10; i++)
-        {
-            var block = self.inventory[i];
-            int type = block.createTile;
-            if (!block.IsAir && type >= 0 && Main.tileSolid[type]
-                && !Main.tileSolidTop[type] && !TileID.Sets.Falling[type])
-            { slot = i; break; }
-        }
-        if (slot < 0 || !weapons.Values.Any(weapon => ReadShot(self, self.inventory[weapon])?.ThroughTiles == true)) return null;
-        int enemyShot = target.HeldItem.shoot;
-        if (enemyShot <= 0 || !ContentSamples.ProjectilesByType.TryGetValue(enemyShot, out var incoming)
-            || !incoming.tileCollide || incoming.aiStyle is not (0 or 1))
-            return null;
-        var cell = PvpTerrain.FindCoverCell(self, target, (x, y) => CanPlaceCover(self, x, y));
+        int slot = Array.FindIndex(self.inventory, 0, 10, ShieldMaterial);
+        if (slot < 0 || !CoverUseful(self, target, weapons)) return null;
+        bool Allowed(int x, int y) => CanPlaceCover(self, x, y);
+        bool incoming = UnderScreenFire(self, target);
+        var cell = PvpTerrain.FindCoverCell(self, target, Allowed, false, incoming);
+        bool foundation = !cell.HasValue && self.inventory[slot].stack >= 2;
+        if (foundation) cell = PvpTerrain.FindCoverCell(self, target, Allowed, true, incoming);
         return cell.HasValue ? new CoverCell(cell.Value.X, cell.Value.Y, slot, self.inventory[slot].type,
-            self.inventory[slot].createTile) : null;
+            self.inventory[slot].createTile, foundation) : null;
     }
 
     static bool CanPlaceCover(Player self, int x, int y) => Directive.AllowsTerrain(true, x, y)
         && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
         && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, y) && Reach.CanPlace(self, x, y);
 
+    static bool ShieldMaterial(Item item)
+    {
+        int type = item.createTile;
+        return !item.IsAir && type >= 0 && type < Main.tileSolid.Length && Main.tileSolid[type]
+            && !Main.tileSolidTop[type] && !TileID.Sets.Platforms[type] && !Main.tileFrameImportant[type] && !TileID.Sets.Falling[type];
+    }
+
+    static bool CanShield(Player self, Player target, CoverCell cell)
+    {
+        var item = self.inventory[cell.Slot];
+        if (!ShieldMaterial(item) || item.type != cell.Item || item.createTile != cell.Tile
+            || item.stack < cell.Y - cell.Top + 1 || !PvpTerrain.CanExtend(self, target, cell.X, cell.Y)
+            || ItemUseCoordinator.PlatformPlacementBlocker(item, cell.X, cell.Y) != null) return false;
+        for (int y = cell.Y; y >= cell.Top; y--)
+            if (!CanPlaceCover(self, cell.X, y) || !PvpTerrain.OpenCell(self, target, cell.X, y)) return false;
+        return true;
+    }
+
+    static void OfferPlacements(Player self, Player target, JsonObject scene)
+    {
+        var placements = BotState.placements;
+        placements.Clear();
+        if (BotState.Skills.WeaponPending || Main.mouseItem?.IsAir == false || ItemUseCoordinator.IsActive
+            || Main.GameUpdateCount < coverRetryTick || self.grapCount > 0 || Movement.GrappleActive) return;
+        int slot = Array.FindIndex(self.inventory, 0, 10, ShieldMaterial);
+        if (slot < 0 || PvpTerrain.IncomingLine(self, target) is not { } line) return;
+        var item = self.inventory[slot];
+        int foot = (int)((self.Bottom.Y - 1) / 16);
+        for (int y = line.Y; y <= Math.Max(foot, line.Y); y++)
+        {
+            var cell = new CoverCell(line.X, y, slot, item.type, item.createTile, Top: line.Y);
+            if (!CanShield(self, target, cell)) continue;
+            var choices = new JsonObject();
+            foreach (var (move, option) in options)
+            {
+                if (option.HookTarget != null || option.Intent.Dash
+                    || y != line.Y && option.Intent.Direction != Port.DodgeDirection.Stay) continue;
+                string id = "place_" + placements.Count;
+                placements[id] = cell with { Move = move };
+                choices[id] = new JsonObject { ["move"] = move, ["material"] = item.Name,
+                    ["x"] = line.X, ["top"] = line.Y, ["blocks"] = y - line.Y + 1, ["incoming_frames"] = line.Frames };
+            }
+            if (placements.Count > 0) scene["placement_options"] = choices;
+            return;
+        }
+    }
+
     static bool TryPlaceCover(Player self, Player target, CoverCell cell)
     {
         if (Movement.GrappleActive || self.grapCount > 0
             || self.itemAnimation > 0 || self.itemTime > 0 || ItemUseCoordinator.IsActive
             || Main.mouseItem?.IsAir == false || self.inventory[cell.Slot].IsAir || self.inventory[cell.Slot].type != cell.Item
-            || !CanPlaceCover(self, cell.X, cell.Y) || !PvpTerrain.CanCoverCell(self, target, cell.X, cell.Y)
-            || !PvpTerrain.WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue
-            || !PvpTerrain.DirectShotClear(self.Center, target.Center)
-            || !Weapons(self).Values.Any(slot => ReadShot(self, self.inventory[slot])?.ThroughTiles == true)) return false;
-        coverLease = BeginAction("pvp_cover");
-        activeCover = cell;
-        coverDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(self.inventory[cell.Slot].useTime + 12, 20, 60);
-        ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = cell.X, TargetWy = cell.Y, Slot = cell.Slot,
-            DurationTicks = (int)(coverDeadline - Main.GameUpdateCount), Strict = true });
-        DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state=started x={cell.X} y={cell.Y} tile={cell.Tile}");
+            || cell.Foundation && (self.inventory[cell.Slot].stack < 2 || !CanPlaceCover(self, cell.X, cell.Y - 1))
+            || !CanPlaceCover(self, cell.X, cell.Y)
+            || !PvpTerrain.CanCoverCell(self, target, cell.X, cell.Y, cell.Foundation, cell.Finish ? cell.Tile : -1)
+            || !cell.Finish && !PvpTerrain.WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue
+            || !PvpTerrain.DirectShotClear(self.Center, target.Center) && !UnderScreenFire(self, target)
+            || !CoverUseful(self, target, Weapons(self))) return false;
+        StartTerrainAction(cell, Math.Clamp(self.inventory[cell.Slot].useTime + 12, 20, 60));
         return true;
+    }
+
+    static bool CanBreach(Player self, CoverCell cell, bool requireReach = true)
+    {
+        var item = self.inventory[cell.Slot];
+        return !item.IsAir && item.type == cell.Item && item.pick > 0
+            && Directive.AllowsTerrain(false, cell.X, cell.Y)
+            && AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)
+            && !AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, cell.X, cell.Y)
+            && (!requireReach || Reach.CanMine(self, cell.X, cell.Y, item)) && LavaSafety.CanMine(cell.X, cell.Y);
+    }
+
+    static CoverCell? FindBreach(Player self, Player target, bool requireReach = true)
+    {
+        if (Main.GameUpdateCount < BotState.breachRetryTick || ItemUseCoordinator.IsActive
+            || Main.mouseItem?.IsAir == false || requireReach && (self.grapCount > 0 || Movement.GrappleActive)
+            || PvpTerrain.BreachFace(self, target) is not { } screen) return null;
+        var tile = Main.tile[screen.X, screen.Y];
+        if (Main.tileFrameImportant[tile.TileType] || TileID.Sets.Falling[tile.TileType]
+            || DigTable.CostFrames(screen.X, screen.Y) > 60) return null;
+        for (int slot = 0; slot < 10; slot++)
+        {
+            var pick = self.inventory[slot];
+            if (pick.IsAir || pick.pick <= 0) continue;
+            var cell = new CoverCell(screen.X, screen.Y, slot, pick.type, tile.TileType, Mining: true);
+            if (CanBreach(self, cell, requireReach)) return cell;
+        }
+        return null;
+    }
+
+    static bool ReadyForTerrain(Player self, CoverCell cell) => self.itemTime == 0
+        && (self.itemAnimation == 0 || cell is { Move: not null, Finish: true }
+            && self.selectedItem == cell.Slot && self.HeldItem.type == cell.Item);
+
+    static bool TryTerrainAction(Player self, Player target, CoverCell cell)
+    {
+        if (BotState.Skills.WeaponPending || !ReadyForTerrain(self, cell)) return false;
+        if (cell.Move != null)
+        {
+            if (ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false) return false;
+            if (!cell.Finish)
+            {
+                if (PvpTerrain.IncomingLine(self, target) is not { } line || line.Y != cell.Top
+                    || Math.Sign(line.X * 16 + 8 - self.Center.X) != Math.Sign(cell.X * 16 + 8 - requestSelf.X)) return false;
+                cell = cell with { X = line.X };
+            }
+            if (!CanShield(self, target, cell)) return false;
+            StartTerrainAction(cell, 12);
+            return true;
+        }
+        if (!cell.Mining) return TryPlaceCover(self, target, cell);
+        if (FindBreach(self, target) != cell) return false;
+        StartTerrainAction(cell, DigTable.CostFrames(cell.X, cell.Y) + 20);
+        return true;
+    }
+
+    static void StartTerrainAction(CoverCell cell, int duration)
+    {
+        coverRevision = Directive.Revision;
+        coverLease = BeginAction(cell.Mining ? "pvp_breach" : "pvp_cover");
+        activeCover = cell;
+        coverDeadline = Main.GameUpdateCount + (ulong)duration;
+        ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = cell.X, TargetWy = cell.Y, Slot = cell.Slot,
+            DurationTicks = duration, Strict = cell.Mining });
+        DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state=started x={cell.X} y={cell.Y} tile={cell.Tile} mining={cell.Mining} move={cell.Move}");
     }
 
     static void CheckCover(Player self, Player target)
     {
         if (activeCover is not CoverCell cell) return;
         var tile = Main.tile[cell.X, cell.Y];
-        bool placed = tile.HasUnactuatedTile && tile.TileType == cell.Tile;
-        if (ItemUseCoordinator.IsActive && !placed && !self.dead && !target.dead && Main.GameUpdateCount < coverDeadline
-            && CanPlaceCover(self, cell.X, cell.Y)) return;
+        bool present = tile.HasUnactuatedTile && tile.TileType == cell.Tile;
+        if (ItemUseCoordinator.IsActive && present == cell.Mining && !self.dead && !target.dead
+            && Main.GameUpdateCount < coverDeadline && coverRevision == Directive.Revision
+            && (cell.Mining ? CanBreach(self, cell) : CanPlaceCover(self, cell.X, cell.Y))) return;
         ItemUseCoordinator.Stop();
-        string result = placed ? "cover_present" : "cover_missing";
+        string result = cell.Mining ? tile.HasUnactuatedTile ? "breach_failed" : "block_removed"
+            : present ? "cover_present" : "cover_missing";
+        if (result is "block_removed" or "cover_present") history.TerrainChanged(cell.Mining);
         DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state={result} " +
             $"x={cell.X} y={cell.Y} direct_line={PvpTerrain.DirectShotClear(self.Center, target.Center)}");
         activeCover = null;
-        coverRetryTick = Main.GameUpdateCount + 90;
+        if (cell.Mining) BotState.breachRetryTick = Main.GameUpdateCount + (tile.HasUnactuatedTile ? 90u : 8u);
+        else coverRetryTick = Main.GameUpdateCount + 90;
         long action = coverLease;
         coverLease = 0;
         var snapshot = appliedSnapshot;
         bool resumeFire = fireIntent;
         EndAction(action);
+        if (cell.Mining) return;
         appliedSnapshot = snapshot;
         fireIntent = resumeFire;
+        if (present && (cell.Foundation || cell.Move != null && cell.Y > cell.Top) && coverRevision == Directive.Revision)
+        {
+            queuedCover = cell with { Y = cell.Y - 1, Foundation = false, Finish = true };
+            int recovery = cell.Move == null ? 3 : self.inventory[cell.Slot].useAnimation;
+            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + recovery, 4, 60);
+        }
     }
 
     static bool Attack(Player self, Player target)
@@ -304,7 +588,7 @@ public static partial class PvpDuel
         bool clear;
         if (ContactMode(mode))
         {
-            clear = Vector2.Distance(self.Center, target.Center) <= MeleeReach(self, target, item) && Clear(self.Center, target.Center);
+            clear = CanSwing(self, target, item);
         }
         else
         {
@@ -339,6 +623,7 @@ public static partial class PvpDuel
     public static void Update(Player self)
     {
         if (!Active) return;
+        if (!Config.I.AgentDecisionEnabled) { Stop("decision_disabled"); return; }
         string reason = PlayerCombat.TargetReason(self, Target);
         if (reason == "target_dead") reason = "";
         if (reason == "" && !self.active) reason = "self_inactive";
@@ -350,38 +635,46 @@ public static partial class PvpDuel
             queuedCover = null;
             if (!waitingForRespawn)
             {
+                string result = self.dead && Main.player[Target].dead ? "draw" : self.dead ? "loss" : "win";
+                history.FinishLife(result);
+                if (!UntilStopped && frames == null) { Event("death", result); Stop(result); return; }
+                BotState.Skills.Reset();
                 Movement.Release(self); ClearControls(self);
                 lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
                 if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                 pending = null; appliedSnapshot = null; intent = Port.DodgeIntent.Idle;
                 waitingForRespawn = true; Outcome = self.dead ? "waiting_for_respawn" : "waiting_for_target_respawn";
                 Event("death", Outcome);
-                NativeAgent.Progress("有人倒下了，双方复活后继续对战。", "等待复活");
+                NativeAgent.Progress(Language.GetTextValue("Mods.TerraBlind.AgentPanel.DuelPaused"),
+                    Language.GetTextValue("Mods.TerraBlind.AgentPanel.DuelWaiting"));
                 DiagLog.Write($"[pvp] paused target={Target} remaining_frames={frames}");
             }
             return;
         }
         if (waitingForRespawn)
         {
+            history.Reset();
             waitingForRespawn = false; Outcome = "running";
             Event("respawn", Outcome);
             Movement = NewMovement(); choiceAge = 999;
             attackReason = "";
             lastHp = self.statLife; lastTargetHp = Main.player[Target].statLife; lastPosition = self.Center;
-            NativeAgent.Progress("复活了，继续对战。", "执行 duel_player");
+            NativeAgent.Progress(Language.GetTextValue("Mods.TerraBlind.AgentPanel.DuelResumed"),
+                Language.GetTextValue("Mods.TerraBlind.AgentPanel.Dueling"));
             DiagLog.Write($"[pvp] resumed target={Target} remaining_frames={frames}");
         }
         if (ExternalAction) return;
-        if (!UntilStopped && frames-- <= 0) { Stop("duration_complete"); return; }
+        if (frames.HasValue && frames-- <= 0) { Stop("duration_complete"); return; }
         var target = Main.player[Target];
         if (queuedCover is CoverCell queued)
         {
             if (coverRevision != Directive.Revision || Main.GameUpdateCount >= coverQueueDeadline) queuedCover = null;
-            else if (self.itemAnimation == 0 && self.itemTime == 0)
+            else if (ReadyForTerrain(self, queued)
+                && (queued.Move == null || !queued.Finish || Reach.CanPlace(self, queued.X, queued.Y)))
             {
                 queuedCover = null;
-                if (TryPlaceCover(self, target, queued)) return;
-                coverRetryTick = Main.GameUpdateCount + 30;
+                if (TryTerrainAction(self, target, queued)) return;
+                DiagLog.Write($"[pvp-cover] session={Session} state=expired x={queued.X} y={queued.Y} mining={queued.Mining}");
             }
         }
         if (self.statLife < observedHp) Event("self_damaged", "HP decreased; inspect current threats and recent outcomes.");
@@ -406,29 +699,38 @@ public static partial class PvpDuel
                     DiagLog.Write($"[pvp] decision_refused_skipped ms={requestClock.ElapsedMilliseconds}");
                 else
                 {
-                    if (!options.TryGetValue(result.Move, out var selected))
-                        throw new InvalidOperationException("invalid_choice");
                     bool fresh = requestRevision == Directive.Revision;
-                    if (fresh)
+                    if (fresh) history.AcceptDecision();
+                    if (fresh && (result.Cover || result.Breach || result.Placement != null))
                     {
-                        if (result.Cover && offeredCover is CoverCell cover)
+                        CoverCell cell;
+                        if (result.Placement is string id)
                         {
-                            if (TryPlaceCover(self, target, cover))
-                            {
-                                Decisions++;
-                                return;
-                            }
-                            if (self.itemAnimation > 0 || self.itemTime > 0)
-                            {
-                                queuedCover = cover;
-                                coverRevision = Directive.Revision;
-                                coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
-                                pending = null;
-                                Decisions++;
-                                return;
-                            }
-                            coverRetryTick = Main.GameUpdateCount + 30;
+                            if (!BotState.placements.TryGetValue(id, out cell) || cell.Move != result.Move)
+                                throw new InvalidOperationException("invalid_placement");
+                            intent = options[cell.Move].Intent;
+                            appliedSnapshot = requestSnapshot;
+                            fireIntent = false;
+                            choiceAge = 0;
                         }
+                        else cell = (result.Breach ? BotState.offeredBreach : offeredCover)
+                            ?? throw new InvalidOperationException("invalid_terrain_choice");
+                        Decisions++;
+                        if (TryTerrainAction(self, target, cell)) return;
+                        if (self.itemAnimation > 0 || self.itemTime > 0)
+                        {
+                            queuedCover = cell;
+                            coverRevision = Directive.Revision;
+                            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
+                            pending = null;
+                            return;
+                        }
+                        DiagLog.Write($"[pvp-cover] session={Session} state=expired x={cell.X} y={cell.Y} mining={cell.Mining}");
+                    }
+                    else if (fresh)
+                    {
+                        if (!options.TryGetValue(result.Move, out var selected))
+                            throw new InvalidOperationException("invalid_choice");
                         if (moveSequence != 0)
                             DiagLog.Write($"[pvp-move] session={Session} sequence={moveSequence} state=observed " +
                                 $"from={moveFrom} to={self.Center} reason={movementReason} shot_clear={lastAimClear}");
@@ -440,7 +742,13 @@ public static partial class PvpDuel
                         fireIntent = result.Fire && requestItems.TryGetValue(result.WeaponMode, out var itemRef)
                             && weapons.TryGetValue(result.WeaponMode, out int currentSlot) && currentSlot == itemRef.Slot
                             && self.inventory[currentSlot].type == itemRef.Type && self.inventory[currentSlot].prefix == itemRef.Prefix;
-                        if (fireIntent)
+                        if (result.Technique == "hold") fireIntent = false;
+                        if (result.Technique != null && BotState.Techniques.TryGetValue(result.Technique, out var technique))
+                        {
+                            BotState.Skills.Select(technique, 60);
+                            if (BotState.Skills.WeaponPending) fireIntent = false;
+                        }
+                        if (fireIntent && !BotState.Skills.WeaponPending)
                         {
                             mode = result.WeaponMode; plannedType = self.inventory[weapons[mode]].type;
                             plannedPrefix = self.inventory[weapons[mode]].prefix;
@@ -466,11 +774,25 @@ public static partial class PvpDuel
             var criteria = new JsonObject();
             var left = PvpTerrain.WalkProbe(self, -1);
             var right = PvpTerrain.WalkProbe(self, 1);
-            foreach (var option in requestSnapshot.AvailableActions)
+            var trades = history.RangeReport();
+            var moves = requestSnapshot.AvailableActions;
+            var screen = PvpTerrain.TargetScreen(self, target);
+            IReadOnlyList<Port.DodgeOption> spacing = moves;
+            if (!screen.HasValue && trades?["trend"]?.ToString() is "close" or "open" && FreeDuel
+                && PvpTerrain.DirectShotClear(self.Center, target.Center))
+            {
+                float goal = trades["best_tiles"].GetValue<float>();
+                if (Math.Abs(goal - trades["current_tiles"].GetValue<float>()) > trades["band_tiles"].GetValue<float>())
+                    spacing = Port.DecisionFacts.SpacingOptions(requestSnapshot, goal);
+                trades["movement_choices"] = moves.Count;
+            }
+            foreach (var option in moves)
             {
                 string id = "m" + options.Count;
                 options[id] = option;
                 string description = Port.DecisionFacts.Describe(option, requestSnapshot, true);
+                if (spacing.Count < moves.Count && spacing.Contains(option))
+                    description += " Predicted to move toward the favorable trading distance.";
                 Vector2? step = option.Intent is { HorizontalSize: Port.Magnitude.Small, VerticalSize: Port.Magnitude.None }
                     ? option.Intent.Direction == Port.DodgeDirection.Left ? left : right : null;
                 if (step.HasValue)
@@ -487,8 +809,8 @@ public static partial class PvpDuel
                 var aimChoices = new JsonObject();
                 bool contact = ContactMode(pair.Key);
                 if (contact)
-                    aimChoices["body"] = new JsonObject { ["clear"] = Vector2.Distance(self.Center, target.Center) <= MeleeReach(self, target, item) && Clear(self.Center, target.Center),
-                        ["flight_frames"] = 0, ["assumption"] = "Current contact reach only; pursuing does not require selecting this weapon." };
+                    aimChoices["body"] = new JsonObject { ["clear"] = CanSwing(self, target, item),
+                        ["flight_frames"] = 0, ["assumption"] = "Approximate swing envelope now or within two ticks. Overhead swings reach higher than downward swings." };
                 else
                 {
                     var aimKinds = new List<string> { "body", "velocity" };
@@ -510,6 +832,7 @@ public static partial class PvpDuel
                     }
                 }
                 modes[pair.Key] = new JsonObject { ["slot"] = pair.Value, ["name"] = item.Name, ["damage"] = self.GetWeaponDamage(item),
+                    ["base_commitment_frames"] = AttackCommitment(item),
                     ["type"] = item.type, ["prefix"] = item.prefix, ["aims"] = aimChoices,
                     ["shoot_speed"] = item.shootSpeed, ["projectile_type"] = item.shoot,
                     ["can_attack_now"] = aimChoices.Any(aim => aim.Value["clear"]?.GetValue<bool>() == true),
@@ -522,23 +845,105 @@ public static partial class PvpDuel
             var scene = new JsonObject
             {
                 ["strategy"] = strategy, ["movement_options"] = criteria, ["weapon_modes"] = modes, ["current_mode"] = mode,
+                ["swap_wait_frames"] = Math.Max(self.itemAnimation, self.itemTime),
+                ["range_trades"] = trades,
                 ["directive"] = Directive.ToJson(), ["session"] = Session,
                 ["candidate_rotation"] = sequence,
                 ["perception"] = Perception(self, target, false, requestSnapshot), ["captured_tick"] = Main.GameUpdateCount,
                 ["movement_state"] = movementState,
                 ["dx"] = target.Center.X - self.Center.X, ["dy"] = target.Center.Y - self.Center.Y,
                 ["target_vx"] = target.velocity.X, ["target_vy"] = target.velocity.Y,
+                ["target_weapon"] = target.HeldItem.Name, ["target_animation"] = target.itemAnimation,
+                ["target_grappled"] = target.grapCount > 0, ["self_grappled"] = self.grapCount > 0,
                 ["self_hp"] = self.statLife, ["target_hp"] = target.statLife,
                 ["hp_change"] = self.statLife - lastHp, ["target_hp_change"] = target.statLife - lastTargetHp,
                 ["previous_move"] = intent.ToString(), ["movement_result"] = movementReason,
                 ["moved_pixels"] = Vector2.Distance(self.Center, lastPosition), ["aim_clear"] = lastAimClear,
                 ["trajectory_observed"] = history.HasObservedShot
             };
-            offeredCover = FindCover(self, target, weapons);
+            var state = BotState;
+            state.Techniques.Clear();
+            bool canHit = modes.Any(m => m.Value["can_attack_now"].GetValue<bool>());
+            if (canHit && Clear(self.Center, target.Center))
+            {
+                var lanes = new JsonObject();
+                foreach (var (id, option) in options)
+                {
+                    var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
+                    lanes[id] = Clear(self.Center + step, target.Center);
+                }
+                if (lanes.Any(pair => !pair.Value.GetValue<bool>()) && lanes.Any(pair => pair.Value.GetValue<bool>()))
+                    scene["retains_line"] = lanes;
+            }
+            var slit = history.IncomingSlit(self, target);
+            if (slit.HasValue || screen is { SlopedPlatform: true })
+                scene["one_way_wall"] = new JsonObject { ["x"] = slit?.X ?? screen.Value.X, ["y"] = slit?.Y ?? screen.Value.Y,
+                    ["evidence"] = slit.HasValue ? "incoming_projectile_crossed_and_hit" : "suspected_sloped_platform",
+                    ["incoming_direction"] = (slit?.Direction ?? Math.Sign(self.Center.X - target.Center.X)) > 0 ? "right" : "left",
+                    ["can_return_fire_now"] = canHit };
+            state.offeredBreach = state.Skills.WeaponPending ? null : FindBreach(self, target);
+            if (!canHit && (slit.HasValue || screen.HasValue || obstructedFrames > 0 || state.offeredBreach.HasValue))
+            {
+                if (PvpTerrain.NearestFiringAngle(self, target) is Vector2 angle)
+                {
+                    var offset = PvpTerrain.ApproachPoint(self, angle) - self.Center;
+                    scene["firing_angle"] = Approach(offset, "Approach to a sampled firing position. Footing and reachability not guaranteed.");
+                    DiagLog.Write($"[pvp-angle] tick={Main.GameUpdateCount} one_way={scene["one_way_wall"]?["evidence"]} approach={offset / 16f} angle={angle}");
+                }
+                else if (!state.Skills.WeaponPending && (state.offeredBreach ?? FindBreach(self, target, requireReach: false)) is CoverCell face)
+                {
+                    var offset = new Vector2(face.X * 16 + 8, face.Y * 16 + 8) - self.Center;
+                    scene["breach_approach"] = Approach(offset, "No sampled firing angle. Offset to the first mineable obstruction. Only breach_option permits mining now.");
+                    DiagLog.Write($"[pvp-breach] tick={Main.GameUpdateCount} face={face.X},{face.Y} offset={offset / 16f} ready={state.offeredBreach.HasValue}");
+                }
+            }
+            JsonObject Approach(Vector2 offset, string fact)
+            {
+                var progress = new JsonObject();
+                foreach (var (id, option) in options)
+                {
+                    var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
+                    progress[id] = MathF.Round((offset.Length() - (offset - step).Length()) / 16, 1);
+                }
+                return new JsonObject { ["dx_tiles"] = offset.X / 16, ["dy_tiles"] = offset.Y / 16,
+                    ["blocked_frames"] = obstructedFrames, ["progress_tiles"] = progress, ["fact"] = fact };
+            }
+            string facts = "";
+            var secondary = new JsonObject();
+            var question = state.Skills.Options(self, null, state.Techniques, ref facts, opponent: target, pvpSecondary: secondary);
+            if (secondary.Count > 0) scene["alt_fire"] = secondary;
+            if (facts.Length > 0) scene["skill_evidence"] = facts;
+            if (state.LastInput != null) scene["last_skill_input_not_proof_of_effect"] = state.LastInput;
+            if (state.LastProjectile != null) scene["last_observed_item_projectile"] = state.LastProjectile;
+            if (question != null || state.LastInput != null)
+            {
+                question ??= new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject { ["normal"] = "Follow the plan's attack choice." } };
+                question["criteria"]["hold"] = "Move without attacking.";
+                question["instructions"] = "Follow strategy and player instructions. Learned weapon input replaces ordinary fire. For an alt_fire trial choose an available alt_fire.techniques ID with a compatible movement plan. Compare projectile hits, terrain contacts and cooldown cost. Respect one-shot requests using last_skill_input_not_proof_of_effect. Hold if the requested input is unavailable or already performed. Never infer charge or successful parry from a button press.";
+                scene["technique_question"] = question;
+            }
+            if (screen is { } shield)
+                scene["target_screen"] = new JsonObject { ["x"] = shield.X, ["y"] = shield.Y,
+                    ["sloped_platform"] = shield.SlopedPlatform, ["recent_incoming_hit"] = Main.GameUpdateCount < history.PressureUntil,
+                    ["blocked_frames"] = obstructedFrames,
+                    ["fact"] = "A solid tile lies between the players near the opponent. A blocked outgoing shot does not imply safety from incoming shots." };
+            if (state.offeredBreach is CoverCell breach)
+                scene["breach_option"] = new JsonObject { ["x"] = breach.X, ["y"] = breach.Y, ["tile"] = breach.Tile,
+                    ["pick"] = self.inventory[breach.Slot].Name, ["estimated_frames"] = DigTable.CostFrames(breach.X, breach.Y) };
+            OfferPlacements(self, target, scene);
+            offeredCover = state.Skills.WeaponPending || state.placements.Count > 0 ? null : FindCover(self, target, weapons);
             if (offeredCover is CoverCell cover)
                 scene["cover_option"] = new JsonObject { ["x"] = cover.X, ["y"] = cover.Y,
                     ["item"] = self.inventory[cover.Slot].Name,
-                    ["fact"] = "Blocks the current direct line; a three-tile walk away remains clear. A compatible through-wall weapon is available." };
+                    ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
+                    ["fact"] = "Intersects the line between player centers. Actual shots can pass above or through. A three-tile retreat is open." };
+            var lessons = history.Lessons(options);
+            history.ObserveOptions(options, modes, scene);
+            if (lessons.Count != 0)
+            {
+                scene["duel_experience"] = lessons;
+                DiagLog.Write($"[pvp-lessons] session={Session} {lessons.ToJsonString()}");
+            }
             lastHp = self.statLife; lastTargetHp = target.statLife;
             lastPosition = requestSelf = self.Center; requestTarget = target.Center;
             requestRevision = Directive.Revision;
@@ -546,6 +951,15 @@ public static partial class PvpDuel
             if (DiagLog.Trace) DiagLog.Trc("[pvp] scene " + scene.ToJsonString());
             requestClock.Restart(); pending = choose(scene, lifetime.Token);
         }
+    }
+
+    internal static void ApplyPlacementMovement(Player self)
+    {
+        if (activeCover is not { Move: not null } || appliedSnapshot == null || coverRevision != Directive.Revision
+            || self.dead || Main.player[Target].dead || !AgentPermissions.Dodge) return;
+        Movement.PvpPursuit = false;
+        Movement.Apply(self, intent, appliedSnapshot with
+            { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 }, recoverAttachment: true);
     }
 
     public static void ApplyInputs(Player self)
@@ -557,8 +971,17 @@ public static partial class PvpDuel
         { ClearControls(self); return; }
         if (appliedSnapshot != null)
         {
-            var result = Movement.Apply(self, intent, appliedSnapshot with
-            { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 });
+            Movement.PvpPursuit = FreeDuel && queuedCover == null && !BotState.Skills.WeaponPending;
+            var movement = intent;
+            if (queuedCover is { Move: not null, Finish: true } wall)
+            {
+                float dx = wall.X * 16 + 8 - self.Center.X;
+                if (Math.Abs(dx) > 32 || dx * self.velocity.X < 0)
+                    movement = new(dx > 0 ? Port.DodgeDirection.Right : Port.DodgeDirection.Left,
+                        Port.Magnitude.Small, Port.Magnitude.None, false);
+            }
+            var result = Movement.Apply(self, movement, appliedSnapshot with
+            { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 }, recoverAttachment: true);
             if (result.Reason != movementReason)
             {
                 movementReason = result.Reason;
@@ -570,13 +993,52 @@ public static partial class PvpDuel
         var weapons = Weapons(self);
         if (weapons.Count == 0) { self.controlUseItem = false; lastAimClear = false; return; }
         if (!weapons.ContainsKey(mode)) foreach (string available in weapons.Keys) { mode = available; break; }
+        ReactToContact(self, Main.player[Target], weapons);
+        if (FreeDuel && fireIntent && ContactMode(mode) && !self.controlHook && self.grapCount == 0
+            && !BotState.Skills.WeaponPending && queuedCover == null)
+        {
+            var target = Main.player[Target];
+            var blade = self.inventory[weapons[mode]];
+            if (blade.useStyle == 1 && CanSwing(self, target, blade))
+            {
+                float dx = target.Center.X - self.Center.X + (target.velocity.X - self.velocity.X) * 4;
+                self.controlLeft = dx < -self.width * .5f;
+                self.controlRight = dx > self.width * .5f;
+                if (target.Center.Y <= self.Center.Y)
+                    self.controlUp = self.controlJump = self.controlDown = false;
+            }
+        }
         int slot = weapons[mode];
         if (self.selectedItem != slot && self.itemAnimation == 0 && self.itemTime == 0)
         {
             self.selectedItem = slot;
             DiagLog.Write($"[pvp] weapon mode={mode} slot={slot} name={self.HeldItem.Name}");
         }
+        var state = BotState;
+        self.controlUseTile = false;
+        state.Skills.Gear(self, Target);
+        if (state.Skills.WeaponPending && self.selectedItem == slot)
+        {
+            self.controlUseItem = false;
+            if (state.Skills.Attack(self, Target, out _, Main.player[Target]))
+            {
+                if ((self.controlUseTile || self.controlUseItem) && state.LastInput != state.Skills.LastInput)
+                {
+                    state.LastInput = state.Skills.LastInput;
+                    state.LastProjectile = null;
+                    Event("skill_input", state.LastInput);
+                }
+                return;
+            }
+        }
         lastAimClear = self.selectedItem == slot && Attack(self, Main.player[Target]);
         if (self.selectedItem != slot) self.controlUseItem = false;
+    }
+
+    internal static void ObserveItemShot(string name)
+    {
+        if (!Active || BotState.LastInput == null || BotState.LastProjectile == name) return;
+        BotState.LastProjectile = name;
+        Event("item_projectile", name);
     }
 }

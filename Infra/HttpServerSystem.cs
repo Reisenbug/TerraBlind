@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -25,8 +26,17 @@ namespace TerraBlind
 
 	public class HttpServerSystem : ModSystem
 	{
-		public static volatile Snapshot LatestSnapshot;
-		public static volatile ControlInput PendingControl;
+		sealed class ActorState
+		{
+		    public volatile Snapshot LatestSnapshot;
+		    public volatile ControlInput PendingControl;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static Snapshot LatestSnapshot { get => BotState.LatestSnapshot; set => BotState.LatestSnapshot = value; }
+		public static ControlInput PendingControl { get => BotState.PendingControl; set => BotState.PendingControl = value; }
 
 		// /ws 用 WebSocket 不用 SSE:通道是双向的,agent 要能低延迟推打断回来。
 		// 一个 socket 不能并发 SendAsync,所以每个客户端自带发送队列,PushEvent 只入队。
@@ -346,12 +356,20 @@ namespace TerraBlind
 
 		private void Loop()
 		{
-			while (_running && _listener != null)
+			var listener = _listener;
+			while (_running && listener != null && listener == _listener)
 			{
 				HttpListenerContext ctx;
 				try
 				{
-					ctx = _listener.GetContext();
+					var pending = listener.BeginGetContext(null, null);
+					if (!pending.IsCompleted)
+					{
+						using var ready = pending.AsyncWaitHandle;
+						ready.WaitOne();
+					}
+					if (!_running || listener != _listener) break;
+					ctx = listener.EndGetContext(pending);
 				}
 				catch
 				{
@@ -430,7 +448,23 @@ namespace TerraBlind
 
 		private void Handle(HttpListenerContext ctx)
 		{
-			var result = Dispatch(ctx.Request.Url.AbsolutePath, ReadBody(ctx), ctx.Request.QueryString);
+			string path = ctx.Request.Url.AbsolutePath;
+			string payload = ReadBody(ctx);
+			var query = ctx.Request.QueryString;
+			(int Status, string Body) result;
+			if (path == "/state" && NativeAgent.TaskActor is { } actor)
+			{
+				var snapshot = Main.RunOnMainThread(() =>
+				{
+					Snapshot observed = null;
+					HostedBot.RunAsActor(actor, () => observed = StateSnapshotPlayer.ReadSnapshotOnMain());
+					return observed;
+				}).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+				result = (200, StateSerializer.ToJson(snapshot));
+			}
+			else result = path == "/item_info"
+				? Main.RunOnMainThread(() => Dispatch(path, payload, query)).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult()
+				: Dispatch(path, payload, query);
 			byte[] bytes = Encoding.UTF8.GetBytes(result.Body);
 			ctx.Response.StatusCode = result.Status;
 			ctx.Response.ContentType = ctx.Request.Url.AbsolutePath == "/jev" ? "text/html; charset=utf-8" : "application/json";
@@ -1786,14 +1820,26 @@ namespace TerraBlind
 					{
 						char c = rb[i2];
 						if (c == '{') { if (depth == 0) start = i2; depth++; }
-						else if (c == '}') { depth--; if (depth == 0 && start >= 0) { steps.Add(ParseActStep(rb.Substring(start, i2 - start + 1))); start = -1; } }
+						else if (c == '}')
+						{
+							depth--;
+							if (depth == 0 && start >= 0)
+							{
+								var step = ParseActStep(rb.Substring(start, i2 - start + 1), out err);
+								if (err != null) break;
+								steps.Add(step);
+								start = -1;
+							}
+						}
 						else if (c == ']' && depth == 0) break;
 					}
-					if (steps.Count == 0) err = "no_steps";
-					foreach (var st in steps)
-						if (st == null || st.UntilKind.Length == 0) { err = "step_missing_until"; break; }
+					if (err == null)
+					{
+						if (steps.Count == 0) err = "no_steps";
+						else if (steps.Any(step => step.UntilKind.Length == 0)) err = "step_missing_until";
+					}
 				}
-				if (err != null) { body = "{\"ok\":false,\"reason\":\"" + err + "\"}"; status = 400; }
+				if (err != null) { body = new JsonObject { ["ok"] = false, ["reason"] = err }.ToJsonString(); status = 400; }
 				else
 				{
 					var toM = System.Text.RegularExpressions.Regex.Match(rb, "\"timeout_frames\":(\\d+)");
@@ -2296,9 +2342,9 @@ namespace TerraBlind
 				}
 				else if (pl != null && inM.Success)
 				{
-					string want = inM.Groups[1].Value.ToLowerInvariant();
-					foreach (var cand in pl.inventory)
-						if (cand != null && !cand.IsAir && (cand.Name ?? "").ToLowerInvariant() == want) { it = cand; break; }
+					string want = inM.Groups[1].Value;
+					it = pl.inventory.Concat(pl.armor).FirstOrDefault(candidate => candidate != null && !candidate.IsAir
+						&& string.Equals(candidate.Name, want, StringComparison.OrdinalIgnoreCase));
 				}
 				if (it == null || it.IsAir) { body = "{\"found\":false}"; }
 				else
@@ -2323,6 +2369,8 @@ namespace TerraBlind
 					isb.Append(",\"healLife\":").Append(it.healLife);
 					isb.Append(",\"healMana\":").Append(it.healMana);
 					isb.Append(",\"useStyle\":").Append(it.useStyle);
+					if (it.ModItem is { } modItem)
+						isb.Append(",\"source_mod\":\"").Append(JsonEsc(modItem.Mod.Name)).Append('"');
 					isb.Append(",\"tooltip\":\"").Append(JsonEsc(ItemTooltipText(it))).Append('"');
 					isb.Append('}');
 					body = isb.ToString();
@@ -2385,7 +2433,8 @@ namespace TerraBlind
 				if (sigTypes == null) { body = "{\"error\":\"unknown_biome\",\"name\":\"" + JsonEsc(biome) + "\"}"; status = 400; }
 				else
 				{
-					var dd = ComputeDescent(sigTypes, out string why);
+					var request = System.Text.Json.Nodes.JsonNode.Parse(reqBody).AsObject();
+					var dd = ComputeDescent(sigTypes, out string why, DescentMiningTool(request));
 					body = dd == null
 						? "{\"found\":false,\"reason\":\"" + JsonEsc(why) + "\"}"
 						: "{\"found\":true,\"x\":" + dd.EntX + ",\"y\":" + dd.EntY + ",\"cost\":" + dd.Cost + ",\"entrances\":" + dd.Cands + "}";
@@ -3110,6 +3159,7 @@ namespace TerraBlind
 		class DescentData
 		{
 			public int EntX, EntY, Cost, Cands;
+			public (int power, float swingFrames) MiningTool;
 			public System.Collections.Generic.Dictionary<(int, int), int> Field;
 		}
 
@@ -3237,7 +3287,8 @@ namespace TerraBlind
 		// 按 biome 签名缓存:它和建场同量级(秒级),盖房前后各调一次就是两次同步卡顿
 		static string _ddKey, _ddWhy;
 		static DescentData _ddCache;
-		static readonly System.Collections.Generic.Dictionary<string, (int cost, System.Collections.Generic.List<(int x, int y)> line)> _mainDescentCache = new();
+		sealed record DescentLine(int Cost, System.Collections.Generic.List<(int x, int y)> Points, bool Shallow, string Failure = null);
+		static readonly System.Collections.Generic.Dictionary<string, Task<DescentLine>> _mainDescentCache = new();
 		static int _ddWorldVersion;
 		static readonly object _ddLock = new object();
 
@@ -3360,7 +3411,14 @@ namespace TerraBlind
 		}
 
 		static System.Collections.Generic.List<(int x, int y)> MainDescentLine(DescentData data)
-			=> MazeWand.TraceDescent(data.Field, data.EntX, data.EntY);
+			=> MazeWand.TraceDescent(data.Field, data.EntX, data.EntY, data.MiningTool);
+
+		static (int power, float swingFrames) DescentMiningTool(System.Text.Json.Nodes.JsonObject request)
+			=> request["pick_power"]?.GetValue<int>() is int power && request["pick_swing_frames"]?.GetValue<float>() is float frames
+				? (power, frames) : MazeWand.ReadMiningTool();
+
+		static string DescentKey(ushort[] sig, (int power, float swingFrames) miningTool)
+			=> FormattableString.Invariant($"{string.Join(",", sig)}:{miningTool.power}:{miningTool.swingFrames:R}");
 
 		static System.Text.Json.Nodes.JsonObject MainDescentRoute(System.Text.Json.Nodes.JsonObject request)
 		{
@@ -3369,38 +3427,106 @@ namespace TerraBlind
 			int offset = request["offset"]?.GetValue<int>() ?? 0;
 			int limit = request["limit"]?.GetValue<int>() ?? 256;
 			if (offset < 0 || limit < 1 || limit > 512) return new() { ["error"] = "invalid_route_page" };
-			string key = string.Join(",", sig);
-			(int cost, System.Collections.Generic.List<(int x, int y)> line) cached;
+			var miningTool = DescentMiningTool(request);
+			bool cavernRequested = request["cavern"]?.GetValue<bool>() == true;
+			bool dry = request["dry"]?.GetValue<bool>() == true;
+			bool prefetch = request["prefetch"]?.GetValue<bool>() == true;
+			string key = DescentKey(sig, miningTool) + ":" + cavernRequested + ":" + dry;
+			int? nearX = cavernRequested && request["nearby"]?.GetValue<bool>() == true
+				? request["origin"]?["x"]?.GetValue<int>() : null;
+			if (nearX != null && (nearX < 1 || nearX >= Main.maxTilesX - 1 || prefetch))
+				return new() { ["error"] = "invalid_nearby_descent" };
+			Task<DescentLine> job;
 			int worldVersion;
 			lock (_ddLock)
 			{
-				_mainDescentCache.TryGetValue(key, out cached);
 				worldVersion = _ddWorldVersion;
-			}
-			if (cached.line == null)
-			{
-				var data = ComputeDescent(sig, out string why);
-				if (data == null) return new() { ["found"] = false, ["reason"] = why };
-				var traced = (data.Cost, MainDescentLine(data));
-				if (traced.Item2.Count == 0) return new() { ["found"] = false, ["reason"] = "no_route" };
-				lock (_ddLock)
+				if (nearX != null || !_mainDescentCache.TryGetValue(key, out job))
 				{
-					if (worldVersion != _ddWorldVersion) return new() { ["found"] = false, ["reason"] = "world_changed" };
-					if (!_mainDescentCache.TryGetValue(key, out cached)) _mainDescentCache[key] = cached = traced;
+					job = Task.Run(() =>
+					{
+						string why = null;
+						var data = cavernRequested ? null : dry ? ComputeDescentRaw(sig, miningTool, out why, dry: true)
+							: ComputeDescent(sig, out why, miningTool);
+						bool shallow = cavernRequested || data == null && why is ("no_route" or "no_hell_sources");
+						if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true, dry: dry, nearX: nearX);
+						if (data == null) return new DescentLine(0, null, shallow, why);
+						var points = MainDescentLine(data);
+						return points.Count > 0 ? new DescentLine(data.Cost, points, shallow) : new DescentLine(0, null, shallow, "no_route");
+					});
+					if (nearX == null) _mainDescentCache[key] = job;
 				}
 			}
-			var line = cached.line;
+			if (prefetch && !job.IsCompleted) return new() { ["prefetch_status"] = "running" };
+			DescentLine cached;
+			try { cached = job.GetAwaiter().GetResult(); }
+			catch
+			{
+				lock (_ddLock)
+					if (_mainDescentCache.TryGetValue(key, out var active) && active == job) _mainDescentCache.Remove(key);
+				throw;
+			}
+			lock (_ddLock)
+			{
+				if (worldVersion != _ddWorldVersion) return new() { ["found"] = false, ["reason"] = "world_changed" };
+				if (cached.Points == null && _mainDescentCache.TryGetValue(key, out var active) && active == job)
+					_mainDescentCache.Remove(key);
+			}
+			if (cached.Points == null) return new() { ["found"] = false, ["reason"] = cached.Failure };
+			if (prefetch) return new() { ["prefetch_status"] = "ready" };
+			var line = cached.Points;
 			var points = new System.Text.Json.Nodes.JsonArray();
 			for (int i = offset; i < line.Count && i < offset + limit; i++)
 				points.Add(new System.Text.Json.Nodes.JsonArray(line[i].x, line[i].y));
-			return new()
+			var route = new JsonObject
 			{
-				["found"] = true, ["line_kind"] = "main_descent", ["cost"] = cached.cost,
+				["found"] = true, ["line_kind"] = cached.Shallow ? "cavern_descent" : "main_descent", ["cost"] = cached.Cost,
+				["dry"] = dry,
 				["entrance"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[0].x, ["y"] = line[0].y },
-				["hell_x"] = line[^1].x, ["hell_y"] = line[^1].y,
+				["destination"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[^1].x, ["y"] = line[^1].y },
+				["hell_x"] = cached.Shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].x),
+				["hell_y"] = cached.Shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].y),
 				["line"] = points, ["line_len"] = line.Count, ["line_offset"] = offset,
 				["next_offset"] = offset + points.Count < line.Count ? System.Text.Json.Nodes.JsonValue.Create(offset + points.Count) : null
 			};
+			if (request["origin"] is JsonObject origin)
+				route["resume"] = DescentResume(line, origin);
+			return route;
+		}
+
+		static JsonObject DescentResume(System.Collections.Generic.List<(int x, int y)> line, JsonObject origin)
+		{
+			var start = (x: origin["x"].GetValue<int>(), y: origin["y"].GetValue<int>());
+			bool underground = origin["below_surface"]?.GetValue<bool>() == true;
+			int depthOffset = underground ? line.FindIndex(p => p.y >= start.y) : 0;
+			JsonObject Anchor(int i) => i < 0 ? null : new JsonObject
+				{ ["x"] = line[i].x, ["y"] = line[i].y, ["offset"] = i };
+			var result = new JsonObject
+			{
+				["from"] = new JsonObject { ["x"] = start.x, ["y"] = start.y, ["below_surface"] = underground },
+				["first_at_depth"] = Anchor(depthOffset), ["local_join"] = null
+			};
+			if (!underground || depthOffset < 0 || !WorldGen.InWorld(start.x, start.y, 4)) return result;
+
+			int radius = Math.Clamp(origin["radius"]?.GetValue<int>() ?? 30, 1, 60);
+			var candidates = Enumerable.Range(depthOffset, line.Count - depthOffset).Where(i =>
+			{
+				var p = line[i];
+				return p.y >= start.y && Math.Abs(p.x - start.x) + p.y - start.y <= radius
+					&& (p == start || CellKind.Stands(p.x, p.y));
+			}).ToArray();
+			if (candidates.Length == 0) return result;
+
+			var approaches = MazeWand.OpenResourceApproaches(new[] { start }, MazeWand.FlatTripH(radius),
+				candidates.Select(i => line[i]).ToArray());
+			approaches[start] = (0, 0);
+			int best = candidates.Where(i => approaches.ContainsKey(line[i]))
+				.OrderBy(i => approaches[line[i]].cost).ThenByDescending(i => i).FirstOrDefault(-1);
+			if (best < 0) return result;
+			var join = Anchor(best);
+			join["open_path_cost"] = approaches[line[best]].cost;
+			result["local_join"] = join;
+			return result;
 		}
 
 		static string DescentRouteJson(ushort[] sigTypes, string reqBody)
@@ -3719,16 +3845,18 @@ namespace TerraBlind
 					}
 			return "{\"found\":false,\"reason\":\"no_route\"}";
 		}
-		static DescentData ComputeDescent(ushort[] sigTypes, out string failReason)
+		static DescentData ComputeDescent(ushort[] sigTypes, out string failReason,
+			(int power, float swingFrames)? tool = null)
 		{
-			string key = string.Join(",", sigTypes);
+			var miningTool = tool ?? MazeWand.ReadMiningTool();
+			string key = DescentKey(sigTypes, miningTool);
 			int worldVersion;
 			lock (_ddLock)
 			{
 				if (_ddKey == key) { failReason = _ddWhy; return _ddCache; }
 				worldVersion = _ddWorldVersion;
 			}
-			var r = ComputeDescentRaw(sigTypes, out string why);
+			var r = ComputeDescentRaw(sigTypes, miningTool, out string why);
 			lock (_ddLock)
 			{
 				if (worldVersion != _ddWorldVersion) { failReason = "world_changed"; return null; }
@@ -3739,7 +3867,8 @@ namespace TerraBlind
 			return r;
 		}
 
-		static DescentData ComputeDescentRaw(ushort[] sigTypes, out string failReason)
+		static DescentData ComputeDescentRaw(ushort[] sigTypes, (int power, float swingFrames) miningTool,
+			out string failReason, bool shallow = false, bool dry = false, int? nearX = null)
 		{
 			failReason = "";
 			var want = new System.Collections.Generic.HashSet<ushort>(sigTypes);
@@ -3747,7 +3876,10 @@ namespace TerraBlind
 			// 窗口不能取 min/max 跨度:丛林和雪地中间只要有一格零星丛林草,跨度就把雪地整个吞进去,
 			// 然后按 H 挑就挑到雪地了。改成按列数签名格,取【最密的那一段连续列】=生物群系本体。
 			var colHit = new bool[Main.maxTilesX];
-			for (int x = 0; x < Main.maxTilesX; x += 2)
+			int radius = Math.Max(1, (int)Main.rockLayer - surfaceCap);
+			int startX = nearX is int center ? Math.Max(0, center - radius) & ~1 : 0;
+			int endX = nearX is int end ? Math.Min(Main.maxTilesX, end + radius + 1) : Main.maxTilesX;
+			for (int x = startX; x < endX; x += 2)
 				for (int y = 0; y < surfaceCap; y += 2)
 				{
 					var t = Main.tile[x, y];
@@ -3758,7 +3890,7 @@ namespace TerraBlind
 			const int gapMax = 60;
 			int sMinX = int.MaxValue, sMaxX = int.MinValue;
 			int curS = -1, curE = -1, curN = 0, bestN = 0;
-			for (int x = 0; x < Main.maxTilesX; x += 2)
+			for (int x = startX; x < endX; x += 2)
 			{
 				if (!colHit[x]) { if (curS >= 0 && x - curE > gapMax) { if (curN > bestN) { bestN = curN; sMinX = curS; sMaxX = curE; } curS = -1; curN = 0; } continue; }
 				if (curS < 0) { curS = x; curN = 0; }
@@ -3803,10 +3935,13 @@ namespace TerraBlind
 			// 终点必须【脚下有方块】:原来只要是空格就算到,而这一带正是天花板层,
 			// 于是线停在半空,人导航完悬着。人占 3 格高,所以上面两格也得是空的。
 			var sources = new System.Collections.Generic.List<(int x, int y)>();
-			int hellTop = Main.maxTilesY - 190, hellBot = Main.maxTilesY - 150;
+			int destinationTop = shallow ? (int)Main.rockLayer : Main.maxTilesY - 190;
+			int destinationBottom = destinationTop + 40;
 			for (int x = sMinX; x <= sMaxX; x += 2)
-				for (int y = hellTop; y <= hellBot; y++)
+				for (int y = destinationTop; y <= destinationBottom; y++)
 				{
+					if (shallow && y < surf[x - sMinX] + 72) continue;
+					if (shallow && TerrainInspection.UndergroundDesertWall(x, y)) continue;
 					if (!Predicates.IsGround(x, y + 1)) continue;
 					bool room = true;
 					for (int br = 0; br < 3; br++)
@@ -3814,23 +3949,43 @@ namespace TerraBlind
 					if (!room) continue;
 					sources.Add((x, y));
 				}
-			if (sources.Count == 0) { failReason = "no_hell_sources"; return null; }
+			if (sources.Count == 0) { failReason = shallow ? "no_cavern_sources" : "no_hell_sources"; return null; }
 
 			int minY = surf[0];
 			for (int i = 1; i < w; i++) if (surf[i] < minY) minY = surf[i];
 			minY = System.Math.Max(0, minY - 10);
-			var field = MazeWand.BuildFieldMulti(sources,
-				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
-				minY, Main.maxTilesY - 1);
-			int bestX = -1, bestY = -1, bestH = int.MaxValue, cands = 0;
+			var entrances = new System.Collections.Generic.List<(int x, int y)>();
 			for (int i = 0; i < w; i += 2)
 			{
-				int ex = sMinX + i, ey = surf[i] - 1;
-				// 窗口只是签名的横向跨度,丛林几百格宽,里面每一列都是候选。
-				// 只按 H 挑就会落在丛林左半边而不是主道 --- 脚下得真是签名方块才算数。
+				int ex = sMinX + i;
 				var st = Main.tile[ex, surf[i]];
-				if (!st.HasTile || !want.Contains(st.TileType)) continue;
-				cands++;
+				if (st.HasTile && want.Contains(st.TileType)) entrances.Add((ex, surf[i] - 1));
+			}
+			if (entrances.Count == 0) { failReason = "no_route"; return null; }
+
+			var primary = new System.Collections.Generic.HashSet<(int, int)>(entrances);
+			var unresolvedFallbacks = new System.Collections.Generic.HashSet<(int, int)>();
+			int bestPrimaryCost = int.MaxValue;
+			bool EntranceResultKnown((int x, int y) cell, int cost)
+			{
+				if (cost > bestPrimaryCost && unresolvedFallbacks.Count == 0) return true;
+				if (primary.Remove(cell))
+				{
+					unresolvedFallbacks.Remove(cell);
+					bestPrimaryCost = System.Math.Min(bestPrimaryCost, cost);
+				}
+				else if (cost <= bestPrimaryCost && primary.Contains((cell.x, cell.y + 1)))
+					unresolvedFallbacks.Add((cell.x, cell.y + 1));
+				return false;
+			}
+			var field = MazeWand.BuildFieldMulti(sources,
+				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
+				minY, shallow ? destinationBottom : Main.maxTilesY - 1, miningTool,
+				shallow || dry ? EntranceResultKnown : null, dry);
+			int bestX = -1, bestY = -1, bestH = int.MaxValue;
+			foreach (var (ex, standY) in entrances)
+			{
+				int ey = standY;
 				// the stand cell over a pit mouth is air, the field prices it; try one higher as fallback
 				if (!field.TryGetValue((ex, ey), out int h))
 				{
@@ -3840,15 +3995,32 @@ namespace TerraBlind
 				if (h < bestH) { bestH = h; bestX = ex; bestY = ey; }
 			}
 			if (bestX < 0) { failReason = "no_route"; return null; }
-			DiagLog.Write($"[descent-ent] 入口({bestX},{bestY})H{bestH} 候选{cands} 窗口{sMinX}..{sMaxX}");
-			return new DescentData { EntX = bestX, EntY = bestY, Cost = bestH, Cands = cands, Field = field };
+			DiagLog.Write($"[descent-ent] 入口({bestX},{bestY})H{bestH} 候选{entrances.Count} 窗口{sMinX}..{sMaxX}");
+			return new DescentData { EntX = bestX, EntY = bestY, Cost = bestH, Cands = entrances.Count, Field = field, MiningTool = miningTool };
 		}
 
 		// one step of /act. Keys are flags; cursor is rel (follows the player each frame) or at (origin frozen at step
 		// start); until is mandatory and names the progress quantity the executor watches for stalling.
-		static ActStep ParseActStep(string o)
+		static ActStep ParseActStep(string o, out string error)
 		{
 			var s = new ActStep();
+			error = null;
+			if (o.Contains("\"when\"") || o.Contains("\"state\""))
+			{
+				var args = JsonNode.Parse(o).AsObject();
+				if (args.ContainsKey("when"))
+				{
+					if (args["when"] == null) error = "expected_nonempty_condition";
+					else InputFrameCondition.TryParse(args["when"], out s.When, out error);
+					if (error != null) return s;
+				}
+				if (args["until"] is JsonObject until && until.ContainsKey("state"))
+				{
+					if (until.Count != 1 || until["state"] == null) error = "invalid_state_until";
+					else InputFrameCondition.TryParse(until["state"], out s.UntilState, out error);
+					if (error != null) return s;
+				}
+			}
 			bool Key(string k) => o.Contains("\"" + k + "\"");
 			if (Key("left")) s.Left = true;
 			if (Key("right")) s.Right = true;
@@ -3884,7 +4056,8 @@ namespace TerraBlind
 			var umDx = umAny.Success ? System.Text.RegularExpressions.Regex.Match(umAny.Groups[1].Value, "\"dx\":(-?\\d+)") : System.Text.RegularExpressions.Match.Empty;
 			var umDy = umAny.Success ? System.Text.RegularExpressions.Regex.Match(umAny.Groups[1].Value, "\"dy\":(-?\\d+)") : System.Text.RegularExpressions.Match.Empty;
 			var uy = System.Text.RegularExpressions.Regex.Match(o, "\"tile\":\\{\"rel\":\\[(-?\\d+),(-?\\d+)\\],\"has\":(true|false)\\}");
-			if (upPlaced) { s.UntilKind = "placed"; }
+			if (s.UntilState != null) { s.UntilKind = "state"; }
+			else if (upPlaced) { s.UntilKind = "placed"; }
 			else if (uf.Success) { s.UntilKind = "frames"; s.UntilN = int.Parse(uf.Groups[1].Value); }
 			else if (ut.Success) { s.UntilKind = "times"; s.UntilN = int.Parse(ut.Groups[1].Value); }
 			else if (uc.Success) { s.UntilKind = "consumed"; s.UntilItemType = int.Parse(uc.Groups[1].Value); s.UntilN = int.Parse(uc.Groups[2].Value); }
@@ -4084,10 +4257,28 @@ namespace TerraBlind
 		static string JsonUnesc(string s) =>
 			s.Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\t", "\t").Replace("\\\"", "\"").Replace("\\\\", "\\");
 
-		// Vanilla tooltip text for an item, lines joined by " | ". This is what the mouseover box shows, the only
-		// reliable way to tell same-named / confusable items apart (BOMB=summon vs 炸弹=destroy tiles).
 		static string ItemTooltipText(Item it)
 		{
+			try
+			{
+				int capacity = 30 + (it.ToolTip?.Lines ?? 0);
+				var names = new string[capacity];
+				var lines = new string[capacity];
+				var modifiers = new bool[capacity];
+				var badModifiers = new bool[capacity];
+				int logo = -1, research = -1, count = 1;
+				Main.MouseText_DrawItemTooltip_GetLinesInfo(it, ref logo, ref research, it.knockBack,
+					ref count, lines, modifiers, badModifiers, names, out int prefixIndex);
+				var tooltips = ItemLoader.ModifyTooltips(it, ref count, names, ref lines, ref modifiers, ref badModifiers,
+					ref logo, out _, prefixIndex);
+				return string.Join(" | ", tooltips.Where(line => line.Mod != "Terraria"
+					|| line.Name.StartsWith("Tooltip", StringComparison.Ordinal))
+					.Select(line => line.Text).Where(line => !string.IsNullOrWhiteSpace(line)));
+			}
+			catch (Exception error)
+			{
+				DiagLog.Write($"[item-info] tooltip fallback type={it.type} error={error.GetType().Name}");
+			}
 			try
 			{
 				var tt = it.ToolTip ?? Lang.GetTooltip(it.type);

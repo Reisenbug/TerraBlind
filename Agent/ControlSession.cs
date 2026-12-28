@@ -42,9 +42,21 @@ public sealed class AgentControlSession
     internal bool OwnsDirectMovement => current != 0 && tool == "act" && (primaryChannels & ControlChannels.Movement) != 0;
     public bool Active => current != 0 || attackTicket != 0;
     public string Tool => tool ?? (attackTicket != 0 ? "fight" : null);
+    internal bool ProtectFishingSpot(Terraria.Player player)
+    {
+        if (tool == "fish") return true;
+        if (player.HeldItem.fishingPole <= 0) return false;
+        if (player.itemAnimation > 0 || player.itemTime > 0
+            || tool == null && releasedTool == "fish" && System.Diagnostics.Stopwatch.GetElapsedTime(releasedAt).TotalSeconds < 2)
+            return true;
+        foreach (var shot in Terraria.Main.projectile)
+            if (shot is { active: true, bobber: true } && shot.owner == player.whoAmI) return true;
+        return false;
+    }
+
     public static bool ActionTool(string name) => name is "nav_to" or "mine" or "mine_vein" or "chop_wood"
         or "use_item" or "place_at" or "build_bridge" or "act" or "interact" or "loot_all" or "craft_into_inventory" or "inventory_swap"
-        or "combat_reposition" or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_drop" or "inventory_trash" or "npc_chat" or "fight" or "fight_player"
+        or "combat_reposition" or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_give" or "inventory_drop" or "inventory_trash" or "npc_chat" or "fight" or "fight_player"
         or "slot_click" or "container_action" or "game_input" or "craft_recipe" or "housing" or "mod_input" or "ui_click"
         or "pylon_use" or "reforge" or "fish" or "container_transfer" or "craft_to_slot" or "shop_buy" or "shop_sell";
 
@@ -55,7 +67,9 @@ public sealed class AgentControlSession
         control["parameters"]["properties"]["operation"]["enum"].AsArray().Add("confine");
         control["description"] = control["description"].ToString()
             + "confine将behaviors限定在region矩形内，默认navigation/dodge；边界为世界格坐标，人物整个碰撞箱应在区域内。"
-            + "deny配合region可保护具体区域的mining/placement/navigation；scope默认task，控制action/task/persistent有效期，release按id撤销。"
+            + "claim/deny/confine必须传reason并核验status=ready。confine是硬边界，连紧急闪避都不能越界。限制战斗区域时要给折返、跳跃和制动留足空间，一般走位偏好用set_combat的boss_tactics。"
+            + "deny/confine更新行为规则，不暂停调用脚本。deny配合region可保护具体区域的mining/placement/navigation。"
+            + "临时脚本接管用scope:action并省略action，自动绑定当前脚本，正常结束、失败或取消时自动撤销。task规则跨脚本保留，release按id撤销。"
             + "equip_item、inventory_swap、craft_recipe等常规工具已完成原子输入交接，可直接调用；claim用于自行持续接管输入。";
         foreach (var schema in schemas)
             if (ActionTool(schema["function"]?["name"]?.ToString()))

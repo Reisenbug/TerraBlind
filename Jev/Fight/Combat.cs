@@ -19,7 +19,24 @@ namespace TerraBlind
 	// 战斗层。
 	public static class Combat
 	{
-		public static bool Enabled = false;
+		sealed class ActorState
+		{
+		    public bool Enabled = false;
+		    public string _noFire = "";
+		    public int _target = -1;
+		    public int _loggedTarget = -1;
+		    public bool _swinging;
+		    public string _lastSig = "";
+		    public CombatCall _call;
+		    public string Last = "idle";
+		    public string BossInput;
+		    public Microsoft.Xna.Framework.Vector2? AimTarget;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static ref bool Enabled => ref BotState.Enabled;
 		const string Owner = "combat";
 		// 提前量最多外推这么多帧。
 		const float MaxLeadFrames = 45f;
@@ -28,7 +45,7 @@ namespace TerraBlind
 		const int StickCells = 5;
 
 		// 不挥的原因变了才记一行
-		static string _noFire = "";
+		static ref string _noFire => ref BotState._noFire;
 		static void NoFire(string why)
 		{
 			if (why == _noFire) return;
@@ -39,14 +56,15 @@ namespace TerraBlind
 		public static bool DestroyerSegment(int type)
 			=> type == Terraria.ID.NPCID.TheDestroyerBody || type == Terraria.ID.NPCID.TheDestroyerTail;
 
-		static int _target = -1;
-		static int _loggedTarget = -1;
-		static bool _swinging;
-		static string _lastSig = "";
-		static CombatCall _call;
+		static ref int _target => ref BotState._target;
+		internal static NPC AttackTarget => Enabled && AimTarget.HasValue && _target >= 0 ? Main.npc[_target] : null;
+		static ref int _loggedTarget => ref BotState._loggedTarget;
+		static ref bool _swinging => ref BotState._swinging;
+		static ref string _lastSig => ref BotState._lastSig;
+		static ref CombatCall _call => ref BotState._call;
 		static readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
-		public static string Last = "idle";
-		public static Microsoft.Xna.Framework.Vector2? AimTarget;
+		public static ref string Last => ref BotState.Last;
+		public static ref Microsoft.Xna.Framework.Vector2? AimTarget => ref BotState.AimTarget;
 
 		// 只有放置不能打断
 		static bool WorkBusy => PlaceAction.IsRunning || PlaceAnywhere.IsRunning;
@@ -168,7 +186,7 @@ namespace TerraBlind
 			return true;
 		}
 
-		static bool BossOnField()
+		internal static bool BossOnField()
 		{
 			for (int i = 0; i < Main.maxNPCs; i++)
 				if (Main.npc[i] != null && Main.npc[i].active && Main.npc[i].boss) return true;
@@ -242,19 +260,57 @@ namespace TerraBlind
 			return best;
 		}
 
-		public static void Tick()
+		public static void Tick() => Tick(BossOnField());
+
+		internal static bool Tick(bool bossFight)
+		{
+			bool ownsUse = TickAttack(bossFight);
+			var p = Main.LocalPlayer;
+			if (bossFight && p != null && p.active && !p.dead)
+			{
+				string state = !Enabled || !AgentPermissions.Attack ? "attack disabled" : Manual.On ? "manual"
+					: ownsUse && _target >= 0 ? (p.controlUseItem ? "nearby attack" : "nearby release") : Last;
+				if (BotState.BossInput != state)
+				{
+					BotState.BossInput = state;
+					DiagLog.Write($"[boss_input] actor={p.whoAmI} state={state} weapon={p.HeldItem.type} animation={p.itemAnimation} time={p.itemTime} release={p.releaseUseItem} ownsUse={ownsUse} hook={p.controlHook} use={p.controlUseItem} tile={p.controlUseTile} lock={AxisLock.Held(Ax.Use)}");
+				}
+			}
+			else BotState.BossInput = null;
+			return ownsUse;
+		}
+
+		static bool TickAttack(bool bossFight)
 		{
 			AimTarget = null;
-			if (!Enabled || !AgentPermissions.Attack) { Release(); return; }
+			if (!Enabled || !AgentPermissions.Attack) { Release(); return false; }
 			var p = Main.LocalPlayer;
-			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
-			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
-			bool bossFight = BossOnField();
+			if (p == null || !p.active || p.dead || Manual.On) { Release(); return false; }
+			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return false; }
 			if (bossFight && (!Main.playerInventory || NativeAgent.Processing)
 				&& (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet)) p.QuickHeal();
-			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
-			if (bossFight && contactThreat == null)
+			if (bossFight)
 			{
+				if (p.controlHook || p.controlUseItem || p.controlUseTile || !AxisLock.Take(Owner, Ax.Use))
+				{
+					Release();
+					Last = "item input in use";
+					return false;
+				}
+				try { ApplyAttack(p, bossFight, out bool ownsUse); return ownsUse; }
+				finally { AxisLock.Release(Owner); }
+			}
+			ApplyAttack(p, bossFight, out _);
+			return false;
+		}
+
+		static void ApplyAttack(Player p, bool bossFight, out bool bossOwnsUse)
+		{
+			bossOwnsUse = bossFight;
+			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
+			if (bossFight && (contactThreat == null || Dodge.WeaponPending))
+			{
+				_target = -1;
 				if (Dodge.TryAttackBoss(p, out var bossAim))
 				{
 					AimTarget = bossAim;
@@ -262,6 +318,7 @@ namespace TerraBlind
 					return;
 				}
 				Last = Dodge.AttackState;
+				bossOwnsUse = Last is not ("attack paused" or "no usable boss weapon");
 				if (Last != "no firing solution" || p.HeldItem.shoot <= ProjectileID.None) return;
 			}
 			else if (!bossFight) Dodge.EndBossAttack(p);
@@ -280,8 +337,6 @@ namespace TerraBlind
 				: Worst(p, p.inventory[slot], out tcx, out tcy, out dist);
 			if (n < 0) { if (!bossFight) Last = "no enemies"; _target = -1; Release(); return; }
 
-			// 【有目标就打,不问 Jev】。问的是"要不要停下赶路",boss 战里它对探测器和手答了 36% 的 Ignore,
-			// 武器就那么松着。boss 在场时连放置也打断:全程开火
 			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f,
 				Why = contactThreat != null ? "nearby contact attacker" : bossFight ? "clear nearby threat while boss shot is blocked" : "enemy in range" };
 			string sig = "fight|" + n;
@@ -301,19 +356,14 @@ namespace TerraBlind
 			_target = n;
 
 			if (WorkBusy && !_call.InterruptWork) { Last = "placing, hold fire"; NoFire("在放置"); Release(); return; }
+			if (!bossFight && !AxisLock.Take(Owner, Ax.Use, () => Enabled))
+			{
+				Last = "item input in use";
+				return;
+			}
 			slot = CombatLoadout.ReadySlot(p, slot);
 			if (slot < 0) { Last = "waiting for a hotbar slot"; Release(); return; }
 			_noFire = "";
-
-			// 放置以外的持有者一律抢:寻路砸网砸罐、挖矿都能重来,挨打不能等
-			if (!AxisLock.Take(Owner, Ax.Use, () => Enabled))
-			{
-				string h = AxisLock.Held(Ax.Use);
-				AxisLock.Release(h);
-				if (!AxisLock.Take(Owner, Ax.Use, () => Enabled))
-				{ Last = "Use axis taken"; DiagLog.Write($"[combat] 不挥:抢不到 Use {AxisLock.Dump()}"); return; }
-				DiagLog.Write($"[combat] 抢过 Use(原持有 {h})");
-			}
 
 			// 【自己按键,不走 ItemUseCoordinator】。那套是为挖和放做的:会把光标吸附到附近的 tile、
 			// 按挖掘距离判够不着。武器要的只是"对着这个坐标一直挥",怪那格通常是空气
@@ -327,10 +377,7 @@ namespace TerraBlind
 					+ $"release={p.releaseUseItem} delay={p.delayUseItem} time={p.itemTime} aim={aim}");
 			// 【看 itemAnimation 不看 itemTime】。itemTime 是整个使用周期(星怒要等星星落完),
 			// 拿它当条件就是挥一下等一轮。动画结束就能再挥,这才是连挥
-			if (p.HeldItem.shoot == ProjectileID.ThornChakram)
-				p.controlUseItem = p.itemAnimation == 0 && p.releaseUseItem
-					&& p.ownedProjectileCounts[ProjectileID.ThornChakram] == 0;
-			else if (p.itemAnimation == 0) p.controlUseItem = true;
+			p.controlUseItem = JevariaCombat.ProjectileAim.WantsUseInput(p, p.HeldItem);
 			// 【比的是上次记过的目标,不是 _target】。_target 在上面已经改成 n 了,拿它比永远相等
 			if (_loggedTarget != n || !_swinging)
 			{

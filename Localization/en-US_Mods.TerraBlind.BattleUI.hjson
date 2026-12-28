@@ -1,0 +1,20 @@
+Bestiary: Bestiary
+JournalHelp: Browse skills, saved chats and boss encounters.
+Empty: No boss records yet. Fight a boss with this bot to start a journal. You can set up combat overlays now.
+Knowledge: Knowledge
+Report: Report
+Hits: Hits
+NoHits: No hits recorded for this battle.
+Evidence: Show evidence
+Collapse: Hide evidence
+Note: Teach
+Forget: Forget
+ForgetHelp: Forget this boss on this difficulty? This removes the saved observations, your note and the last battle report for this bot. Future fights can be recorded again.
+NoteHelp: Teach this bot a tactic or correct its understanding of this boss. Clear the field and save to remove your note.
+Changed: This record changed. Reopen it before saving.
+SaveFailed: Could not save the battle journal.
+Overlays: Overlays
+LayerHelp: The first switch controls all layers. Bind a shortcut in Controls to show or hide them during a fight.
+Done: Done
+Impact: Impact
+Scrub: Drag to replay

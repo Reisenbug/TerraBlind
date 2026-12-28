@@ -118,7 +118,7 @@ namespace TerraBlind
 
         public override void PostDrawTiles()
         {
-            if (!Enabled) return;
+            if (!Enabled || Main.gameMenu || Main.mapFullscreen) return;
             List<NavNode> path;
             int curIdx;
             if (NavCoordinator.IsActive)
@@ -145,14 +145,14 @@ namespace TerraBlind
             {
                 List<(float, float, bool)> ssTrail; List<(float, float)> ssExp; (float, float)? ssGoal; List<(int, int)> ssPlaced; List<(int, int)> ssMine; int ssTtl;
                 lock (_lock) { ssTrail = _ssTrail; ssExp = _ssExplored; ssGoal = _ssGoal; ssPlaced = _ssPlaced; ssMine = _ssMineTiles; ssTtl = _ssTtl; }
-                if (ssTtl > 0 && ShowPlanner)
+                if (ssTtl > 0 && ShowPlanner && (RecedingNav.Active || StateSpacePlanner.IsActive))
                 {
-                    foreach (var (px, py) in ssExp) DrawDot(spriteBatch, px, py, new Color(70, 100, 200, 70));
+                    if (!Config.I.AgentEnabled)
+                        foreach (var (px, py) in ssExp) DrawDot(spriteBatch, px, py, new Color(70, 100, 200, 70));
                     foreach (var (mx, my) in ssMine) DrawTile(spriteBatch, mx, my, new Color(255, 60, 30, 180));
                     foreach (var (cx, cy) in ssPlaced) DrawTile(spriteBatch, cx, cy, new Color(180, 120, 255, 160));
-                    foreach (var (px, py, isJump) in ssTrail)
-                        DrawDot(spriteBatch, px, py, isJump ? new Color(0, 230, 90, 220) : new Color(255, 220, 0, 200));
-                    if (ssGoal.HasValue) DrawDot(spriteBatch, ssGoal.Value.Item1, ssGoal.Value.Item2, new Color(255, 40, 40, 240));
+                    DrawTrail(spriteBatch, ssTrail, new Color(255, 211, 94), new Color(124, 233, 255), 2f);
+                    if (ssGoal.HasValue) DrawDot(spriteBatch, ssGoal.Value.Item1, ssGoal.Value.Item2, Color.White);
                 }
             }
 
@@ -161,19 +161,28 @@ namespace TerraBlind
             {
                 List<(float, float, bool)> laTrail; (float, float)? laGoal; (float, float)? laStart; int laTtl;
                 lock (_lock) { laTrail = _laTrail; laGoal = _laGoal; laStart = _laStart; laTtl = _laTtl; }
-                if (laTtl > 0 && ShowPlanner)
+                if (laTtl > 0 && ShowPlanner && RecedingNav.Active)
                 {
-                    foreach (var (px, py, isJump) in laTrail)
-                        DrawDot(spriteBatch, px, py, isJump ? new Color(0, 150, 150, 130) : new Color(200, 150, 40, 120));
-                    if (laGoal.HasValue) DrawDot(spriteBatch, laGoal.Value.Item1, laGoal.Value.Item2, new Color(255, 140, 0, 200));
+                    DrawTrail(spriteBatch, laTrail, new Color(255, 211, 94) * .33f, new Color(124, 233, 255) * .33f, 1f);
+                    if (laGoal.HasValue) DrawDot(spriteBatch, laGoal.Value.Item1, laGoal.Value.Item2, Color.White * .33f);
                     if (laStart.HasValue) DrawDot(spriteBatch, laStart.Value.Item1, laStart.Value.Item2, new Color(255, 255, 255, 220));
                 }
+            }
+            if (ShowPlanner && RecedingNav.DisplayGoal is { } destination)
+            {
+                var pin = new Color(255, 211, 94);
+                DrawHollow(spriteBatch, destination.X, destination.Y, 1, 1, pin);
+                var position = new Vector2(destination.X * 16f, destination.Y * 16f - 19f) - Main.screenPosition;
+                if (position.X >= 0 && position.X <= Main.screenWidth - 128 && position.Y >= 0 && position.Y <= Main.screenHeight)
+                    ChatManager.DrawColorCodedStringWithShadow(spriteBatch, Terraria.GameContent.FontAssets.MouseText.Value,
+                        Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans" ? "导航目标" : "Destination",
+                        position, pin, 0f, Vector2.Zero, new Vector2(.75f));
             }
 
             var envelope = NavCoordinator.IsActive ? PathPlanner.GetEnvelopeCache() : _planEnvelope;
 
             var lp = Main.LocalPlayer;
-            if (lp != null)
+            if (lp != null && !Config.I.AgentEnabled && ShowPlanner)
             {
                 int lpx = (int)((lp.position.X + lp.width / 2f) / 16f);
                 int lpy = (int)((lp.position.Y + lp.height) / 16f);
@@ -424,6 +433,21 @@ namespace TerraBlind
             if (sx < -4 || sx > Main.screenWidth + 4) return;
             if (sy < -4 || sy > Main.screenHeight + 4) return;
             sb.Draw(_pixel, new Rectangle((int)sx - 2, (int)sy - 2, 4, 4), c);
+        }
+
+        void DrawTrail(SpriteBatch batch, List<(float X, float Y, bool Jump)> trail, Color ground, Color air, float width)
+        {
+            for (int i = 1; i < trail.Count; i++)
+            {
+                var start = new Vector2(trail[i - 1].X, trail[i - 1].Y) - Main.screenPosition;
+                var end = new Vector2(trail[i].X, trail[i].Y) - Main.screenPosition;
+                var delta = end - start;
+                float distance = delta.Length();
+                if (distance <= 0 || distance > 64f || start.X < -64 || start.X > Main.screenWidth + 64
+                    || start.Y < -64 || start.Y > Main.screenHeight + 64) continue;
+                batch.Draw(_pixel, start, null, trail[i].Jump ? air : ground, System.MathF.Atan2(delta.Y, delta.X),
+                    new Vector2(0, .5f), new Vector2(distance + width, width), SpriteEffects.None, 0);
+            }
         }
     }
 }

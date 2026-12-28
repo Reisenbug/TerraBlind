@@ -7,16 +7,26 @@ namespace TerraBlind;
 
 public sealed class AgentRecovery
 {
-    readonly Dictionary<string, int> attempts = new();
+    readonly Dictionary<string, (int Count, (int X, int Y)? OutOfReach)> attempts = new();
     readonly Dictionary<string, int> gatherBest = new();
     readonly List<(string Key, JsonObject Value)> history = new();
     JsonObject latest;
     int revision, offered, rounds;
     public int Revision => revision;
-    public bool Denied(string tool, JsonObject args) => attempts.GetValueOrDefault(tool + ":" + args.ToJsonString()) >= 3;
+    public bool Denied(string tool, JsonObject args, (int X, int Y)? surveyOrigin = null,
+        Func<int, int, bool> canInteract = null)
+    {
+        string key = tool + ":" + args.ToJsonString();
+        if (surveyOrigin is { } origin && attempts.GetValueOrDefault(SurveyKey(key, origin)).Count >= 3) return true;
+        var previous = attempts.GetValueOrDefault(key);
+        if (previous.Count < 3) return false;
+        return previous.OutOfReach is not { } target || canInteract?.Invoke(target.X, target.Y) != true;
+    }
+
+    static string SurveyKey(string key, (int X, int Y) origin) => $"{key}@{origin.X},{origin.Y}";
     public bool Exhausted => latest != null && (latest["attempts"].GetValue<int>() >= 3 || rounds >= 3);
 
-    public void Record(string tool, JsonObject args, string output)
+    public void Record(string tool, JsonObject args, string output, (int X, int Y)? surveyOrigin = null)
     {
         JsonObject result;
         try { result = JsonNode.Parse(output) as JsonObject; }
@@ -25,13 +35,26 @@ public sealed class AgentRecovery
         bool failed = result["error"] != null || result["ok"]?.ToString() == "false" || result["accepted"]?.ToString() == "false"
             || result["status"]?.ToString() is "failed" or "stopped_short"
             || result["outcome"]?.ToString() is "source_unavailable" or "no_progress" or "stalled" or "stuck" or "timeout";
-        if (!failed)
+        string key = tool + ":" + args.ToJsonString();
+        bool followInterrupted = tool == "nav_to" && args["persistent_follow"]?.ToString() == "true"
+            && (result["outcome"]?.ToString() == "interrupted_by_death"
+                || result["error"]?.ToString() == "navigation_interrupted_by_death");
+        if (!failed || followInterrupted)
         {
-            attempts.Remove(tool + ":" + args.ToJsonString());
+            attempts.Remove(key);
+            if (surveyOrigin is { } origin) attempts.Remove(SurveyKey(key, origin));
             if (latest?["tool"]?.ToString() == tool) { latest = null; rounds = 0; }
             return;
         }
-        string key = tool + ":" + args.ToJsonString();
+        bool emptySurvey = tool == "gather" && args["source_area"] == null && surveyOrigin.HasValue
+            && result["outcome"]?.ToString() == "source_unavailable" && result["actions"]?.GetValue<int>() == 0;
+        if (emptySurvey)
+        {
+            var origin = surveyOrigin.Value;
+            key = SurveyKey(key, origin);
+            if (latest?["evidence"]?["survey_origin"] is JsonObject previousOrigin
+                && (previousOrigin["x"].GetValue<int>() != origin.X || previousOrigin["y"].GetValue<int>() != origin.Y)) rounds = 0;
+        }
         if (tool == "gather" && result["targets"] is JsonArray targets)
         {
             bool progressed = false;
@@ -43,11 +66,18 @@ public sealed class AgentRecovery
                 progressed |= known && actual > bestActual;
                 gatherBest[itemKey] = known ? Math.Max(bestActual, actual) : actual;
             }
-            if (progressed) { attempts[key] = 0; rounds = 0; }
+            if (progressed) { attempts.Remove(key); rounds = 0; }
         }
-        int count = attempts.GetValueOrDefault(key) + 1;
-        attempts[key] = count;
+        int count = attempts.GetValueOrDefault(key).Count + 1;
+        (int X, int Y)? unreachable = null;
+        if (result["arrival"] is JsonObject arrival && arrival["check"]?.ToString() == "interaction_reach"
+            && arrival["in_reach"]?.ToString() == "false" && arrival["target"] is JsonObject point
+            && point["x"] is JsonValue x && x.TryGetValue<int>(out int tx)
+            && point["y"] is JsonValue y && y.TryGetValue<int>(out int ty))
+            unreachable = (tx, ty);
+        attempts[key] = (count, unreachable);
         var evidence = Evidence(result);
+        if (emptySurvey) evidence["survey_origin"] = new JsonObject { ["x"] = surveyOrigin.Value.X, ["y"] = surveyOrigin.Value.Y };
         latest = new JsonObject { ["tool"] = tool, ["args"] = args.DeepClone(), ["evidence"] = evidence,
             ["attempts"] = count, ["revision"] = ++revision };
         if (result["source_error"] is JsonObject sourceError)

@@ -1,0 +1,2 @@
+Label: Boss dash key
+Tooltip: Leave blank to detect a single bound dash action. For other bindings, enter the exact ModName/KeyName from the controls profile. Use double-tap for vanilla controls only.

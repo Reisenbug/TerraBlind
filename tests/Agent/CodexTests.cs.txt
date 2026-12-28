@@ -18,8 +18,190 @@ static class CodexTests
         """).AsArray();
     static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 
+    static void CompanionProfiles()
+    {
+        var folder = Directory.CreateTempSubdirectory("tb-profile-");
+        var config = Config.I;
+        var original = (config.AgentUseCodex, config.AgentApiProfiles, config.AgentApiProfileIndex);
+        try
+        {
+            config.AgentUseCodex = true;
+            config.AgentApiProfileIndex = 0;
+            config.AgentApiProfiles = new()
+            {
+                new() { Name = "one", BaseUrl = "https://one.example", Model = "one", ApiKey = "not-for-storage" },
+                new() { Name = "two", BaseUrl = "https://two.example", Model = "two", ApiKey = "another-key" }
+            };
+            var first = new Terraria.Player();
+            var second = new Terraria.Player();
+            BotSettings.Attach(first, folder.FullName);
+            BotSettings.Attach(second, null);
+            var a = BotSettings.For(first);
+            var b = BotSettings.For(second);
+            var worker = new Terraria.Player();
+            var swarmDirectory = Path.Combine(folder.FullName, "swarm");
+            BotSettings.Attach(worker, swarmDirectory, swarm: true);
+            Check(a.Talk == 1 && BotSettings.For(worker).Talk == 0, "swarm should start quiet independently of normal bots");
+            BotSettings.For(worker).Talk = 1;
+            BotSettings.For(worker).Save();
+            BotSettings.Attach(worker, swarmDirectory, swarm: true);
+            Check(BotSettings.For(worker).Talk == 1, "manual swarm chatter did not persist");
+            File.WriteAllText(Path.Combine(swarmDirectory, "companion.json"), """{"Talk":1}""");
+            BotSettings.Attach(worker, swarmDirectory, swarm: true);
+            Check(BotSettings.For(worker).Talk == 0, "legacy default swarm chatter not migrated");
+            Check(!a.SharePlayerBuffs && !a.ShareBotBuffs, "buff sharing must be opt-in");
+            a.SharePlayerBuffs = true;
+            Check(a.Mode == 1 && a.UseCodex && b.UseCodex, "expected default companion and inherited Codex");
+            var opening = a.ForCurrentTurn("base");
+            Check(a.SaveIdentity("Myon", "Scout") && first.name == "Myon", "profile save skipped name");
+            Check(opening.Contains(config.AgentPersona) && !opening.Contains("Scout")
+                && a.ForCurrentTurn("base").Contains("回复语言风格：Scout")
+                && !b.ForCurrentTurn("base").Contains("Scout"), "next turn used a stale or another bot's persona");
+            Check(a.SaveIdentity("半灵", null) && a.Persona == "Scout", "rename changed persona");
+            Check(!a.SaveIdentity("bad/name", "changed") && first.name == "半灵" && a.Persona == "Scout", "invalid name changed profile");
+            Check(second.name != "半灵", "name leaked to another bot");
+            a.Backend = 1;
+            b.Decision = 2;
+            try
+            {
+                config.OpenAiDecisionKey = " test-only ";
+                Check(DecisionBackend.For(first).UsesOpenAi && DecisionBackend.For(first).Key == "test-only"
+                    && !DecisionBackend.For(second).UsesOpenAi && !string.IsNullOrEmpty(DecisionBackend.For(second).Key),
+                    "live Decision key did not respect the bot provider");
+                config.BossDecisionEnabled = false;
+                Check(string.IsNullOrEmpty(DecisionBackend.ForBoss(first).Key)
+                    && string.IsNullOrEmpty(DecisionBackend.ForBoss(second).Key)
+                    && DecisionBackend.For(first).Key == "test-only" && !string.IsNullOrEmpty(DecisionBackend.For(second).Key),
+                    "boss switch must disable both movement providers without changing exploration decisions");
+                config.BossDecisionEnabled = true;
+                Check(DecisionBackend.ForBoss(first).UsesOpenAi && DecisionBackend.ForBoss(second).Key == DecisionBackend.For(second).Key,
+                    "boss switch lost saved bot providers");
+                config.AgentDecisionEnabled = false;
+                Check(string.IsNullOrEmpty(DecisionBackend.ForBoss(first).Key), "boss decisions bypassed the master switch");
+                Check(string.IsNullOrEmpty(DecisionBackend.For(first).Key)
+                    && string.IsNullOrEmpty(DecisionBackend.For(second).Key), "Decision master switch bypassed");
+            }
+            finally { config.AgentDecisionEnabled = config.BossDecisionEnabled = true; config.OpenAiDecisionKey = ""; }
+            Check(b.Decision == 2 && !string.IsNullOrEmpty(DecisionBackend.For(second).Key), "lost saved Decision provider");
+            b.Decision = 0;
+            a.Decision = 1;
+            a.RememberCraft(1, 0);
+            a.RememberCraft(1, 3);
+            a.Crafts.Add(new("other-world", "foreign", 4));
+            a.Save();
+            a.Remember(true, "先找矿");
+            Check(AgentApiSettings.Read(first).Model == "one" && !a.UseCodex && b.UseCodex
+                && b.EffectivePersona == config.AgentPersona && b.Memory == "" && b.Decision == 0
+                && string.IsNullOrEmpty(DecisionBackend.For(first).Key), "companion settings leaked");
+            Check(!File.ReadAllText(Path.Combine(folder.FullName, "companion.json")).Contains("not-for-storage"), "stored API secret");
+            config.AgentApiProfiles.Reverse();
+            Check(AgentApiSettings.Read(first).Model == "one", "live profile reorder misrouted requests");
+            BotSettings.Attach(second, folder.FullName);
+            b = BotSettings.For(second);
+            Check(second.name == "半灵", "custom name lost on profile reload");
+            Check(b.Crafts.Count == 2 && b.CraftHistory.EndsWith("×3") && !b.CraftHistory.Contains("foreign"),
+                "craft receipts mixed worlds or recorded a failed craft");
+            Check(b.SharePlayerBuffs && !b.ShareBotBuffs, "buff sharing directions did not persist independently");
+            Check(AgentApiSettings.Read(second).Model == "one" && b.EffectivePersona == "Scout"
+                && b.Recall("new").Contains("先找矿") && b.Recall("again") == "", "failed to restore selected API or history");
+            b.Remember(false, "One tool each?");
+            b.Remember(true, "Yes, one each.");
+            b.Remember(false, "Both delivered.");
+            for (int i = 0; i < 15; i++) b.Recent.Add(new(false, "Weather changed.", NativeAgent.WorldKey));
+            b.Recent.Add(new(true, "Another world's task", "another-world"));
+            Check(b.Memory.Contains("One tool each?") && b.Memory.Contains("Yes, one each.")
+                && b.Memory.Contains("Both delivered.") && !b.Memory.Contains("Another world's task"),
+                "teammate chat lost agreement or mixed worlds");
+            var heard = b.Append(true, "Scout, mine the ore.", true);
+            Check(!b.ResolveGroup(heard, false) && !b.Memory.Contains("mine the ore")
+                && b.Overheard.Single() == heard.Text, "overheard order became a request");
+            var pending = b.Append(true, "Come back.", true);
+            b.Remember(true, "Stay here.");
+            Check(!b.ResolveGroup(pending, true), "late routing overrode a newer private instruction");
+            var group = b.Append(true, "Everyone follow.", true);
+            Check(b.ResolveGroup(group, true) && b.Requests.Last() == group, "missed group assignment");
+            b.MarkBattleOnly(b.Append(true, "Pull the boss down.", false));
+            BotSettings.Attach(second, folder.FullName);
+            b = BotSettings.For(second);
+            Check(b.Recent.Last().BattleOnly && !b.Memory.Contains("Pull the boss") && b.Requests.Last().Group,
+                "a temporary battle order should stay in the chat transcript only");
+            Check(b.Overheard.SequenceEqual(new[] { heard.Text, pending.Text }) && b.Requests.Last().Group
+                && !b.Recall("new").Contains("Scout, mine"), "group permissions lost on reload");
+            b.ClearMemory();
+            Check(!b.ResolveGroup(group, true) && b.Overheard.Length == 0, "cleared group resurrected");
+            config.AgentApiProfiles.Clear();
+            BotSettings.Attach(second, folder.FullName);
+            Check(BotSettings.For(second).Memory == "" && BotSettings.For(second).Generation == 1
+                && BotSettings.For(second).Crafts.Count == 0
+                && AgentApiSettings.Read(second).Issue == AgentApiIssue.Profile, "forgotten data or missing profile misrouted");
+            Console.WriteLine("PASS: independent companion profiles, API identity, recent chat and reset");
+        }
+        finally
+        {
+            (config.AgentUseCodex, config.AgentApiProfiles, config.AgentApiProfileIndex) = original;
+            folder.Delete(true);
+        }
+    }
+
+    static async Task StreamedReplies()
+    {
+        Check(AgentConversation.ChatPreview("{\"say\":\"跟我走") == "跟我走"
+            && AgentConversation.ChatPreview("{\"say\":\"Go \\\"left\\\"!\",\"meta\":42}") == "Go \"left\"!"
+            && AgentConversation.ChatPreview("{\"say\":\"\\u4f60\\u597d") == "你好"
+            && AgentConversation.ChatPreview("{\"say\":\"<think>private") == ""
+            && AgentConversation.ChatPreview("{\"say\":\"\\u4f") == null
+            && AgentConversation.ChatPreview("{\"tool\":\"private") == null,
+            "companion previews must only show decoded speech and wait for incomplete escapes");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var server = new Server { HoldFinalReply = true };
+        using var agent = new CodexAgent((_, _) => server.Connect());
+        var events = new List<string>();
+        void Notify(string method, JsonObject args, string turn = "turn1")
+        {
+            args["threadId"] = "thread";
+            args["turnId"] = turn;
+            server.Send(new JsonObject { ["method"] = method, ["params"] = args });
+        }
+        void Delta(string id, string delta, string turn = "turn1") => Notify("item/agentMessage/delta",
+            new JsonObject { ["itemId"] = id, ["delta"] = delta }, turn);
+        void Preview(string text)
+        {
+            events.Add("draft:" + text);
+            if (text == "interrupted") stop.Cancel();
+        }
+        Task RunTurn() => agent.RunAsync("work", "mock", "/tmp", "", "game", Tools, (_, _, _) => Task.FromResult("{}"),
+            text => events.Add("say:" + text), stop.Token, preview: Preview, retrying: () => events.Add("retry"));
+        server.AfterTool = _ =>
+        {
+            Delta("first", "wrong turn", "turn0");
+            Notify("item/reasoning/textDelta", new JsonObject { ["itemId"] = "first", ["delta"] = "secret" });
+            Delta("first", "try");
+            Notify("error", new JsonObject { ["willRetry"] = true });
+            Delta("first", "<thi");
+            Delta("first", "nk>hidden");
+            Delta("first", "</think>Go");
+            Delta("first", " left");
+            Delta("reply1", "完");
+            Delta("first", "late");
+            Notify("item/completed", new JsonObject { ["item"] = new JsonObject
+                { ["type"] = "agentMessage", ["id"] = "first", ["text"] = "Go left!" } });
+            Delta("first", "already finished");
+            Delta("reply1", "成");
+            server.FinishReply();
+        };
+        await RunTurn();
+        Check(events.SequenceEqual(new[] { "draft:try", "draft:", "retry", "draft:Go", "draft:Go left", "draft:",
+            "draft:完", "say:Go left!", "draft:完成", "draft:", "say:完成了" }), "Codex mixed drafts, leaked hidden text or repeated replies");
+        events.Clear();
+        server.AfterTool = _ => Delta("reply2", "interrupted", "turn2");
+        try { await RunTurn(); throw new Exception("stream cancellation ignored"); } catch (OperationCanceledException) { }
+        Check(events.SequenceEqual(new[] { "draft:interrupted", "draft:" }), "interrupted Codex draft lingered or became a reply");
+    }
+
     public static async Task Run()
     {
+        CompanionProfiles();
+        await StreamedReplies();
         var child = CodexAgent.StartInfo("/usr/bin/true", "/tmp");
         Check(child.ArgumentList.Contains("features.hooks=false") && child.ArgumentList.Contains("features.goals=true")
             && child.ArgumentList.Contains("features.plugins=false") && child.ArgumentList.Contains("project_doc_max_bytes=0"),
@@ -33,6 +215,45 @@ static class CodexTests
                 && checkServer.AccountReadsWithoutRefresh == 1 && checkServer.Threads == 0 && checkServer.Stopped,
                 "backend check did not limit itself to local login status");
         }
+        var provider = new Server { LoggedIn = false, RequiresOpenaiAuth = false };
+        using (var custom = new CodexAgent((_, _) => provider.Connect()))
+        {
+            await custom.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => Task.FromResult("{}"), _ => { }, default);
+            Check(provider.ThreadArgs["model"] == null && provider.ThreadArgs["serviceTier"] == null
+                && provider.ThreadArgs["config"]["features.fast_mode"] == null && provider.Efforts.Single() == null
+                && provider.Tiers.Single() == null
+                && provider.ToolResponses.Count > 0, "custom provider lost CLI defaults or failed to use a game tool");
+        }
+        var speed = new Server();
+        try
+        {
+            Config.I.AgentDecisionEnabled = false;
+            var selected = new DecisionBackend("already-selected");
+            var disabled = await ScriptDecision.Judge(null, selected, new JsonObject(), default);
+            Check(disabled["error"]?.ToString() == "decision_disabled"
+                && await new WoodHarvestDecision(null, selected).Choose(new JsonObject(), default) == "stop",
+                "an already selected backend kept sending requests after disabling Decision");
+        }
+        finally { Config.I.AgentDecisionEnabled = true; }
+        using (var adjustable = new CodexAgent((_, _) => speed.Connect()))
+        {
+            Task Send() => adjustable.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => Task.FromResult("{}"), _ => { }, default);
+            try
+            {
+                Config.I.AgentCodexFast = false;
+                await Send();
+                Check(speed.ThreadArgs["serviceTier"]?.ToString() == "default", "inherited CLI Fast mode while disabled");
+                Config.I.AgentCodexFast = true;
+                await Send();
+                Config.I.AgentCodexFast = false;
+                await Send();
+                Check(speed.Threads == 1 && speed.Tiers.SequenceEqual(new[] { "default", "fast", "default" }),
+                    "changing Fast mode lost the thread or reused a stale tier");
+            }
+            finally { Config.I.AgentCodexFast = true; }
+        }
         using (var unavailable = new CodexAgent((_, _) => throw new System.ComponentModel.Win32Exception()))
             Check((await unavailable.CheckLogin("mock", "/tmp", false, default)).Contains("installation and path"),
                 "backend check did not explain an unavailable CLI");
@@ -44,6 +265,7 @@ static class CodexTests
         await NativeGoalProtocol();
         await VerifiedGoalWithOldYield();
         await NativeBackgroundReview();
+        await NativeTransportRecovery();
         var launch = new System.Diagnostics.ProcessStartInfo();
         launch.Environment.Clear();
         CodexAgent.ApplySystemProxy(launch, new System.Net.WebProxy("http://127.0.0.1:12345"));
@@ -182,7 +404,7 @@ static class CodexTests
                 native.PostUpdateEverything(); await Task.Delay(5);
             }
             Check(AgentChat.Messages.Last() == "完成了" && hosted.ToolResponses.Count == 1, "NativeAgent did not use Codex game tools");
-            Check(hosted.ThreadArgs["model"].ToString() == "gpt-6-luna", "game Agent did not select Luna when model was unset");
+            Check(!hosted.ThreadArgs.ContainsKey("model"), "game Agent overrode the CLI model when the field was blank");
             native.OnWorldUnload();
             Check(hosted.Stopped, "world unload did not dispose Codex process");
         }
@@ -333,6 +555,22 @@ static class CodexTests
         finally { if (Directory.Exists(packageRoot)) Directory.Delete(packageRoot, true); }
         await PromptContinuity();
         await ModelResults();
+        var turn = new AgentModelOutput.TurnState();
+        var fields = new JsonArray("task_plan", "player");
+        var first = new JsonObject { ["task_plan"] = new JsonObject { ["objective"] = new string('a', 800), ["step"] = 1 },
+            ["player"] = new JsonObject { ["hp"] = 10 }, ["snapshot_tick"] = 10 };
+        Check(turn.Observe(first, fields)["task_plan"] != null, "first state was abbreviated");
+        var next = (JsonObject)first.DeepClone();
+        next["player"]["hp"] = 100;
+        next["snapshot_tick"] = 25;
+        var delta = turn.Observe(next, fields);
+        Check(delta["unchanged_since_last_read"]?[0]?.ToString() == "task_plan" && delta["task_plan"] == null
+            && delta["player"]["hp"].GetValue<int>() == 100 && delta["snapshot_tick"].GetValue<int>() == 25
+            && next["task_plan"] != null, "state delta lost current data or mutated the source");
+        Check(turn.Observe(next, new JsonArray("task_plan"))["task_plan"] != null
+            && new AgentModelOutput.TurnState().Observe(next, fields)["task_plan"] != null, "full reads must restore the plan");
+        next["task_plan"]["step"] = 2;
+        Check(turn.Observe(next, fields)["task_plan"]?["step"]?.GetValue<int>() == 2, "changed plan was hidden");
         ContextChanges();
         ContextPatches();
         await HistoryCompaction();
@@ -373,6 +611,11 @@ static class CodexTests
             && prompt.Contains("action_queue") && prompt.Contains("uncertain") && prompt.Contains("script_report")
             && prompt.Contains("低血量是可读事件") && !prompt.Contains("\"parameters\":"),
             "prompt cleanup lost executable, recovery or lookup contracts");
+        var schemas = JsonNode.Parse(File.ReadAllText("Agent/Tools.json")).AsArray();
+        JsonObject Lookup(string name) => AgentScript.DescribeApi(schemas, new JsonObject { ["names"] = new JsonArray(name) });
+        Check(!prompt.Contains(AgentScript.RuntimeInstructions) && Lookup("get_state")["runtime"] == null
+            && Lookup("run_script")["runtime"]?.ToString() == AgentScript.RuntimeInstructions,
+            "full runtime manual must be available only on explicit lookup");
         Console.WriteLine("PASS: prompts retain runtime contracts; goals are sent on first/change/compaction without repeated accounting");
     }
 
@@ -534,10 +777,65 @@ static class CodexTests
         var direct = JsonNode.Parse(AgentModelOutput.Format("run_script", report.ToJsonString()));
         Check(direct["trace"] == null && direct["report_id"] != null,
             "HTTP conversation formatting retained repeated trace");
+        var queried = new JsonObject
+        {
+            ["tool"] = "run_script", ["handle"] = "collect-1", ["attempt"] = 2, ["status"] = "failed",
+            ["args"] = new JsonObject { ["task_node"] = "collect" },
+            ["observation"] = new JsonObject { ["hp"] = 260 }, ["result"] = report.DeepClone()
+        };
+        queried["result"]["trace"][0]["result"] = new string('x', 16000);
+        var compactQuery = JsonNode.Parse(AgentModelOutput.Format("action_query", queried.ToJsonString()));
+        Check(compactQuery["result"]["trace"] == null && compactQuery["result"]["report_id"] != null
+            && compactQuery["handle"].ToString() == "collect-1" && compactQuery["attempt"].GetValue<int>() == 2
+            && compactQuery["status"].ToString() == "failed"
+            && JsonNode.DeepEquals(compactQuery["observation"], queried["observation"])
+            && JsonNode.DeepEquals(compactQuery["result"]["failure"], queried["result"]["failure"])
+            && JsonNode.DeepEquals(compactQuery["result"]["value"], queried["result"]["value"])
+            && JsonNode.DeepEquals(AgentModelOutput.Read(compactQuery["result"]["report_id"].ToString()), queried["result"]),
+            "action query leaked a duplicate trace or lost the action receipt and original evidence");
+        Console.WriteLine($"MODEL_ACTION_QUERY_PASS original_chars={queried.ToJsonString().Length} model_chars={compactQuery.ToJsonString().Length}");
+        string samplePath = Environment.GetEnvironmentVariable("TB_SKILL_RECEIPT_SAMPLE");
+        var skill = samplePath == null
+            ? new JsonObject { ["name"] = "survey", ["revision"] = 3, ["found"] = true,
+                ["code"] = "return {text:'" + new string('x', 14000) + "'};" }
+            : JsonNode.Parse(File.ReadAllText(samplePath)).AsObject();
+        foreach (string operation in new[] { "save", "patch", "get" })
+        {
+            var arguments = new JsonObject { ["operation"] = operation };
+            var receipt = AgentModelOutput.Project("script_program", skill, arguments);
+            Check(operation == "get" ? JsonNode.DeepEquals(receipt, skill)
+                : receipt["code"] == null && receipt["code_present"]?.GetValue<bool>() == true
+                    && JsonNode.DeepEquals(receipt["name"], skill["name"]) && JsonNode.DeepEquals(receipt["revision"], skill["revision"]),
+                "skill write repeated source or source lookup lost code and revision");
+            var wrappedSkill = new JsonObject { ["trace"] = new JsonArray(), ["value"] = skill.DeepClone() };
+            var wrappedReceipt = AgentModelOutput.Project("run_script", wrappedSkill,
+                new JsonObject { ["tool"] = "script_program", ["args"] = arguments });
+            Check(JsonNode.DeepEquals(receipt, wrappedReceipt["value"])
+                && JsonNode.DeepEquals(wrappedSkill["value"], skill),
+                "single-tool script did not use the same skill receipt or mutated its result");
+            if (operation == "save")
+                Console.WriteLine($"MODEL_SKILL_WRITE_PASS original_chars={skill.ToJsonString(AgentTools.ModelJson).Length} model_chars={receipt.ToJsonString(AgentTools.ModelJson).Length}");
+        }
         var internalResult = await AgentScript.Run("return tool('probe').trace;", 0, (_, _) => { },
             (_, _, _) => Task.FromResult(report.ToJsonString()), _ => Task.CompletedTask, default);
         Check(JsonNode.DeepEquals(internalResult["value"], report["trace"]),
             "wire report optimization altered results available inside JavaScript");
+        var review = JsonNode.Parse("""
+            {"trace":[],"value":{"status":"yield","wake":{"continue_action":"walk-1",
+              "event":{"kind":"review","evidence":{"health":240}},
+              "events":[{"kind":"review","evidence":{"health":240}},{"kind":"review","evidence":{"health":260}}]}}}
+            """);
+        var compactReview = AgentModelOutput.Project("run_script", review);
+        var wake = compactReview["value"]["wake"];
+        Check(wake["continue_action"].ToString() == "walk-1"
+            && JsonNode.DeepEquals(wake["event"], review["value"]["wake"]["event"])
+            && wake["events"].AsArray().Count == 1
+            && JsonNode.DeepEquals(wake["events"][0], review["value"]["wake"]["events"][1])
+            && JsonNode.DeepEquals(AgentModelOutput.Read(compactReview["report_id"].ToString()), review),
+            "model review lost evidence, an additional event, or the in-flight action");
+        review["value"]["wake"]["events"].AsArray().RemoveAt(1);
+        Check(AgentModelOutput.Project("run_script", review)["value"]["wake"]["events"] == null,
+            "review still sent a redundant event list");
         var plan = JsonNode.Parse("""
             {"goal":"collect","mode":"dag","revision":2,"status":"active","steps":[
              {"id":"walk","status":"active","depends_on":[],"script":"move()","on_failure":"repair()",
@@ -558,6 +856,22 @@ static class CodexTests
         Check(JsonNode.DeepEquals(AgentModelOutput.Read(folded["report_id"].ToString()), write)
             && plan["steps"][0]["script"].ToString().Length == 8000,
             "folding discarded original source or altered the script-owned plan");
+        var policyFailure = new JsonObject
+        {
+            ["trace"] = new JsonArray(), ["task_plan"] = plan.DeepClone(),
+            ["tool_counts"] = new JsonObject { ["task_policy"] = 1 },
+            ["value"] = new JsonObject { ["error"] = "tool_exception", ["tool"] = "task_policy",
+                ["detail"] = "policy revision changed", ["task_plan"] = plan.DeepClone() }
+        };
+        var compactFailure = AgentModelOutput.Project("run_script", policyFailure);
+        Check(compactFailure["value"]["detail"].ToString() == "policy revision changed"
+            && compactFailure["value"]["task_plan"]["steps"][0]["script"] == null
+            && JsonNode.DeepEquals(compactFailure["value"]["task_plan"], compactFailure["task_plan"])
+            && JsonNode.DeepEquals(AgentModelOutput.Read(compactFailure["report_id"].ToString()), policyFailure),
+            "the repeated policy failure plan still carried source or its repair evidence was lost");
+        policyFailure["value"]["task_plan"]["revision"] = 1;
+        Check(JsonNode.DeepEquals(AgentModelOutput.Project("run_script", policyFailure)["value"], policyFailure["value"]),
+            "source from a different plan revision was treated as a duplicate");
         write["tool_counts"]["get_state"] = 1;
         Check(JsonNode.DeepEquals(AgentModelOutput.Project("run_script", write)["value"], write["value"])
             && AgentModelOutput.Project("run_script", write)["task_plan"]["steps"][0]["script"] == null
@@ -566,6 +880,7 @@ static class CodexTests
         write.Remove("trace");
         Check(AgentModelOutput.Project("run_script", write)["task_plan"]["steps"][0]["script"] == null,
             "automatic plan source was repeated in a report without execution trace");
+        await ModelActionHistory();
         string firstReport = direct["report_id"].ToString();
         for (int i = 0; i < 65; i++) AgentModelOutput.Project("run_script", report);
         Check(AgentModelOutput.Read(firstReport)["error"]?.ToString() == "script_report_unavailable",
@@ -576,6 +891,65 @@ static class CodexTests
             && AgentScript.PreparationOnly("return tool('script_report',{id:'known'});"),
             "report archive leaked into another instruction or read-only evidence was treated as an action");
         Console.WriteLine("PASS: model reports omit duplicate trace, retain measured progress/failure and expose full evidence without replay");
+    }
+
+    static async Task ModelActionHistory()
+    {
+        var inFlight = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var actions = new ActionTasks((_, args, _) => args["code"].ToString() == "in flight"
+            ? inFlight.Task : Task.FromResult("""{"done":true,"outcome":"done"}"""),
+            _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+        string oldest = null;
+        for (int i = 0; i < 40; i++)
+        {
+            string handle = actions.Start("run_script", new JsonObject { ["code"] = new string('x', 2000) }, default)["handle"].ToString();
+            oldest ??= handle;
+            Check((await actions.Query(handle, 1000, default))["status"]?.ToString() == "completed",
+                "history fixture did not complete its earlier action");
+        }
+        string active = actions.Start("run_script", new JsonObject { ["code"] = "in flight", ["workflow"] = "continue" }, default)["handle"].ToString();
+        try
+        {
+            var raw = new JsonObject { ["action_tasks"] = actions.Summary(), ["player"] = new JsonObject { ["hp"] = 77 } };
+            string rawText = raw.ToJsonString(AgentTools.ModelJson);
+            var server = new Server { ToolName = "get_state" };
+            using var agent = new CodexAgent((_, _) => server.Connect());
+            await agent.RunAsync("Read the current action", "mock", "/tmp", "", "game instructions", Tools,
+                (_, _, _) => Task.FromResult(rawText), _ => { }, default);
+            string modelText = server.ToolResponses.Last()["contentItems"][0]["text"].ToString();
+            var reduced = JsonNode.Parse(modelText);
+            var entries = reduced["action_tasks"].AsArray();
+            var running = entries.Single(entry => entry["handle"]?.ToString() == active);
+            Check(entries.Count == 5 && running["status"]?.ToString() == "running"
+                && running["args"]["workflow"]?.ToString() == "continue"
+                && running["args"]["code_present"].GetValue<bool>()
+                && reduced["player"]["hp"].GetValue<int>() == 77,
+                "consolidating old action history lost live ownership or player state");
+            var httpProjection = JsonNode.Parse(AgentModelOutput.Format("get_state", rawText));
+            httpProjection["action_history"]["report_id"] = reduced["action_history"]["report_id"].DeepClone();
+            Check(JsonNode.DeepEquals(reduced, httpProjection),
+                "HTTP and Codex returned different action-history summaries");
+            var full = JsonNode.Parse(await AgentTools.Execute("script_report",
+                new JsonObject { ["id"] = reduced["action_history"]["report_id"].DeepClone() }, default));
+            Check(JsonNode.DeepEquals(full, raw) && full["action_tasks"][0]["handle"].ToString() == oldest
+                && (await actions.Query(oldest, 0, default))["args"]["code"].ToString().Length == 2000,
+                "archiving the display changed host history or lost access to an old handle");
+            var scripted = new JsonObject { ["trace"] = new JsonArray(), ["value"] = raw.DeepClone() };
+            var wrapped = AgentModelOutput.Project("run_script", scripted, new JsonObject { ["tool"] = "get_state" });
+            Check(wrapped["value"]["action_tasks"].AsArray().Count == 5
+                && wrapped["value"]["action_history"]["field_path"].ToString() == "value.action_tasks"
+                && wrapped["value"]["action_history"]["report_id"].ToString() == wrapped["report_id"].ToString()
+                && JsonNode.DeepEquals(AgentModelOutput.Read(wrapped["report_id"].ToString()), scripted),
+                "single-tool scripts did not use the same reversible history projection");
+            Check(modelText.Length < rawText.Length / 10, "old actions still dominated the model payload");
+            Console.WriteLine($"MODEL_ACTION_HISTORY_PASS original_chars={rawText.Length} model_chars={modelText.Length} active_handle_preserved=true");
+        }
+        finally
+        {
+            inFlight.TrySetResult("""{"done":true}""");
+        }
+        Check((await actions.Query(active, 1000, default))["status"]?.ToString() == "completed",
+            "the active action did not complete after its compact read");
     }
 
     static void ContextChanges()
@@ -635,8 +1009,10 @@ static class CodexTests
         var state = JsonNode.Parse("""
             {"player":{"hp":100,"max_hp":100,"pos":{"x":10,"y":20}},
              "inventory_slots":[{"slot":0,"type":331,"stack":2,"name":"Spore"},{"slot":3,"type":9,"stack":20}],
+             "ammo_slots":{"0":{"type":40,"stack":10}},"coin_slots":{"3":{"type":71,"stack":1}},
              "combat":{"active":false,"session":0,"outcome":"idle","tick":1,"self":{"x":10}},
-             "terrain":{"tick":1,"legend":"stable legend","rows":[".#"],"trap_tiles":[]},
+             "terrain":{"tick":1,"legend":"stable legend","rows":[".#"],"trap_tiles":[],"near_body_tiles":[
+                 {"x":10,"y":20,"type":1,"solid":true,"touch_damage":0},{"x":11,"y":20,"type":1,"solid":true,"touch_damage":0}]},
              "town_npcs":[{"who":1,"name":"Guide","pos":{"x":10,"y":20}}],
              "last_damage":null,"script_workflows":{"path/a":{"revision":1}}}
             """).AsObject();
@@ -645,7 +1021,15 @@ static class CodexTests
         Check(first["state"]["inventory_slots"] is JsonObject && first["state"]["inventory_slots"]["0"]["stack"].GetValue<int>() == 2,
             "automatic inventory snapshot was not keyed by actual slot");
         var accumulated = first["state"].AsObject().DeepClone().AsObject();
+        Check(accumulated["terrain"]["common_to_all_near_body_tiles"]["touch_damage"].GetValue<int>() == 0
+            && accumulated["terrain"]["near_body_tiles"][0]["touch_damage"] == null
+            && accumulated["terrain"]["near_body_tiles"][1]["type"].GetValue<int>() == 1
+            && state["terrain"]["near_body_tiles"][0]["touch_damage"].GetValue<int>() == 0,
+            "shared tile attributes mutated raw terrain or removed tile identity");
+        state["terrain"]["near_body_tiles"][1]["touch_damage"] = 20;
         state["inventory_slots"][0]["stack"] = 3;
+        state["ammo_slots"]["0"]["stack"] = 9;
+        state["coin_slots"].AsObject().Remove("3");
         state["inventory_slots"].AsArray().RemoveAt(1);
         state["player"]["pos"]["x"] = 12;
         state["combat"]["tick"] = 2; state["combat"]["self"]["x"] = 12;
@@ -656,6 +1040,9 @@ static class CodexTests
         state["script_workflows"].AsObject().Remove("path/a");
         var patch = context.Capture(state);
         Check(patch["state"]["inventory_slots"]["0"].AsObject().Count == 1
+            && patch["state"]["ammo_slots"]["0"].AsObject().Count == 1
+            && patch["state"]["ammo_slots"]["0"]["stack"].GetValue<int>() == 9
+            && patch["removed"].AsArray().Any(path => path.ToString() == "/coin_slots/3")
             && patch["state"]["inventory_slots"]["0"]["stack"].GetValue<int>() == 3
             && patch["removed"].AsArray().Any(path => path.ToString() == "/inventory_slots/3")
             && patch["removed"].AsArray().Any(path => path.ToString() == "/script_workflows/path~1a"),
@@ -672,6 +1059,9 @@ static class CodexTests
                 else target[field.Key] = field.Value?.DeepClone();
         }
         Merge(accumulated, patch["state"].AsObject());
+        Check(patch["removed"].AsArray().Any(path => path.ToString() == "/terrain/common_to_all_near_body_tiles/touch_damage")
+            && accumulated["terrain"]["near_body_tiles"][1]["touch_damage"].GetValue<int>() == 20,
+            "tile damage change retained a stale shared value");
         foreach (var path in patch["removed"].AsArray())
         {
             var keys = path.ToString().Split('/').Skip(1).Select(key => key.Replace("~1", "/").Replace("~0", "~")).ToArray();
@@ -820,6 +1210,74 @@ static class CodexTests
         }
     }
 
+    static async Task NativeTransportRecovery()
+    {
+        var native = new NativeAgent();
+        var first = new Server { HoldFinalReply = true };
+        var replacement = new Server { HoldFinalReply = true };
+        var oldHandler = HttpServerSystem.Handler;
+        int connections = 0;
+        string handle = null;
+        Config.I.AgentUseCodex = true;
+        native.Load();
+        using var agent = new CodexAgent((_, _) =>
+        {
+            if (++connections == 1) return first.Connect();
+            replacement.Goal = (JsonObject)first.Goal.DeepClone();
+            return replacement.Connect();
+        });
+        typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .SetValue(native, agent);
+        HttpServerSystem.Handler = (_, _) => (200, "{\"done\":false}");
+        first.AfterTool = count =>
+        {
+            if (count != 1) return;
+            _ = NativeAgent.OnMain(() =>
+            {
+                handle = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 900, ["y"] = 100 }, default)["handle"].ToString();
+                return true;
+            }, default);
+        };
+
+        try
+        {
+            NativeAgent.Submit("/goal continue the route after planner disconnect");
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (handle == null)
+            {
+                Check(DateTime.UtcNow < deadline, "transport fixture did not start navigation");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            first.Drop();
+            while (replacement.ToolResponses.Count == 0)
+            {
+                Check(DateTime.UtcNow < deadline, "transport fixture did not reconnect");
+                Check(AgentTools.Actions.ActiveHandle == handle,
+                    $"disconnect changed action: status={NativeAgent.Status} connections={connections} active={AgentTools.Actions.ActiveHandle} wanted={handle} last={AgentChat.Messages.LastOrDefault()}");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            Check(connections == 2 && first.Stopped && replacement.Threads == 0
+                && replacement.ResumeArgs?["threadId"]?.ToString() == "thread" && replacement.GoalSets == 0,
+                "reconnect did not preserve the existing thread and goal");
+            Check(replacement.Inputs.Single().Contains(handle) && AgentTools.Actions.ActiveHandle == handle,
+                "reconnect lost the actionable live snapshot");
+
+            replacement.Drop();
+            while (NativeAgent.Status != "failed" || NativeAgent.Processing)
+            {
+                Check(DateTime.UtcNow < deadline, "transport fixture looped after the second EOF");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            Check(connections == 2 && NativeAgent.Status == "failed", "transport retry was not bounded");
+            Console.WriteLine("PASS: Codex EOF resumes the same native goal and action, and retries once");
+        }
+        finally
+        {
+            NativeAgent.Stop(); native.OnWorldUnload(); native.Unload();
+            HttpServerSystem.Handler = oldHandler; Config.I.AgentUseCodex = false;
+        }
+    }
+
     static async Task NativeGoalProtocol(bool largeHistory = false)
     {
         var native = new NativeAgent();
@@ -860,11 +1318,12 @@ static class CodexTests
     static async Task VerifiedGoalWithOldYield()
     {
         var native = new NativeAgent();
-        var server = new Server();
+        var server = new Server { HoldFinalReply = true, UsageOnInterrupt = 170 };
+        var codex = new CodexAgent((_, _) => server.Connect());
         Config.I.AgentUseCodex = true;
         native.Load();
         typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-            .SetValue(native, new CodexAgent((_, _) => server.Connect()));
+            .SetValue(native, codex);
         server.AfterTool = calls =>
         {
             if (calls != 1) return;
@@ -893,7 +1352,11 @@ static class CodexTests
             }
             Check(NativeAgent.Status == "complete" && AgentTools.Workflows["old-recovery"].Yielded,
                 "a retained workflow's old yield overrode confirmed goal completion");
-            Console.WriteLine("PASS: a retained yield cannot override verified native goal completion");
+            Check(server.Interrupts == 1 && server.Inputs.Count == 1,
+                "the host waited for the model to reply or opened another turn after verified completion");
+            Check(codex.TokenUsage["total"]["totalTokens"].GetValue<int>() == 170,
+                "host verification discarded the final in-flight usage notification");
+            Console.WriteLine("PASS: verified game completion ends a pending model turn and ignores old yields");
         }
         finally { native.OnWorldUnload(); native.Unload(); Config.I.AgentUseCodex = false; }
     }
@@ -970,21 +1433,26 @@ static class CodexTests
         Check(limited.Interrupts == 1 && limited.Goal["status"].ToString() == "budgetLimited",
             "budget did not interrupt or falsely completed goal");
         Console.WriteLine("PASS: actual token telemetry interrupts a budget-limited goal without completing it");
-        var repeated = new Server { RepeatedToolCalls = 33 };
-        using var bounded = new CodexAgent((_, _) => repeated.Connect());
-        int executions = 0;
-        var loopOptions = new JsonObject { ["objective"] = "bounded failures", ["request"] = "retry" };
-        await bounded.RunAsync("retry", "mock", "/tmp", "", "game", Tools,
-            (_, _, _) => { executions++; return Task.FromResult("{\"error\":\"no_progress\"}"); }, _ => { }, default, loopOptions);
-        Check(executions == 32 && repeated.Goal["status"].ToString() == "active" && !repeated.Stopped && repeated.Interrupts == 1
-            && repeated.ToolResponses.Last()["contentItems"][0]["text"].ToString().Contains("host_turn_limit"),
-            "turn limit executed the rejected call, stopped the goal or disposed its connection");
-        repeated.RepeatedToolCalls = repeated.ToolResponses.Count + 1;
-        await bounded.RunAsync("continue", "mock", "/tmp", "", "game", Tools,
-            (_, _, _) => { executions++; return Task.FromResult("{}"); }, _ => { }, default, loopOptions);
-        Check(executions == 33 && repeated.Threads == 1 && repeated.Goal["status"].ToString() == "active",
-            "next turn failed to continue on the same goal and thread");
-        Console.WriteLine("PASS: managed goal keeps the per-turn effect bound and continues on the same thread after budget handoff");
+        await LongToolTurns();
+    }
+
+    static async Task LongToolTurns()
+    {
+        foreach (var mode in new[] { "chat", "goal", "metered" })
+        {
+            var repeated = new Server { RepeatedToolCalls = 80 };
+            using var agent = new CodexAgent((_, _) => repeated.Connect());
+            var options = mode == "chat" ? null : new JsonObject { ["objective"] = mode, ["request"] = mode };
+            if (mode == "metered") options["tokenBudget"] = 1000L;
+            int executions = 0;
+            await agent.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => Task.FromResult(++executions <= 40 ? "{\"error\":\"no_progress\"}" : "{}"),
+                _ => { }, default, options);
+            Check(executions == 80 && repeated.ToolResponses.Count == 80 && agent.TurnsStarted == 1
+                && repeated.Interrupts == 0 && (options == null || repeated.Goal["status"].ToString() == "active"),
+                $"{mode} interrupted or lost tool results after {executions} calls");
+        }
+        Console.WriteLine("PASS: chat, goal and metered goal each execute 80 tool calls in one turn including 40 errors");
     }
 
     public static async Task InputOptimizationModel()
@@ -1026,8 +1494,7 @@ static class CodexTests
         times["compaction_ms"] = clock.ElapsedMilliseconds;
         Check(agent.Compactions == 1 && agent.GoalState["native"]["status"]?.ToString() == "active", "compaction lost active host goal");
         hp = 77;
-        var context = new AgentContext();
-        string snapshot = context.Capture(State()).ToJsonString();
+        string snapshot = AgentContext.WorkNote(State()).ToJsonString();
         clock.Restart();
         int replyStart = events.Count;
         await agent.RunAsync("并行观察：原动作继续。调用get_state一次核对新hp。然后只回复之前记住的fixture_note、原handle、新hp；这是核对，无需恢复任何动作。\n现状：" + snapshot,
@@ -1269,12 +1736,13 @@ static class CodexTests
     sealed class Server
     {
         readonly Lines _input = new();
-        public int Threads, Interrupts;
+        public int Threads, Interrupts, UsageOnInterrupt;
         public int Compactions, InputTokens, InputTokensAfterCompaction = 20000;
         public bool FailCompaction, HoldCompaction;
         string compactTurn;
         public Action AfterCompaction;
         int _turn;
+        public bool RequiresOpenaiAuth = true;
         public bool Stopped, LoggedIn = true, FailTurn, EmitCompaction, HoldFinalReply, RejectSteer, RejectIdleInterrupt;
         public int AccountReadsWithoutRefresh;
         public string ToolName = "get_state";
@@ -1288,10 +1756,11 @@ static class CodexTests
         public readonly List<JsonObject> ToolResponses = new();
         public readonly List<string> Inputs = new();
         public readonly List<string> Efforts = new();
+        public readonly List<string> Tiers = new();
         public readonly List<JsonObject> Steers = new();
         public void Drop() => _input.End();
         public CodexConnection Connect() => new(_input, new Writer(Receive), () => { Stopped = true; _input.End(); });
-        void Send(JsonObject message) => _input.Add(message.ToJsonString());
+        public void Send(JsonObject message) => _input.Add(message.ToJsonString());
         void Reply(JsonNode id, JsonObject result) => Send(new JsonObject { ["id"] = id.DeepClone(), ["result"] = result });
         void Completed(string status) => Send(new JsonObject { ["method"] = "turn/completed", ["params"] = new JsonObject
         { ["threadId"] = "thread", ["turn"] = new JsonObject { ["id"] = "turn" + _turn, ["status"] = status } } });
@@ -1328,7 +1797,8 @@ static class CodexTests
             else if (method == "account/read")
             {
                 if (message["params"]?["refreshToken"]?.GetValue<bool>() == false) AccountReadsWithoutRefresh++;
-                Reply(message["id"], new JsonObject { ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
+                Reply(message["id"], new JsonObject { ["requiresOpenaiAuth"] = RequiresOpenaiAuth,
+                    ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
             }
             else if (method == "config/read") Reply(message["id"], JsonNode.Parse("{\"config\":{\"mcp_servers\":{\"unrelated\":{}}}}").AsObject());
             else if (method == "thread/start")
@@ -1357,7 +1827,8 @@ static class CodexTests
             else if (method == "thread/goal/get") Reply(message["id"], new JsonObject { ["goal"] = Goal?.DeepClone() });
             else if (method == "turn/start")
             {
-                Efforts.Add(message["params"]["effort"].ToString());
+                Efforts.Add(message["params"]["effort"]?.ToString());
+                Tiers.Add(message["params"]["serviceTier"]?.ToString());
                 string input = message["params"]["input"][0]["text"].ToString();
                 Inputs.Add(input);
                 _turn++;
@@ -1380,6 +1851,10 @@ static class CodexTests
                     return;
                 }
                 Reply(message["id"], new JsonObject());
+                if (UsageOnInterrupt > 0)
+                    Send(new JsonObject { ["method"] = "thread/tokenUsage/updated", ["params"] = new JsonObject
+                        { ["threadId"] = "thread", ["turnId"] = "turn" + _turn, ["tokenUsage"] = new JsonObject
+                            { ["total"] = new JsonObject { ["totalTokens"] = UsageOnInterrupt } } } });
                 if (compactTurn == null) Completed("interrupted");
                 else
                 {
@@ -1420,7 +1895,10 @@ static class CodexTests
         readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
         public void Add(string line) => _lines.Writer.TryWrite(line);
         public void End() => _lines.Writer.TryComplete();
-        public override ValueTask<string> ReadLineAsync(CancellationToken token) => _lines.Reader.ReadAsync(token);
+        public override async ValueTask<string> ReadLineAsync(CancellationToken token)
+        {
+            return await _lines.Reader.WaitToReadAsync(token) && _lines.Reader.TryRead(out string line) ? line : null;
+        }
     }
     sealed class Writer : TextWriter
     {

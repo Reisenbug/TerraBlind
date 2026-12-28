@@ -14,8 +14,17 @@ namespace TerraBlind
 
     public class ReplaySystem : ModSystem
     {
-        private static readonly object _lock = new object();
-        private static Queue<ReplayFrame> _frames = new Queue<ReplayFrame>();
+        sealed class ActorState
+        {
+            public readonly object _lock = new object();
+            public Queue<ReplayFrame> _frames = new Queue<ReplayFrame>();
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static object _lock => BotState._lock;
+        private static ref Queue<ReplayFrame> _frames => ref BotState._frames;
         public static bool IsActive { get { lock (_lock) { return _frames.Count > 0; } } }
         public static int FramesRemaining { get { lock (_lock) { return _frames.Count; } } }
 

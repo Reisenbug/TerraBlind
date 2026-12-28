@@ -139,19 +139,25 @@ internal sealed class NavigationHazards
         return EdgeSafe(traps, start, end, step.Frames, step.MineTiles, step.Frames is { Count: > 0 } ? step.Frames[^1].Vx : 0);
     }
 
+    internal static bool ReleasesFallingBlock(int x, int y)
+    {
+        if (!WorldGen.InWorld(x, y, 1)) return false;
+        var above = Main.tile[x, y - 1];
+        return above.HasUnactuatedTile && TileID.Sets.Falling[above.TileType]
+            && Main.tile[x, y].HasUnactuatedTile;
+    }
+
     internal static bool EditSafe(Trap[] traps, int x, int y)
         => !traps.Any(t => t.Type != TileID.PressurePlates && Math.Abs(x - t.X) <= 1 && y >= t.Y - 1 && y <= t.Y + 1);
 
-    internal bool TryDisarm(Player player, out Trap plate, out int slot)
+    internal bool TryDisarm(Player player, out Trap plate, out int slot, Trap? required = null)
     {
         plate = default; slot = -1;
         if (StateSpacePlanner.PreserveTerrain
             || !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return false;
         foreach (var trap in Nearby)
         {
-            if (trap.Type != TileID.PressurePlates || disarmAttempts.Contains(new Point(trap.X, trap.Y))
-                || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, trap.X, trap.Y)
-                || !EditSafe(Nearby, trap.X, trap.Y)) continue;
+            if (required.HasValue && required.Value != trap || !CanDisarm(trap)) continue;
             int budget = DigTable.Unmineable;
             for (int i = 0; i < 10; i++)
             {
@@ -166,6 +172,28 @@ internal sealed class NavigationHazards
             return true;
         }
         return false;
+    }
+
+    bool CanDisarm(Trap trap) => trap.Type == TileID.PressurePlates
+        && !disarmAttempts.Contains(new Point(trap.X, trap.Y))
+        && !AgentTools.Control.PressurePlateDisarmForbiddenAt(trap.X, trap.Y) && EditSafe(Nearby, trap.X, trap.Y);
+
+    internal (Trap Plate, Func<Vector2, bool> CanReach)? PlanDisarmApproach(Player player)
+    {
+        if (StateSpacePlanner.PreserveTerrain
+            || !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return null;
+        foreach (var plate in Nearby.Where(CanDisarm).OrderBy(trap => Vector2.DistanceSquared(player.Center,
+            new Vector2(trap.X * 16 + 8, trap.Y * 16 + 8))))
+        {
+            var pick = player.inventory.Take(10).Where(item => !item.IsAir && item.pick > 0
+                && DigTable.CostFrames(plate.X, plate.Y, player, item) < DigTable.Unmineable).MaxBy(item => item.tileBoost);
+            if (pick == null) continue;
+            int width = player.width, height = player.height, boost = pick.tileBoost;
+            var traps = Known;
+            return (plate, position => Reach.CanMineFrom(position, width, height, plate.X, plate.Y, boost)
+                && BodySafe(traps, position, position, width, height, requireClear: true));
+        }
+        return null;
     }
 
     internal bool TryRetreat(Player player, out StateSpacePlanner.SSResult result)
@@ -187,9 +215,7 @@ internal sealed class NavigationHazards
             || !player.inventory.Take(10).Any(item => item.pick > 0)) return false;
         foreach (var trap in Nearby)
         {
-            if (trap.Type != TileID.PressurePlates || Math.Abs(player.Bottom.Y - (trap.Y + 1) * 16) > 16
-                || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, trap.X, trap.Y)
-                || !EditSafe(Nearby, trap.X, trap.Y)) continue;
+            if (!CanDisarm(trap) || Math.Abs(player.Bottom.Y - (trap.Y + 1) * 16) > 16) continue;
             float stopAt = player.Center.X < trap.X * 16 + 8 ? trap.X * 16 - player.width - 24 : (trap.X + 1) * 16 + 24;
             if (Math.Abs(player.position.X - stopAt) >= 12 && PlanWalk(player, stopAt, approachAttempts, out result)) return true;
         }

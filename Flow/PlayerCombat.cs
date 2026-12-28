@@ -6,11 +6,22 @@ namespace TerraBlind;
 
 public static class PlayerCombat
 {
-    public static int Target { get; private set; } = -1;
-    public static string Outcome { get; private set; } = "idle";
+    sealed class ActorState
+    {
+        public int Target = -1;
+        public string Outcome = "idle";
+        public int _frames;
+        public float _range;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    public static int Target { get => BotState.Target; private set => BotState.Target = value; }
+    public static string Outcome { get => BotState.Outcome; private set => BotState.Outcome = value; }
     public static bool Active => Target >= 0;
-    static int _frames;
-    static float _range;
+    static ref int _frames => ref BotState._frames;
+    static ref float _range => ref BotState._range;
 
     public static string TargetReason(Player self, int target)
     {

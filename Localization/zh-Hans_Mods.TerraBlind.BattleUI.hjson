@@ -1,0 +1,20 @@
+Bestiary: 战斗图鉴
+JournalHelp: 查看技能、聊天记忆和 Boss 战斗图鉴。
+Empty: 暂无战斗记录。和这位 Bot 一起挑战 Boss 后，这里就会出现记录。你也可以先设置战斗图层。
+Knowledge: 机制
+Report: 战报
+Hits: 受击回放
+NoHits: 本场没有受击记录。
+Evidence: 展开证据
+Collapse: 收起证据
+Note: 教学
+Forget: 遗忘
+ForgetHelp: 确认遗忘这个难度下的该 Boss 吗？这会删除当前 Bot 对它的观察记录、你的教学内容和最近一场战报。后续战斗仍会重新记录。
+NoteHelp: 写下应对这个 Boss 的战术，或纠正 Bot 的理解。清空后保存即可删除这条教学内容。
+Changed: 记录已变化，请重新打开后再保存。
+SaveFailed: 无法保存战斗图鉴。
+Overlays: 战斗图层
+LayerHelp: 第一项是总开关。你也可以在按键设置里绑定快捷键，战斗中一键显示或隐藏图层。
+Done: 完成
+Impact: 受击
+Scrub: 拖动回看

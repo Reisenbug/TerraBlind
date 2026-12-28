@@ -36,6 +36,38 @@ public interface IGatherWorld
 
 public static class Gather
 {
+    internal static int[] RankCrystalRoutes(int[] entries, int[,] legs, int needed)
+    {
+        int count = entries.Length;
+        var cache = new Dictionary<(int visited, int last), (int count, int cost)>();
+        (int count, int cost) Continue(int visited, int last, int remaining)
+        {
+            if (remaining == 0) return (0, 0);
+            if (cache.TryGetValue((visited, last), out var best)) return best;
+            for (int next = 0; next < count; next++)
+            {
+                int bit = 1 << next;
+                int edge = legs[last, next];
+                if ((visited & bit) != 0 || edge == int.MaxValue) continue;
+                var tail = Continue(visited | bit, next, remaining - 1);
+                int nextCount = tail.count + 1, nextCost = tail.cost + edge;
+                if (nextCount > best.count || nextCount == best.count && nextCost < best.cost)
+                    best = (nextCount, nextCost);
+            }
+            return cache[(visited, last)] = best;
+        }
+
+        return Enumerable.Range(0, count).Select(first =>
+            {
+                var tail = Continue(1 << first, first, Math.Min(needed, count) - 1);
+                return (first, tail.count, cost: entries[first] + tail.cost);
+            })
+            .OrderByDescending(route => route.count)
+            .ThenBy(route => route.cost)
+            .ThenBy(route => entries[route.first])
+            .Select(route => route.first).ToArray();
+    }
+
     public static JsonArray DescribeSources(GatherTarget[] targets) => new(targets.Select(t => (JsonNode)new JsonObject
     {
         ["item_type"] = t.ItemType, ["tile_names"] = new JsonArray(t.Tiles.Select(v => (JsonNode)JsonValue.Create(v)).ToArray()),
@@ -71,11 +103,17 @@ public static class Gather
         int actions = 0, stalledActions = 0;
         int previousCount = 0;
         int Count(GatherTarget target) => scene?["counts"]?[target.ItemType.ToString()]?.GetValue<int>() ?? 0;
+        static string AttemptKey(JsonObject source) => (source["approach_id"] ?? source["id"]).ToString();
+        bool Eligible(JsonObject c) => c["blocked_reason"] == null
+            && !unreachable.ContainsKey(AttemptKey(c)) && !combatBlocked.ContainsKey(AttemptKey(c))
+            && attempts.GetValueOrDefault(AttemptKey(c)) < 2;
         try
         {
             for (int step = 0; ; step++)
             {
-                scene = await world.Observe(budget.Token);
+                scene = world is GameGather game
+                    ? await game.Observe(budget.Token, reactive: true, takeDrop: c => (area == null || area.Contains(c)) && Eligible(c))
+                    : await world.Observe(budget.Token);
                 if (step == 0)
                     foreach (var target in targets) inventoryBefore[target.ItemType] = Count(target);
                 if (targets.All(t => Count(t) >= t.Count)) { outcome = "enough"; break; }
@@ -114,32 +152,35 @@ public static class Gather
                     ?? scene["item_space"]?[c["item_type"].ToString()]?.GetValue<bool>() ?? true;
                 var candidate = available
                     .Where(CanPickup)
-                    .Where(c => c["blocked_reason"] == null)
-                    .Where(c => !unreachable.ContainsKey(c["id"].ToString()))
-                    .Where(c => !combatBlocked.ContainsKey(c["id"].ToString()))
-                    .Where(c => attempts.GetValueOrDefault(c["id"].ToString()) < 2)
-                    .OrderBy(c => c["distance"].GetValue<float>() + (c["kind"].ToString() == "drop" ? -1000 : c["kind"].ToString() == "npc" ? -20 : 0))
+                    .Where(Eligible)
+                    .OrderByDescending(c => c["kind"].ToString() == "drop")
+                    .ThenBy(c => c["crystal_route_rank"]?.GetValue<int>() ?? int.MaxValue)
+                    .ThenByDescending(c => c["open_approach_cost"] != null)
+                    .ThenBy(c => (c["open_approach_cost"] ?? c["excavation_approach_cost"])?.GetValue<int>() ?? int.MaxValue)
+                    .ThenBy(c => c["distance"].GetValue<float>() + (c["kind"].ToString() == "drop" ? -1000 : c["kind"].ToString() == "npc" ? -20 : 0))
                     .FirstOrDefault();
                 if (candidate == null)
                 {
+                    string emptyOutcome = last?["result"]?["navigation"]?["outcome"]?.ToString() is "no_progress" or "no_route"
+                        ? "navigation_no_progress" : "source_unavailable";
                     outcome = available.Any(c => !CanPickup(c)) || targets.Any(t => Count(t) < t.Count
                         && scene["item_space"]?[t.ItemType.ToString()]?.GetValue<bool>() == false)
-                        ? "inventory_full" : available.Length == 0 ? "source_unavailable"
-                        : available.All(c => unreachable.GetValueOrDefault(c["id"].ToString()) == "early_underground_desert_destination")
+                        ? "inventory_full" : available.Length == 0 ? emptyOutcome
+                        : available.All(c => unreachable.GetValueOrDefault(AttemptKey(c)) == "early_underground_desert_destination")
                             ? "early_underground_desert_destination"
-                        : available.All(c => unreachable.ContainsKey(c["id"].ToString())) ? "navigation_no_progress"
+                        : available.All(c => unreachable.ContainsKey(AttemptKey(c))) ? "navigation_no_progress"
                         : available.All(c => c["blocked_reason"] != null)
                             ? available[0]["blocked_reason"]?.ToString() ?? "source_blocked"
-                            : available.Select(c => combatBlocked.GetValueOrDefault(c["id"].ToString())).FirstOrDefault(reason => reason != null) ?? "attempt_limit";
-                    foreach (var source in available.Where(c => !unreachable.ContainsKey(c["id"].ToString()) && !combatBlocked.ContainsKey(c["id"].ToString())))
+                            : available.Select(c => combatBlocked.GetValueOrDefault(AttemptKey(c))).FirstOrDefault(reason => reason != null) ?? "attempt_limit";
+                    foreach (var source in available.Where(c => !unreachable.ContainsKey(AttemptKey(c)) && !combatBlocked.ContainsKey(AttemptKey(c))))
                         blockedSources.Add(new JsonObject { ["candidate"] = source.DeepClone(),
                             ["reason"] = !CanPickup(source) ? "inventory_full"
                                 : source["blocked_reason"] != null
                                     ? source["blocked_reason"]?.ToString() ?? "source_blocked" : "attempt_limit",
-                            ["attempts"] = attempts.GetValueOrDefault(source["id"].ToString()) });
+                            ["attempts"] = attempts.GetValueOrDefault(AttemptKey(source)) });
                     break;
                 }
-                string id = candidate["id"].ToString();
+                string id = AttemptKey(candidate);
                 attempts[id] = attempts.GetValueOrDefault(id) + 1;
                 actions++;
                 previousCount = scene["counts"]?[candidate["item_type"].ToString()]?.GetValue<int>() ?? 0;
@@ -163,12 +204,13 @@ public static class Gather
                 if (last["result"]?["navigation"]?["outcome"]?.ToString() == "no_progress"
                     || candidate["kind"].ToString() == "drop" && last["result"]?["outcome"]?.ToString() == "no_progress")
                 {
-                    foreach (var source in available.Where(c => c["id"].ToString() == id
-                        || candidate["kind"].ToString() == "tile" && c["kind"].ToString() == "tile"
+                    foreach (var source in available.Where(c => AttemptKey(c) == id
+                        || candidate["approach_id"] == null && c["approach_id"] == null
+                            && candidate["kind"].ToString() == "tile" && c["kind"].ToString() == "tile"
                             && c["item_type"].ToString() == candidate["item_type"].ToString()
                             && Math.Abs(c["x"].GetValue<int>() - candidate["x"].GetValue<int>()) <= 1
                             && Math.Abs(c["y"].GetValue<int>() - candidate["y"].GetValue<int>()) <= 1))
-                        unreachable[source["id"].ToString()] = "navigation_no_progress";
+                        unreachable[AttemptKey(source)] = "navigation_no_progress";
                     blockedSources.Add(new JsonObject { ["candidate"] = candidate.DeepClone(),
                         ["reason"] = "navigation_no_progress", ["attempts"] = attempts[id],
                         ["result"] = last["result"].DeepClone() });
@@ -192,6 +234,8 @@ public static class Gather
                     attempts[id] = 0;
                 if (last["result"]?["outcome"]?.ToString() is "combat_obstructed" or "combat_out_of_range" or "combat_no_progress")
                 {
+                    if (attempts[id] < 2 && last["result"]["line_lost_after_target_moved"]?.GetValue<bool>() == true)
+                        continue;
                     combatBlocked[id] = last["result"]["outcome"].ToString();
                     blockedSources.Add(new JsonObject { ["candidate"] = candidate.DeepClone(),
                         ["reason"] = combatBlocked[id], ["attempts"] = attempts[id], ["result"] = last["result"].DeepClone() });
@@ -206,7 +250,8 @@ public static class Gather
         {
             if (!token.IsCancellationRequested) await world.Stop(token);
         }
-        scene = await world.Observe(token);
+        if (actions != 0 || outcome != "source_unavailable")
+            scene = await world.Observe(token);
         bool enough = targets.All(t => Count(t) >= t.Count);
         var combatCandidate = blockedSources.LastOrDefault(source => source["reason"]?.ToString() == outcome)?["candidate"]
             ?? (last?["candidate"]?["kind"]?.ToString() == "npc" ? last["candidate"] : scene?["candidates"]?.AsArray()
@@ -216,6 +261,8 @@ public static class Gather
         return new JsonObject { ["ok"] = enough, ["outcome"] = enough ? "enough" : outcome,
             ["detail"] = outcome == "source_area_exhausted"
                 ? "本轮已获得部分目标物品，指定source_area内当前已无符合筛选条件的候选。保留实际库存进度，选择下一处来源或调整source_area后继续剩余目标。"
+                : outcome == "source_unavailable"
+                    ? "当前观测与采集约束下没有候选。坐标搜索命中不代表存在可执行的采集站位。改用新的入口、来源或观测区域。"
                 : outcome == "inventory_full" ? "目标物品当前无法装入背包。使用inventory_review核对物品，整理出空间后续接剩余目标；实际库存进度已保留。" : null,
             ["item_space"] = scene["item_space"]?.DeepClone(),
             ["source_rules"] = DescribeSources(targets),

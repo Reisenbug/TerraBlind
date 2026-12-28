@@ -25,25 +25,53 @@ namespace TerraBlind
 	{
 		public struct Cell { public int Wx, Wy; }
 
-		private static readonly List<Cell> _queue = new();
-		private static int _qi;
-		private static int _slot = -1;
-		private static string _itemName = "";
-		private static bool _running;
+		sealed class ActorState
+		{
+		    public readonly List<Cell> _queue = new();
+		    public int _qi;
+		    public int _slot = -1;
+		    public int ItemType;
+		    public int TileType;
+		    public int WallType;
+		    public string _itemName = "";
+		    public bool _running;
+		    public readonly List<Res> _cells = new();
+		    public int _placedCount;
+		    public int _alreadyCount;
+		    public int _failedCount;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int _stopWx = -1;
+		    public int _stopWy = -1;
+		    public bool _stopInReach;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static List<Cell> _queue => BotState._queue;
+		private static ref int _qi => ref BotState._qi;
+		private static ref int _slot => ref BotState._slot;
+		private static ref string _itemName => ref BotState._itemName;
+		private static ref bool _running => ref BotState._running;
 
 		// PER-CELL OUTCOMES. The counters are kept apart on purpose: "we placed it" and "it was already there" are
 		// different facts about the world, and one number that means either is a number a caller can act wrongly on.
 		// `_cells` records what happened at each coordinate so a caller can also catch aiming at the wrong cell
 		// a mistake no summary count can ever reveal.
 		private struct Res { public int Wx, Wy; public string What; public int Type; }
-		private static readonly List<Res> _cells = new();
-		private static int _placedCount, _alreadyCount, _failedCount;
+		private static List<Res> _cells => BotState._cells;
+		private static ref int _placedCount => ref BotState._placedCount;
+		private static ref int _alreadyCount => ref BotState._alreadyCount;
+		private static ref int _failedCount => ref BotState._failedCount;
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";     // idle running done partial blocked no_item
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;     // idle running done partial blocked no_item
+		public static ref string Reason => ref BotState.Reason;
 		public static int PlacedCount => _placedCount;
-		private static int _stopWx = -1, _stopWy = -1;
+		private static ref int _stopWx => ref BotState._stopWx;
+		private static ref int _stopWy => ref BotState._stopWy;
+		private static ref bool _stopInReach => ref BotState._stopInReach;
 
 		// THE one item resolver every action goes through. `spec` is either a numeric item id ("965") or a display
 		// name ("绳"). Ids are the stable key, language-independent, alias-free, so a caller that knows what it
@@ -155,13 +183,16 @@ namespace TerraBlind
 			var p = Main.LocalPlayer;
 			if (p == null) { why = "no_player"; return false; }
 
-			_slot = HomeInHotbar(itemName);   // home once in the hotbar; every cell in a run uses that stable slot
+			_slot = HomeInHotbar(itemName);
 			if (_slot < 0)
 			{
 				why = "no_item"; Outcome = "no_item"; Reason = itemName;
 				return false;
 			}
 
+			BotState.ItemType = p.inventory[_slot].type;
+			BotState.TileType = p.inventory[_slot].createTile;
+			BotState.WallType = p.inventory[_slot].createWall;
 			int ox = absolute ? 0 : ActExecutor.OriginCx(p);
 			int oy = absolute ? 0 : ActExecutor.OriginCy(p);
 			_queue.Clear();
@@ -187,32 +218,45 @@ namespace TerraBlind
 			ItemUseCoordinator.Stop();
 		}
 
+		private static bool IsWall => BotState.TileType < 0 && BotState.WallType > 0;
+
+		private static int ActualType(int x, int y)
+		{
+			if (!InBounds(x, y)) return -1;
+			var t = Main.tile[x, y];
+			return IsWall ? t.WallType : t.HasTile ? t.TileType : -1;
+		}
+
 		private static void BeginCell()
 		{
 			var c = _queue[_qi];
 			// Only skip when the cell ALREADY holds the very tile this item makes, that is genuinely nothing to do.
 			// Anything else in the cell (grass, vines, decorations) does not stop a placement, and refusing to swing
 			// at it would skip a placement the game allows. Swing, then let the map say what happened.
-			int wantTile = WantTileType();
-			if (InBounds(c.Wx, c.Wy) && Main.tile[c.Wx, c.Wy].HasTile
-				&& wantTile >= 0 && Main.tile[c.Wx, c.Wy].TileType == wantTile)
+			int wanted = IsWall ? BotState.WallType : BotState.TileType;
+			if (wanted >= 0 && ActualType(c.Wx, c.Wy) == wanted)
 			{
-				Record(c.Wx, c.Wy, "already_there", Main.tile[c.Wx, c.Wy].TileType);
+				Record(c.Wx, c.Wy, "already_there", wanted);
 				_alreadyCount++;
 				NextCell();
 				return;
 			}
+			var held = Main.LocalPlayer.inventory[_slot];
+			if (held.IsAir || held.type != BotState.ItemType)
+			{
+				_slot = HomeSlot(FindSlotById(BotState.ItemType));
+				if (_slot < 0)
+				{
+					_stopWx = c.Wx; _stopWy = c.Wy; _stopInReach = false;
+					Outcome = Reason = "no_item";
+					Record(c.Wx, c.Wy, Reason, -1);
+					_failedCount++;
+					_running = false;
+					return;
+				}
+			}
 			ItemUseCoordinator.Start(new ItemUseRequest
 			{ TargetWx = c.Wx, TargetWy = c.Wy, Slot = _slot, DurationTicks = 0, Strict = false });
-		}
-
-		// the tile type the held item creates, what "placed" must mean for this run.
-		private static int WantTileType()
-		{
-			var p = Main.LocalPlayer;
-			if (p == null || _slot < 0 || _slot >= p.inventory.Length) return -1;
-			var it = p.inventory[_slot];
-			return (it != null && !it.IsAir) ? it.createTile : -1;
 		}
 
 		private static void Record(int wx, int wy, string what, int type)
@@ -229,7 +273,7 @@ namespace TerraBlind
 		// mistaken for success at a glance.
 		private static void Finish()
 		{
-			Outcome = _placedCount == _queue.Count ? "done" : "partial";
+			Outcome = _placedCount + _alreadyCount == _queue.Count ? "done" : "partial";
 			_running = false;
 		}
 
@@ -245,17 +289,20 @@ namespace TerraBlind
 			string o = ItemUseCoordinator.Outcome;
 			if (o == "placed")
 			{
-				Record(c.Wx, c.Wy, "placed", InBounds(c.Wx, c.Wy) ? Main.tile[c.Wx, c.Wy].TileType : -1);
+				Record(c.Wx, c.Wy, "placed", ActualType(c.Wx, c.Wy));
 				_placedCount++; NextCell(); return;
 			}
 			if (o == "already_there")
 			{
-				Record(c.Wx, c.Wy, "already_there", InBounds(c.Wx, c.Wy) ? Main.tile[c.Wx, c.Wy].TileType : -1);
+				Record(c.Wx, c.Wy, "already_there", ActualType(c.Wx, c.Wy));
 				_alreadyCount++; NextCell(); return;
 			}
 
 			_stopWx = c.Wx; _stopWy = c.Wy;
 			Reason = ItemUseCoordinator.Reason.Length > 0 ? ItemUseCoordinator.Reason : o;
+			var p = Main.LocalPlayer;
+			_stopInReach = Reason != "out_of_reach" && p != null && p.inventory[_slot] is { IsAir: false } material
+				&& Reach.CanPlace(p, c.Wx, c.Wy, material);
 			Record(c.Wx, c.Wy, Reason, -1);
 			_failedCount++;
 			Outcome = "blocked";
@@ -283,7 +330,7 @@ namespace TerraBlind
 				if (i > 0) sb.Append(',');
 				sb.Append("{\"at\":[").Append(_cells[i].Wx).Append(',').Append(_cells[i].Wy)
 				  .Append("],\"result\":\"").Append(JsonEsc(_cells[i].What)).Append('"');
-				if (_cells[i].Type >= 0) sb.Append(",\"type\":").Append(_cells[i].Type);
+				if (_cells[i].Type >= 0) sb.Append(IsWall ? ",\"wall_type\":" : ",\"type\":").Append(_cells[i].Type);
 				sb.Append('}');
 			}
 			sb.Append(']');
@@ -295,7 +342,7 @@ namespace TerraBlind
 					var t = Main.tile[_stopWx, _stopWy];
 					sb.Append(",\"stopped_cell\":{\"has_tile\":").Append(t.HasTile ? "true" : "false")
 					  .Append(",\"type\":").Append(t.HasTile ? t.TileType : -1)
-					  .Append(",\"in_reach\":").Append(p != null && Reach.CanPlace(p, _stopWx, _stopWy) ? "true" : "false").Append('}');
+					  .Append(",\"in_reach\":").Append(_stopInReach ? "true" : "false").Append('}');
 				}
 			}
 			if (p != null)

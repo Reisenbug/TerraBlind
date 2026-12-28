@@ -14,7 +14,9 @@ public class PvpActionRules : GlobalItem
                 : item.createTile >= 0 || item.createWall >= 0 ? ControlBehavior.Placement
                 : item.damage > 0 ? ControlBehavior.Attack : ControlBehavior.Direct;
             if (!AgentTools.ControlAllows(behavior, ControlChannels.ItemUse, delegated: true)) return false;
-            if (AgentTools.Control.CheckAt(behavior, x, y) != null) return false;
+            bool survivalPlacement = behavior == ControlBehavior.Placement
+                && NavigationSurvival.OwnsPlacement(player, item, x, y);
+            if (AgentTools.Control.CheckAt(behavior, x, y, survivalPlacement) != null) return false;
         }
         if (!PvpDuel.Active || player != Main.LocalPlayer || !AgentNetwork.CanAutomate) return true;
         var rules = PvpDuel.Directive;

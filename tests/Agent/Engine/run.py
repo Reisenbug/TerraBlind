@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -65,7 +66,14 @@ def main():
         config.chmod(0o600)
     for name in ("config.json", "input profiles.json"):
         shutil.copy2(user / name, root / name)
-    (root / "Mods/enabled.json").write_text('["TerraBlind","Engine"]')
+    enabled = ["TerraBlind", "Engine"]
+    for path in filter(None, os.environ.get("TB_TRIAL_MODS", "").split(os.pathsep)):
+        mod = Path(path)
+        shutil.copy2(mod, root / "Mods" / mod.name)
+        enabled.append(mod.stem)
+    if len(enabled) > 2 and source.with_suffix(".twld").exists():
+        shutil.copy2(source.with_suffix(".twld"), root / "Worlds/Checks.twld")
+    (root / "Mods/enabled.json").write_text(json.dumps(enabled))
     project = engine_dir / "AgentChecks.csproj"
     subprocess.run(["dotnet", "build", str(project), f'-p:ExtraBuildModFlags=-tmlsavedirectory "{root}"', "-v", "q"], check=True)
     tml = Path.home() / "Library/Application Support/Steam/steamapps/common/tModLoader"
@@ -74,7 +82,13 @@ def main():
         port = probe.getsockname()[1]
     print("AGENT_ENGINE_ROOT", root, flush=True)
     print("AGENT_ENGINE_ARTIFACT", artifact, flush=True)
-    command = [str(tml / "dotnet_arm64/dotnet"), "tModLoader.dll", "-nosteam",
+    runtime = str(tml / "dotnet_arm64/dotnet")
+    if sys.platform == "darwin" and os.uname().machine == "arm64":
+        installed = subprocess.check_output(["dotnet", "--list-runtimes"], text=True)
+        if any(line.startswith("Microsoft.NETCore.App 8.0.") for line in installed.splitlines()):
+            runtime = shutil.which("dotnet")
+    print("AGENT_ENGINE_RUNTIME", runtime, flush=True)
+    command = [runtime, "tModLoader.dll", "-nosteam",
         "-tmlsavedirectory", str(root), "-agentenginecheck", "-tbhttpport", str(port)]
     if args.control:
         command.remove("-agentenginecheck")
@@ -114,7 +128,8 @@ def main():
         command.append("-agentteleportcheck")
     with (root / "client.log").open("w") as log:
         process = subprocess.Popen(command, cwd=tml,
-            env=dict(os.environ, DYLD_LIBRARY_PATH=str(tml / "Libraries/Native/OSX")),
+            env=dict(os.environ, DYLD_LIBRARY_PATH=str(tml / "Libraries/Native/OSX"), TB_UNATTENDED_TRIAL="1"),
+            start_new_session=sys.platform == "darwin",
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         print("AGENT_ENGINE_PID", process.pid, flush=True)
         try:
@@ -122,16 +137,30 @@ def main():
             full_craft = args.behavior and os.environ.get("TB_FULL_CRAFT_TRIAL") == "1"
             health_trial = full_craft and os.environ.get("TB_JUNGLE_HEALTH_TRIAL") == "1"
             deadline = None if health_trial else time.monotonic() + (1900 if full_craft else 300 if material_review or args.live or args.health_live or args.workflow_live or args.watch_live or args.decision_live or args.automatic_live or args.planning_readonly else 180)
-            while process.poll() is None:
-                if (root / "agent-engine-result.json").exists():
-                    break
-                if deadline is not None and time.monotonic() > deadline:
-                    raise TimeoutError(f"Engine check timed out; inspect {root}/client.log")
-                if "An error occurred while loading" in (root / "client.log").read_text():
-                    raise RuntimeError(f"Mod load failed; inspect {root}/client.log")
-                time.sleep(.25)
+            if args.control and "TB_VIDEO_SHOTS" in os.environ:
+                deadline = time.monotonic() + 660
+            with (root / "client.log").open(errors="replace") as reader:
+                tail = ""
+                while True:
+                    finished = process.poll() is not None or (root / "agent-engine-result.json").exists()
+                    output = tail + reader.read()
+                    if "An error occurred while loading" in output or "TRIAL_DIALOG " in output:
+                        raise RuntimeError(f"tModLoader reported an error; inspect {root}/client.log")
+                    if finished:
+                        break
+                    tail = output[-32:]
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise TimeoutError(f"Engine check timed out; inspect {root}/client.log")
+                    time.sleep(.25)
         finally:
-            if process.poll() is None:
+            if sys.platform == "darwin":
+                # SIGTERM tears down SDL while Vulkan can still be presenting frames.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+            elif process.poll() is None:
                 process.terminate()
                 try:
                     process.wait(timeout=15)
@@ -139,14 +168,20 @@ def main():
                     process.kill()
                     process.wait(timeout=5)
     report = root / "agent-engine-result.json"
+    if not report.exists():
+        raise RuntimeError(f"Engine stopped before reporting: exit={process.returncode}; inspect {root}/client.log")
+    result = json.loads(report.read_text())
+    if not result["ok"]:
+        reason = str(result.get("detail", "check failed")).partition("\n")[0]
+        raise RuntimeError(f"{reason}; inspect {root}/client.log")
     if args.control:
-        if not report.exists() or not json.loads(report.read_text())["ok"] or "CONTROL_TAKEOVER_COMPLETE native_engine=true model_calls=0" not in (root / "client.log").read_text():
-            raise RuntimeError(f"Control trial failed: exit={process.returncode}; inspect {root}/client.log")
+        live = os.environ.get("TB_COMPANION_TRIP") == "1" or "TB_VIDEO_SHOTS" in os.environ
+        check = "companion=live" if live else "model_calls=0"
+        if f"CONTROL_TAKEOVER_COMPLETE native_engine=true {check}" not in (root / "client.log").read_text():
+            raise RuntimeError(f"Missing control completion marker; inspect {root}/client.log")
         print("CONTROL_TRIAL_PASS", root, flush=True)
         return
-    if not report.exists() or not json.loads(report.read_text())["ok"]:
-        raise RuntimeError(f"Engine checks failed: exit={process.returncode}; inspect {root}/client.log and result JSON")
-    print(json.loads(report.read_text())["detail"], flush=True)
+    print(result["detail"], flush=True)
 
 
 if __name__ == "__main__":

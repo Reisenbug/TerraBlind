@@ -62,7 +62,7 @@ public class BackgroundAutomation : ModSystem
             return false;
         }
         bool background = !focused && !Main.gameMenu && AgentNetwork.CanAutomate && player == Main.LocalPlayer
-            && (LocalNavigation || Main.netMode == NetmodeID.MultiplayerClient && Config.I.AiClient);
+            && (LocalNavigation || CharacterControl.AsAI);
         if (background != wasBackground)
         {
             wasBackground = background;

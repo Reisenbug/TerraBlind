@@ -1,0 +1,167 @@
+Voice: {
+	DefaultDevice: System default
+	Off: Off
+	Group: Group chat
+	Recording: Listening
+	Transcribing: Transcribing…
+	Select: Select a teammate first.
+	Key: Voice requires an OpenAI API key.
+	Mic: Check your microphone and its permissions.
+	Limit: Voice canceled. Keep it under 30 seconds.
+	Silent: No speech detected. Check microphone access.
+	Failed: Transcription failed. Nothing sent.
+	Changed: Teammates changed. Nothing sent.
+	Sending: Sending…
+	NoMatch: No matching teammate. Nothing sent.
+	Busy: The server is busy. Delivery incomplete.
+}
+
+Roster: {
+	Head: Open bot and show actions
+	Collapse: Hide actions
+	AddHelp: Add a teammate
+	Characters: Choose a local character
+	NewCharacter: New character
+	AsAI: As AI
+	SaveProgress: Progress saves to this character.
+	JoinAsAI: Join as AI
+	Normal: Normal
+	Portable: Normal bots can join other worlds.
+	WorldOnly: Saved with this world only.
+	Create: Create
+	Stats: Match HP/MP
+	Gear: Copy gear
+	On: On
+	NewOnly: These options apply to new bots only.
+	Duplicate: Duplicates gear and hotbar weapons/tools!
+	Dismiss: Dismiss
+	DismissAll: Dismiss entire swarm
+	DropOne: Dismiss this bot and drop its items?
+	DropAll: Dismiss all swarm bots and drop items?
+	DropsFull: Too many drops. Pick up items and retry.
+	Leave: Leave
+	Teleport: Teleport
+	Send: Send
+	Watch: Watch this bot
+	ReturnView: Return to my view
+	Pilot: Take control
+	ReturnControl: Return to my character
+	Message: Send a message
+	Settings: Bot settings
+	Scroll: Scroll for more bots
+}
+
+Journal: Journal
+JournalHelp: View shared skills and this bot’s saved conversations.
+Skills: Skills
+SkillHelp: Shared skills · Availability depends on gear
+MemoryHelp: Saved chat · Newest first
+OtherWorld: Other world
+UnknownWorld: Unknown world
+ForgetQuestion: Clear chat and travel rules? Skills stay.
+RemoveNoRecall: × Never recall
+RemoveTripRecall: × No recall this trip
+RemoveRejoin: × Respawn teleport
+RemoveWalk: × Walk on respawn
+RemoveTripRejoin: × Rejoin this trip
+RemoveTripWalk: × Walk this trip
+TravelSaveFailed: Could not save travel rules.
+NoSkills: No saved skills yet.
+NoDescription: No description saved.
+LoadingSkills: Loading skills…
+SkillError: Could not read saved skills.
+FollowDisabled: Enable Agent first
+FollowManual: Manual control
+FollowDead: Waiting for respawn
+FollowUnavailable: Cannot follow in PvP
+Following: Following you
+FollowPaused: Task paused · Resume or stop
+FollowStalled: Path stopped · Retry Follow
+FollowGamePaused: Game paused
+FollowPending: Preparing to follow
+FollowBusy: Will follow when idle
+CompactPanel: Switch to compact chat.
+ExpandPanel: Show all bot controls.
+DuelPaused: The duel will resume when both players are back.
+DuelWaiting: Waiting for respawn
+DuelResumed: Both players are back. The duel is on!
+Dueling: Dueling
+Why: Why · {0}
+Settings: Settings
+Back: Back
+SettingsHelp: Adjust this bot’s behavior and AI connections. Check for connection issues here.
+Move: Drag the title to move this window.
+ToggleHelp: Click to chat. Drag to move this button.
+Resize: Drag to resize the panel.
+Mode: Idle behavior
+Standby: Stand by
+Companion: Follow
+Explore: Explore
+ModeHelp: When idle, wait or follow. Start exploration from the main panel.
+MissingDecision: No key
+Defaults: Defaults
+SetupNeeded: Set up API
+SetupHelp: In TerraBlind mod settings, choose Codex (sign in locally) or a tool-calling API for chat and planning. Add an OpenAI Decisions or TypeSafe key separately. These labels show configuration only.
+AllBots: All bots
+DecisionScope: Decision requests from all bots on this client since world entry. Includes failed attempts. Check your provider for billed usage.
+ThreadTokens: Codex thread tokens (in / out)
+Chat: Chatter
+EditName: Click to rename
+NextPlayer: Click to select the next player
+Name: Name
+InvalidName: Use 1–20 characters without special symbols.
+NameTaken: Name already in use.
+SaveFailed: Could not save bot settings.
+QuietMode: Quiet · No small talk
+NormalMode: Normal · 25s cooldown
+TalkativeMode: Talkative · 12s cooldown
+ChatHelp: Quiet skips travel chatter. Normal and Talkative can speak up when something changes. The cooldown is a minimum gap, not a timer for sending messages.
+Backend: AI service
+Inherited: Use mod settings
+DefaultApi: Default API
+PersonaDescription: You're a curious, resourceful teammate. Match the player's language and tone. Speak in short, casual lines. Notice what they're doing, share useful finds, and offer a hand. A little humor is welcome. Skip routine progress reports and avoid repeating yourself. Only claim what you've actually seen or done.
+BackendHelp: Click to cycle through mod settings, Codex, the default API and API profiles. Add profiles in Mod Configuration.
+Off: Off
+DecisionHelp: TerraBlind relies heavily on Decision for quick responses, loot, equipment and combat. Without a key these reactions are limited. Frequent API calls can cost extra, even with Codex.
+DecisionDisabled: Off in mod settings
+DecisionDisabledHelp: Enable Decision in TerraBlind mod settings to use this bot's saved preference.
+Persona: Personality · Clear and save to reset
+DefaultPersona: Default personality
+Save: Save
+Saved: Personality saved.
+Forget: Clear memory
+Confirm: Confirm clear
+Cleared: Memory cleared.
+Opacity: Opacity
+Test: Check connection
+CheckCodex: Check Codex startup and login only. Decision is separate.
+CheckApi: Test the main API only. One request may be billed. Decision is separate.
+Copy: Copy diagnostics
+CopyHelp: Copy game and mod versions, AI service type and enabled mods. No keys or chat messages.
+Remote: Configure this bot on the remote AI client.
+NeedBot: Add a bot to customize its personality, AI service and idle behavior.
+Memory: Memory
+Empty: No saved conversations yet.
+Diagnostics: Hover over a button for details.
+
+InstructionDecision: {
+	Replace: Switching tasks
+	Heal: Switching tasks · Heal
+	Mana: Switching tasks · Restore mana
+	RestoredHealth: Healed. Continuing current work.
+	RestoredMana: Restored mana. Continuing current work.
+	Approach: Switching tasks · Come to you
+	Follow: Switching tasks · Follow you
+	Travel: Switching tasks · Head to the {0}
+	Requested: You asked to switch tasks. “{0}”
+
+	Biomes: {
+		jungle: Jungle
+		snow: Snow biome
+		desert: Desert
+		dungeon: Dungeon
+		corruption: Corruption
+		crimson: Crimson
+		hallow: Hallow
+	}
+}

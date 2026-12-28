@@ -78,6 +78,119 @@ static class RuntimeTests
                 var shortage = await Call("build_house", args);
                 Check(calls.Count == 0 && shortage["reason"]?.ToString() == "missing_torches: have 0, need 4",
                     "missing torches let a remote house approach start");
+                Check(ScriptProgress.Failed(shortage.AsObject()), "native construction rejection was reported as success");
+                var policy = await AgentScript.Run(NativeAgent.GoalFailureReviewPolicy + "\nreturn tool('fixture_failure');", 5,
+                    (_, _) => { }, async (tool, _, token) =>
+                    {
+                        if (tool == "get_state") return "{\"player\":{\"hp\":100}}";
+                        var failure = new JsonObject { ["kind"] = "action_failed", ["task_node"] = "hosted-build",
+                            ["tool"] = "build_house", ["args"] = args.DeepClone(), ["result"] = shortage.DeepClone() };
+                        var reactions = AgentScript.CurrentReactions.Value;
+                        var review = await reactions.Dispatch(failure, token);
+                        Check((await reactions.Dispatch(failure, token))["agent_review"] == null,
+                            "unchanged native rejection queued duplicate advice");
+                        return review.ToJsonString();
+                    }, _ => Task.CompletedTask, default);
+                var repair = policy["value"]?["agent_review"];
+                Check(repair?["evidence"]?["node"]?.ToString() == "hosted-build"
+                    && repair["evidence"]["result"]["reason"].ToString() == shortage["reason"].ToString(),
+                    "goal script lost the native construction rejection: " + policy);
+                Console.WriteLine("PASS: a rejected native construction supplies one actionable review to its goal node");
+                var embedded = await AgentScript.Run("""
+                    skill('safety_reactions',0,{});
+                    """ + "\n" + NativeAgent.GoalFailureReviewPolicy + "\nreturn tool('fixture_failure');", 8,
+                    (_, _) => { }, async (tool, _, token) =>
+                    {
+                        if (tool == "get_state") return """{"player":{"hp":100}}""";
+                        if (tool == "inspect_terrain") return """{"rows":[".#"]}""";
+                        var failure = JsonNode.Parse("""
+                            {"kind":"action_failed","task_node":"approach","tool":"collect_treasure","args":{"passing":true},
+                             "result":{"error":"no_open_treasure_route","outcome":"no_progress","arrival":{"check":"interaction_reach",
+                             "target":{"x":7,"y":20},"feet":{"x":9,"y":38},"in_reach":false}}}
+                            """).AsObject();
+                        var reactions = AgentScript.CurrentReactions.Value;
+                        Check((await reactions.Dispatch(failure, token))["agent_review"] == null,
+                            "passing attempt woke the goal agent");
+                        failure["args"]["passing"] = false;
+                        return (await reactions.Dispatch(failure, token)).ToJsonString();
+                    }, _ => Task.CompletedTask, default,
+                    programs: new JsonArray(ScriptLibrary.Example("safety_reactions"), ScriptLibrary.Example("recover_navigation")));
+                var observed = embedded["value"]?["agent_review"]?["evidence"];
+                Check(observed?["navigation"]?["arrival"]?["feet"]?["y"]?.GetValue<int>() == 38
+                    && observed["navigation"]["target"]["x"].GetValue<int>() == 7
+                    && observed["recovery"]["reason"].ToString() == "uncovered_failure"
+                    && observed["recovery"]["revision"].GetValue<int>() == 0
+                    && observed["terrain"]["rows"][0].ToString() == ".#",
+                    "goal review lost embedded navigation or previous recovery: " + embedded);
+                var codexField = typeof(NativeAgent).GetField("_codex", BindingFlags.Instance | BindingFlags.NonPublic);
+                var priorCodex = codexField.GetValue(Agent);
+                using var managed = new CodexAgent();
+                typeof(CodexAgent).GetField("_goal", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(managed, new JsonObject { ["status"] = "active" });
+                try
+                {
+                    codexField.SetValue(Agent, managed);
+                    AgentTools.Plan.Create(JsonNode.Parse("""
+                        {"goal":"finish workshop","mode":"dag","steps":[{"id":"workshop","description":"continue building",
+                        "conditions":[{"kind":"item","type":36,"count":100}],"script":"return {};",
+                        "on_failure":"return {status:'needs_review'};"}]}
+                        """).AsObject(), _ => 0);
+                    await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
+                        ["code"] = NativeAgent.GoalFailureReviewPolicy });
+                    var fault = await Call("run_script", new JsonObject { ["task_node"] = "workshop",
+                        ["background"] = false, ["code"] = "for(let i=0;i<100000;i++){}" });
+                    var reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(fault["error"]?.ToString() == "script_failed"
+                        && reviews.Count == 1 && reviews[0]?["task_node"]?.ToString() == "workshop"
+                        && reviews[0]?["reported_evidence"]?["result"]?["detail"]?.ToString()
+                            .Contains("StatementsCountOverflowException") == true,
+                        "exhausted script did not reach the goal's action_failed policy: " + reviews.ToJsonString());
+                    Console.WriteLine("PASS: a managed node script fault supplies the original exception to its recovery policy");
+                    var segment = await Call("run_script", new JsonObject { ["task_node"] = "workshop", ["background"] = false,
+                        ["code"] = "tool('act',{steps:[{keys:['left'],until:{frames:1}}]});return {done:true,status:'done'};" });
+                    reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(segment["handoff"]?["status"]?.ToString() == "verify_and_continue"
+                        && reviews.Count == 1
+                        && reviews[0]?["reported_evidence"]?["result"]?["error"]?.ToString() == "unverified_node_without_successor",
+                        "a completed segment silently left its unverified goal without a successor: " + reviews.ToJsonString());
+
+                    for (int i = 0; i < 6; i++) AgentTools.Watches.RequestTacticalReview("tactical:" + i, "optional", null);
+                    Check(AgentTools.Watches.RequestTacticalReview("over-limit", "optional", null)["status"]?.ToString() == "deferred",
+                        "fixture did not exhaust the tactical budget");
+                    var deferred = (Dictionary<string, int>)typeof(AgentTools).GetProperty("deferredNodes",
+                        BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                    deferred[AgentTools.Plan.Script("workshop")["workflow"].ToString()] = AgentTools.Plan.ExecutionRevision("workshop");
+                    await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 1,
+                        ["keep_alive"] = true, ["code"] = """
+                            on('tick',()=>({handled:true,agent_review:{key:'retreat-complete',
+                              reason:'Continue the deferred task after retreat.',evidence:{retreat_complete:true}}}));
+                            """ });
+                    var idleReview = AgentTools.ReactWhileIdle(default);
+                    await PumpUntil(() => idleReview.IsCompleted);
+                    await idleReview;
+                    reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(reviews.Count == 1 && reviews[0]?["task_node"]?.ToString() == "workshop"
+                        && reviews[0]?["reported_evidence"]?["retreat_complete"]?.GetValue<bool>() == true,
+                        "exhausted tactical budget discarded the deferred node's explicit recovery request: " + reviews.ToJsonString());
+                    Console.WriteLine("PASS: deferred node recovery reaches the agent after tactical budget exhaustion");
+                    deferred.Clear();
+                    AgentTools.ExecutionContinuity = new JsonObject { ["current_node"] = "workshop",
+                        ["reason"] = "no_executable_action", ["before_first_action"] = false };
+                    await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 2,
+                        ["code"] = "on('tick',()=>({handled:true,agent_review:{key:'stalled',reason:'Choose another approach.'}}));" });
+                    idleReview = AgentTools.ReactWhileIdle(default);
+                    await PumpUntil(() => idleReview.IsCompleted);
+                    await idleReview;
+                    reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(reviews.Count == 1 && reviews[0]?["task_node"]?.ToString() == "workshop",
+                        "the scripted switch request was dropped while the goal was idle: " + reviews.ToJsonString());
+                }
+                finally
+                {
+                    codexField.SetValue(Agent, priorCodex);
+                    AgentTools.NewTask();
+                    AgentTools.Plan.Reset();
+                }
                 HouseBuilder.TestHasTorches = true;
                 var missed = await Call("build_house", args);
                 Check(calls.SequenceEqual(new[] { "approach" }) && missed["error"]?.ToString() == "house_site_approach_failed",
@@ -98,9 +211,14 @@ static class RuntimeTests
             }
             var previousField = MazeWand.Field;
             var previousReach = Reach.InteractTest;
+            var previousLanding = RecedingNav.TestSegmentLanding;
+            bool previousSuffocating = p.suffocating;
             try
             {
                 int starts = 0, stops = 0, loot = 0;
+                int navPolls = 0;
+                bool simulateJump = false, allowExcavation = false;
+                RecedingNav.TestSegmentLanding = null;
                 MazeWand.Field = new System.Collections.Generic.Dictionary<(int, int), int> { [(100, 120)] = 0 };
                 Reach.InteractTest = (_, _, _) => false;
                 HttpServerSystem.Handler = (path, _) =>
@@ -108,22 +226,56 @@ static class RuntimeTests
                     if (path == "/nav_recede")
                     {
                         starts++;
-                        Check(AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, 20, 20)
+                        Check(AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, 20, 20) == !allowExcavation
                             && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, 20, 20),
-                            "treasure approach could excavate or unnecessarily banned placement");
+                            "treasure approach ignored excavation choice or unnecessarily banned placement");
                     }
                     if (path == "/nav_recede_stop") stops++;
                     if (path == "/collect_treasure") loot++;
-                    return (200, path == "/nav_recede_done" ? """{"nav":true,"done":false}""" : """{"ok":true}""");
+                    if (path == "/nav_recede_done")
+                    {
+                        navPolls++;
+                        if (!simulateJump || navPolls == 1) return (200, """{"nav":true,"done":false}""");
+                        RecedingNav.TestSegmentLanding = null;
+                        Reach.InteractTest = (_, _, _) => true;
+                        return (200, """{"done":true}""");
+                    }
+                    return (200, """{"ok":true}""");
                 };
                 var blocked = await Call("collect_treasure", new JsonObject { ["x"] = 100, ["y"] = 120 });
                 Check(starts == 1 && stops == 1 && loot == 0 && blocked["error"]?.ToString() == "no_open_treasure_route"
                     && !AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, 20, 20),
                     "an enclosed treasure continued tunneling or leaked its scoped mining restriction");
+
+                navPolls = 0;
+                simulateJump = true;
+                MazeWand.Field[(97, 120)] = 40;
+                RecedingNav.TestSegmentLanding = (97, 120);
+                p.velocity = new(0, -4.61f);
+                await Call("collect_treasure", new JsonObject { ["x"] = 100, ["y"] = 120 });
+                Check(starts == 2 && navPolls >= 2 && stops == 1 && loot == 1,
+                    "the off-field check cut short an active jump landing in the open treasure field");
+
+                navPolls = 0;
+                Reach.InteractTest = (_, _, _) => false;
+                RecedingNav.TestSegmentLanding = (97, 120);
+                p.suffocating = true;
+                var unsafeApproach = await Call("collect_treasure", new JsonObject { ["x"] = 101, ["y"] = 120 });
+                Check(unsafeApproach["error"]?.ToString() == "navigation_suffocating" && navPolls == 1 && stops == 2 && loot == 1,
+                    "preserving a committed landing masked immediate danger");
+                p.suffocating = false;
+                allowExcavation = true;
+                navPolls = 0;
+                RecedingNav.TestSegmentLanding = null;
+                await Call("collect_treasure", new JsonObject { ["x"] = 100, ["y"] = 120, ["allow_excavation"] = true });
+                Check(starts == 4 && loot == 2 && stops == 2, "explicit excavation still required an open treasure field");
             }
             finally
             {
                 MazeWand.Field = previousField; Reach.InteractTest = previousReach; HttpServerSystem.Handler = handler;
+                RecedingNav.TestSegmentLanding = previousLanding;
+                p.velocity = savedVelocity;
+                p.suffocating = previousSuffocating;
             }
             for (int i = 0; i < 4; i++)
                 await Call("housing", new JsonObject { ["action"] = "remember", ["x"] = 100 + i * 5, ["y"] = 120 });
@@ -373,11 +525,12 @@ static class RuntimeTests
 
             var slopes = Enumerable.Range(50, 31).Select(y => (x: y, y)).ToArray();
             var shaft = Enumerable.Range(50, 31).Select(y => (x: 90, y)).ToArray();
-            var savedTiles = slopes.Concat(shaft).ToDictionary(p => p, p => Game.tile[p.x, p.y]);
+            var sides = shaft.Take(12).SelectMany(p => new[] { (x: p.x - 1, p.y), (x: p.x + 1, p.y) }).ToArray();
+            var savedTiles = slopes.Concat(shaft).Concat(sides).ToDictionary(p => p, p => Game.tile[p.x, p.y]);
             var solid = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             try
             {
-                foreach (var (x, y) in savedTiles.Keys) Game.tile[x, y] = solid;
+                foreach (var (x, y) in slopes.Concat(shaft)) Game.tile[x, y] = solid;
                 HttpServerSystem.Handler = (_, body) =>
                 {
                     var points = JsonNode.Parse(body)["name"].ToString() == "snow" ? slopes : shaft;
@@ -392,8 +545,28 @@ static class RuntimeTests
                 Check(blocked["found"].GetValue<bool>() == false
                     && blocked["candidates"][0]["reason"].ToString() == "surface_excavation",
                     "a continuous solid shaft was accepted as a walkable slope");
+                foreach (var (x, y) in shaft.Skip(12)) Game.tile[x, y] = default;
+                var cavity = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
+                Check(cavity["route"]?["estimated_dig_tiles"]?.GetValue<int>() == 12
+                    && cavity["route"]["nominal_dig_frames"].GetValue<int>() > 0,
+                    "a priced passage to an open cavern was silently dropped after the ninth dig");
+                foreach (var (x, y) in sides) Game.tile[x, y] = solid;
+                var wide = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
+                Check(wide["route"]?["estimated_dig_tiles"]?.GetValue<int>() == 24,
+                    "a two-column descent through solid terrain was costed as a one-column shaft");
+                foreach (var (x, y) in shaft) Game.tile[x, y] = solid;
+                DigTable.TestFrames = (x, y) => x == 90 && y == 50 ? DigTable.Unmineable : 1;
+                var impenetrable = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
+                Check(impenetrable["found"].GetValue<bool>() == false
+                    && impenetrable["candidates"][0]["reason"]?.ToString() == "unmineable_excavation"
+                    && impenetrable["candidates"][0]["obstruction"]?["y"]?.GetValue<int>() == 50,
+                    "a route through an unmineable tile was priced as an actionable entrance");
             }
-            finally { foreach (var (point, tile) in savedTiles) Game.tile[point.x, point.y] = tile; }
+            finally
+            {
+                DigTable.TestFrames = null;
+                foreach (var (point, tile) in savedTiles) Game.tile[point.x, point.y] = tile;
+            }
 
             await TestIdleAction();
             await TestGatherIdleRecovery();
@@ -585,8 +758,77 @@ static class RuntimeTests
         }
     }
 
+    static async Task GrappleMaintenance()
+    {
+        var player = Game.LocalPlayer;
+        var original = (player.inventory[25], player.miscEquips[4], player.itemAnimation);
+        try
+        {
+            player.inventory[25] = new Terraria.Item { type = 8100, stack = 1 };
+            player.miscEquips[4] = new Terraria.Item();
+            var empty = Equipment.EmptyGrappleSlot();
+            var hook = new JsonObject { ["slot"] = 25, ["type"] = 8100, ["stack"] = 1, ["prefix"] = 0, ["name"] = "Test hook" };
+            var second = new JsonObject { ["slot"] = 26, ["type"] = 8101, ["stack"] = 1, ["prefix"] = 0, ["name"] = "Second hook" };
+            var answer = await NativeAgent.JudgeInventory("grapple", new JsonObject { ["grapples"] = new JsonArray(hook.DeepClone(), second) },
+                (request, _) =>
+                {
+                    var options = request["questions"]["grapple"]["criteria"].AsObject();
+                    Check(options.ContainsKey("slot_25") && options.ContainsKey("slot_26"), "grapple alternatives did not reach Decision");
+                    return Task.FromResult(JsonNode.Parse("""{"answers":{"grapple":{"choice":"slot_25"}}}""").AsObject());
+                }, default);
+            Check(answer?["grapple_slot"]?.GetValue<int>() == 25, "Decision's grapple choice was lost");
+            Equipment.GrappleTest = item => item.type == 8100;
+            int swaps = 0;
+            Equipment.SwapTest = args =>
+            {
+                Check(args["inventory_slot"].GetValue<int>() == 25 && args["equipment_slot"].GetValue<int>() == Equipment.GrappleSlot
+                    && JsonNode.DeepEquals(args["expected_inventory"], hook) && JsonNode.DeepEquals(args["expected_equipment"], empty),
+                    "grapple equip lost its observed slot fingerprints");
+                swaps++;
+                player.miscEquips[4] = player.inventory[25];
+                player.inventory[25] = new Terraria.Item();
+                return JsonNode.Parse("""{"ok":true,"after":{"equipment":{"name":"Test hook"}}}""").AsObject();
+            };
+            player.itemAnimation = 1;
+            Check(NativeAgent.ApplyGrapple(hook, empty) == null && swaps == 0, "automatic hook equip interrupted an animation");
+            player.itemAnimation = 0;
+            Check(NativeAgent.ApplyGrapple(hook, empty)?["equipped_grapple"]?.ToString() == "Test hook" && swaps == 1,
+                "automatic hook equip did not use the normal equipment path");
+            player.inventory[25] = new Terraria.Item { type = 8100, stack = 1 };
+            Check(NativeAgent.ApplyGrapple(hook, empty)?.Count == 0 && swaps == 1,
+                "a stale proposal replaced the existing grapple");
+        }
+        finally
+        {
+            (player.inventory[25], player.miscEquips[4], player.itemAnimation) = original;
+            Equipment.GrappleTest = null;
+            Equipment.SwapTest = null;
+        }
+        Console.WriteLine("GRAPPLE_MAINTENANCE_PASS alternatives=true item_lock=true no_replacement=true");
+    }
+
     static async Task ParallelProposals()
     {
+        await GrappleMaintenance();
+        var inventory = new JsonArray();
+        for (int i = 0; i < 50; i++)
+            inventory.Add(new JsonObject { ["slot"] = i, ["name"] = $"Material {i}", ["stack"] = i + 1,
+                ["type"] = 500 + i, ["material"] = true, ["accessory"] = false, ["favorited"] = false,
+                ["defense"] = 0, ["heal_life"] = 0, ["use_ammo"] = 0, ["create_tile"] = -1 });
+        var fullBag = new JsonObject { ["team"] = new JsonObject { ["bot_items"] = inventory.DeepClone(),
+            ["nearby"] = inventory.DeepClone(), ["shared_request"] = "Keep our supplies" },
+            ["bag"] = new JsonObject { ["inventory"] = inventory }, ["candidates"] = new JsonArray(0, 49) };
+        bool submitted = false;
+        await NativeAgent.JudgeInventory("cleanup", fullBag, (request, _) =>
+        {
+            submitted = true;
+            var table = request["state"]["bag"]["inventory"];
+            Check(ScriptDecision.PayloadSize(request) <= ScriptDecision.InputLimit && table["rows"].AsArray().Count == 50
+                && table["rows"][49][0].GetValue<int>() == 49 && request["state"]["team"]["shared_request"] != null,
+                "oversize backpack lost slots or shared request");
+            return Task.FromResult(JsonNode.Parse("""{"answers":{"trash_0":{"choice":"keep"}}}""").AsObject());
+        }, default);
+        Check(submitted && inventory.Count == 50 && fullBag["team"]["bot_items"] != null, "inventory review mutated the source");
         var jobs = new ParallelAgentWork();
         var roles = new[] { "inventory:equip", "inventory:cleanup", "dag:route", "dag:build" };
         var starts = roles.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
@@ -613,7 +855,7 @@ static class RuntimeTests
 
         AgentTools.Plan.Create(JsonNode.Parse("""
             {"goal":"Find a site then build","mode":"dag","steps":[
-            {"id":"route","description":"Find route","depends_on":[],"script":"return {};","conditions":[{"kind":"permanent_health","count":200},{"kind":"item","type":446,"count":1}]},
+            {"id":"route","description":"Find route","depends_on":[],"script":"return {};","conditions":[{"kind":"permanent_health","count":200},{"kind":"item","type":446,"count":30}]},
             {"id":"build","description":"Prepare construction","depends_on":["route"],"script":"return {};","conditions":[{"kind":"item","type":444,"count":1}]}]}
             """).AsObject(), AgentTaskEvidence.Measure);
         try
@@ -637,7 +879,7 @@ static class RuntimeTests
                 player.inventory[21] = new Terraria.Item { type = 444, stack = 2 };
                 player.inventory[22] = new Terraria.Item { type = 5254, stack = 1, createTile = Terraria.ID.TileID.Painting2X3 };
                 player.inventory[23] = new Terraria.Item { type = 445, stack = 4 };
-                player.inventory[24] = new Terraria.Item { type = 446, stack = 36 };
+                player.inventory[24] = new Terraria.Item { type = 446, stack = 80, Name = "Diamond" };
                 player.trashItem = Game.mouseItem = new Terraria.Item();
                 var answer = new JsonObject { ["trash_slots"] = new JsonArray(20, 21, 22, 23) };
                 var roomyBag = PvpInventory.Review();
@@ -689,7 +931,7 @@ static class RuntimeTests
                     "completed-supply test did not advance the prerequisite while a consumer remained unfinished");
                 var afterVerification = PvpInventory.Review();
                 Check(Agent.ApplyCleanup(afterVerification, afterVerification["inventory"].AsArray().OfType<JsonObject>().ToArray(),
-                    new JsonObject { ["trash_slots"] = new JsonArray(24) }).Count == 0 && player.inventory[24].stack == 36,
+                    new JsonObject { ["trash_slots"] = new JsonArray(24) }).Count == 0 && player.inventory[24].stack == 80,
                     "cleanup discarded verified task supplies while a dependent step was still running");
 
                 var previousHotbar = player.inventory[0];
@@ -712,7 +954,12 @@ static class RuntimeTests
                                 "inventory worker did not send an unlisted potion to Jev");
                             return Task.FromResult(JsonNode.Parse("""{"answers":{"potion":{"choice":"slot_25","probabilities":{"slot_25":0.95}}}}""").AsObject());
                         }, default);
-                    var apply = NativeAgent.DrinkPotion(potions, AgentTools.Actions.ActiveNode, AgentTools.ControlSession.Tool);
+                    bool workStillRelevant = false;
+                    var apply = NativeAgent.DrinkPotion(potions, AgentTools.Actions.ActiveNode, AgentTools.ControlSession.Tool,
+                        workStillRelevant: () => workStillRelevant);
+                    Check(apply(drink).Count == 0 && !ItemUseCoordinator.IsActive && player.inventory[25].stack == 2,
+                        "a stale work proposal used a buff potion");
+                    workStillRelevant = true;
                     Check(drink?["potion_slot"]?.GetValue<int>() == 25 && apply(drink) == null
                         && ItemUseCoordinator.IsActive && player.inventory[0].type == 888,
                         "potion proposal failed to start native item use");
@@ -818,6 +1065,30 @@ static class RuntimeTests
                 Check(stopped && looted == 1, "cancelled queued operation still mutated inventory");
             }
 
+            Game.netMode = NetmodeID.SinglePlayer;
+            Game.LocalPlayer.chest = 0;
+            var chest = Game.chest[0] = new Terraria.Chest { x = 10, y = 20 };
+            chest.item[0] = new Terraria.Item { type = 53, stack = 1 };
+            var priorSlot = Game.LocalPlayer.inventory[0];
+            try
+            {
+                var condition = new JsonObject { ["kind"] = "chests_looted" };
+                int baseline = AgentTaskEvidence.Measure(condition);
+                var revision = AgentTaskEvidence.ChestRevision;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    Check(path == "/loot_all", "unexpected transfer request");
+                    Game.LocalPlayer.inventory[0] = chest.item[0];
+                    chest.item[0] = new Terraria.Item();
+                    return (200, """{"ok":true,"transferred_items":1,"remaining_stacks":0}""");
+                };
+                var receipt = JsonNode.Parse(await Execute(AgentTools.Execute("loot_all", new JsonObject(), default)));
+                Check(receipt["new_chest_loot_verified"]?.GetValue<bool>() == true
+                    && AgentTaskEvidence.Measure(condition) == baseline + 1 && AgentTaskEvidence.ChestRevision == revision + 1
+                    && AgentTaskEvidence.PriorCollection(11, 21) != null, "loot_all and collect_treasure disagree on transfer proof");
+            }
+            finally { Game.LocalPlayer.inventory[0] = priorSlot; }
+
             Game.netMode = 1; Config.I.AiClient = true;
             foreach (string scenario in new[] { "ack", "other_chest", "death", "world_change", "cancel", "no_ack" })
             {
@@ -905,6 +1176,10 @@ static class RuntimeTests
             AgentTools.PrepareCombatReaction(Request("right"), lifetime.Token);
             await PumpUntil(() => { AgentTools.PrepareCombatReaction(Request("right"), lifetime.Token); return starts == 3; });
             Check(maximum == 1 && running == 1, "superseded decisions ran concurrent physics preparations");
+            AgentTools.InvalidateScene();
+            await PumpUntil(() => running == 0);
+            AgentTools.PrepareCombatReaction(Request("right", 10), lifetime.Token);
+            Check(starts == 4 && running == 1, "a new scene reused the previous combat preparation");
             AgentTools.Stop();
             await PumpUntil(() => running == 0);
             Console.WriteLine($"COMBAT_PREPARATION pending_dispatch_ms={dispatch} duplicated=0 max_in_flight={maximum} model_calls=0");
@@ -930,14 +1205,20 @@ static class RuntimeTests
         bool previousManual = Manual.On;
         using var cancellation = new CancellationTokenSource();
         int starts = 0;
-        long released = 0, resumed = 0;
+        long dispatched = 0, released = 0;
+        var gaps = new List<long>();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             HttpServerSystem.Handler = (path, _) =>
             {
-                if (path == "/act") { starts++; if (starts == 2) resumed = clock.ElapsedMilliseconds; }
-                bool active = starts == 1 && clock.ElapsedMilliseconds < 350;
+                if (path == "/act")
+                {
+                    if (starts++ > 0 && released > 0) gaps.Add(clock.ElapsedMilliseconds - released);
+                    dispatched = clock.ElapsedMilliseconds;
+                    released = 0;
+                }
+                bool active = clock.ElapsedMilliseconds - dispatched < (starts == 1 ? 350 : 50);
                 if (path == "/act_status" && !active && released == 0) released = clock.ElapsedMilliseconds;
                 return (200, new JsonObject { ["active"] = active, ["outcome"] = active ? "running" : "done" }.ToJsonString());
             };
@@ -948,9 +1229,9 @@ static class RuntimeTests
             Manual.On = false;
             cancelField.SetValue(Agent, cancellation);
             watchField.SetValue(Agent, DateTime.UtcNow.AddMinutes(1));
-            await PumpUntil(() => starts >= 2);
-            Check(released > 0 && resumed - released < 100,
-                "idle action continuation waited for the observation timer: " + (resumed - released) + "ms");
+            await PumpUntil(() => starts >= 3);
+            Check(gaps.Count == 2 && gaps.All(gap => gap < 100),
+                "idle action continuation waited for the observation timer: " + string.Join(", ", gaps) + "ms");
             await PumpUntil(() =>
             {
                 var policy = AgentTools.TaskPolicyStatus();
@@ -960,7 +1241,7 @@ static class RuntimeTests
             var receipt = AgentTools.TaskPolicyStatus()["last_idle_action"];
             Check(receipt["tool"]?.ToString() == "act" && receipt["outcome"]?.ToString() == "done",
                 "idle policy did not expose the actual action receipt");
-            Console.WriteLine($"IDLE_REACTION_HANDOFF gap_ms={resumed - released} model_calls=0");
+            Console.WriteLine($"IDLE_REACTION_HANDOFF gap_ms={gaps[0]} short_gap_ms={gaps[1]} model_calls=0");
         }
         finally
         {
@@ -1013,6 +1294,33 @@ static class RuntimeTests
             var airborne = AgentTools.FollowTarget();
             Check(airborne == (onGround.Value.X + 4, onGround.Value.Y - 2),
                 "following waited for a sampled waypoint or the teammate to land");
+            player.position.Y = 100 * 16 - player.height;
+            Check(AgentTools.FollowTarget()?.Y == 99, "standing target pointed into the floor");
+            player.position.Y += 10;
+            Check(AgentTools.FollowTarget()?.Y == 100, "airborne target rounded the player's feet into the ceiling");
+
+            var follower = new Terraria.Player { position = player.position };
+            void Record(int dx, int dy)
+            {
+                Terraria.Main.GameUpdateCount++;
+                player.position += new System.Numerics.Vector2(dx * 16, dy * 16);
+                AgentTools.ObserveTeammateTrail(player);
+            }
+            Record(0, 0);
+            Record(8, -6);
+            Record(8, -6);
+            var crest = AgentTools.FollowTarget();
+            Check(AgentTools.FollowRouteTarget(follower) == crest, "nearby leader should be tracked directly");
+            Record(9, 6);
+            Record(9, 6);
+            Check(AgentTools.FollowRouteTarget(follower) == crest && AgentTools.FollowTarget() != crest,
+                "distant leader pulled the follower down before it cleared the crest");
+            follower.position.X += 16 * 16;
+            Check(AgentTools.FollowRouteTarget(follower) == AgentTools.FollowTarget(),
+                "follower kept chasing the crest after closing the gap");
+            Record(40, 0);
+            Check(AgentTools.FollowRouteTarget(follower) == AgentTools.FollowTarget(),
+                "routing to a teleported leader reused a point from the previous trail");
         }
         finally
         {
@@ -1383,6 +1691,16 @@ static class RuntimeTests
         recovery.Record("recipe", new JsonObject { ["name"] = "fixture" }, "{\"recipes\":[]}");
         Check(recovery.Denied("gather", args) && !recovery.Denied("gather", different),
             "success on another request or a read-only query erased the actual failing request's retry limit");
+        recovery.Reset();
+        const string emptySurvey = "{\"outcome\":\"source_unavailable\",\"actions\":0}";
+        for (int i = 0; i < 3; i++) recovery.Record("gather", args, emptySurvey, (31, 22));
+        Check(recovery.Denied("gather", args, (31, 22)) && !recovery.Denied("gather", args, (58, 39)),
+            "an exhausted survey blocked exploration at a new position or allowed repeating the old position");
+        recovery.Record("gather", args, collected, (58, 39));
+        Check(recovery.Denied("gather", args, (31, 22)), "collecting at a new position erased the old survey's retry limit");
+        const string failedApproach = "{\"outcome\":\"source_unavailable\",\"actions\":1}";
+        for (int i = 0; i < 3; i++) recovery.Record("gather", different, failedApproach, (31, 22));
+        Check(recovery.Denied("gather", different, (58, 39)), "a different survey origin bypassed a repeated attempted collection failure");
         Console.WriteLine("PASS: successful actions reset only their own consecutive failures while real repeated failures remain blocked");
     }
 
@@ -1983,7 +2301,11 @@ static class RuntimeTests
                 if (prefetch)
                 {
                     plan["steps"].AsArray().RemoveAt(2);
-                    plan["steps"][0]["script"] = checkpoint + "return {status:'yield',blocked:{outcome:'source_unavailable',reason:'vein_exhausted'}};";
+                    plan["steps"][0]["script"] = checkpoint + """
+                        return {status:'yield',blocked:{outcome:'source_unavailable',reason:'vein_exhausted'},
+                          local_survey:{origin:{x:21,y:34,in_liquid:true,breath:190}},
+                          recent_stands:[{x:24,y:31,note:'keep only feet coordinates'}]};
+                        """;
                     plan["steps"][1]["script"] = "return tool('nav_to',{x:24,y:34});";
                 }
                 if (outcome == "checkpoint")
@@ -2061,6 +2383,9 @@ static class RuntimeTests
                     var evidence = await worker.Task.WaitAsync(TimeSpan.FromSeconds(1));
                     Check(evidence["active_node"]?.ToString() == "equipment" && evidence["deferred_result"]?["outcome"]?.ToString() == "source_unavailable"
                         && evidence["deferred_result"]?["reason"]?.ToString() == "vein_exhausted"
+                        && evidence["deferred_result"]?["local_survey"]?["origin"]?["breath"]?.GetValue<int>() == 190
+                        && evidence["deferred_result"]?["recent_stands"]?[0]?["y"]?.GetValue<int>() == 31
+                        && evidence["deferred_result"]?["recent_stands"]?[0]?["note"] == null
                         && evidence["deferred_result"]["completed_steps"][0]?.ToString() == "seen" && dispatches == 2,
                         "preparation lost the failed resource evidence or interrupted gear work");
                     answer.SetResult(new JsonObject { ["script"] = checkpoint + "return tool('act',{steps:[{keys:['left'],until:{frames:1}}]});" });
@@ -2410,7 +2735,9 @@ static class RuntimeTests
                     : AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 12, ["y"] = 34 }, default)["handle"].ToString();
                 ActionTasks.NodeContext.Value = null;
                 await PumpUntil(() => starts == 1);
-                string recovery = "if(failure.result.detail.length!==20000)throw new Error('truncated failure');"
+                string recovery = "if(!failure.evidence_truncated||failure.result.detail.length>=20000"
+                    + "||JSON.stringify(failure).length>=6000)throw new Error('unbounded recovery input');"
+                    + "if(tool('action_query',{handle:failure.handle}).result.detail.length!==20000)throw new Error('lost original evidence');"
                     + (mode == "unhandled" ? "return {status:'needs_review',reason:'uncovered_failure'};"
                         : "tool('act',{steps:[{keys:['right'],until:{frames:1}}]});"
                             + "const resumed=tool('action_control',{handle:failure.handle,action:'resume'});"
@@ -2536,7 +2863,7 @@ static class RuntimeTests
                 }
                 if (busyTicket != 0) AgentTools.ControlSession.End(busyTicket);
                 ActionTasks.NodeContext.Value = null;
-                var dispatch = (Task)typeof(AgentTools).GetField("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var dispatch = (Task)typeof(AgentTools).GetProperty("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                 await PumpUntil(() => dispatch.IsCompleted); await dispatch;
                 AgentTools.Stop();
                 await PumpUntil(() => !AgentTools.Actions.HasActive && !AgentTools.ControlSession.PrimaryActive);
@@ -2560,7 +2887,7 @@ static class RuntimeTests
             Game.SavePath = root;
             var saved = JsonNode.Parse(await Execute(AgentTools.Execute("script_program", new JsonObject
             { ["operation"] = "save", ["name"] = "observed", ["expected_revision"] = 0,
-                ["code"] = "return {status:'needs_review',reason:'fixture_observed'};" }, default)));
+                ["code"] = "return {ok:false,progress:true,status:'needs_review',reason:'fixture_observed'};" }, default)));
             Check(saved["revision"]?.GetValue<int>() == 1, "fixture skill was not saved through the public tool");
             await Execute(AgentTools.Execute("run_script", new JsonObject
             { ["program"] = "observed", ["expected_revision"] = 1, ["workflow"] = "runtime-program-fixture" }, default));
@@ -2571,7 +2898,8 @@ static class RuntimeTests
             var evidence = observed["runtime"][0];
             Check(evidence["calls"].GetValue<int>() == 2 && evidence["returned"].GetValue<int>() == 2
                 && evidence["review_returns"].GetValue<int>() == 2
-                && evidence["recent"][0]["result"]["reason"].ToString() == "fixture_observed",
+                && evidence["recent"].AsArray().All(sample => sample["result"]["reason"].ToString() == "fixture_observed"
+                    && sample["result"]["ok"]?.GetValue<bool>() == false && sample["result"]["progress"]?.GetValue<bool>() == true),
                 "public program and skill invocations did not retain their actual non-completion outcomes: " + observed);
             await Execute(AgentTools.Execute("script_program", new JsonObject { ["operation"] = "save", ["name"] = "cancelled",
                 ["expected_revision"] = 0, ["code"] = "tool('say',{text:'skill cancellation fixture entered'});tool('script_events',{wait_ms:2000});return {status:'done'};" }, default));
@@ -3051,13 +3379,13 @@ static class RuntimeTests
             ["script"] = "return tool('nav_to',{x:30,y:40});",
             ["on_failure"] = "return tool('nav_to',{x:25,y:40});" };
         AgentTools.ValidateGoalActionNode(executableNode);
+        AgentTools.ValidateGoalActionNode(new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone() });
         AgentTools.ValidateGoalActionNode(new JsonObject { ["id"] = "travel",
             ["script"] = "return tool('nav_to',{x:32,y:40});" }, executableNode);
         foreach (JsonObject incomplete in new[]
         {
             new JsonObject { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() },
-            new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone() },
-            new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone(), ["on_failure"] = "return {status:'blocked'};" }
+            new JsonObject { ["id"] = "travel", ["script"] = "return tool('get_state',{});" }
         })
         {
             bool rejected = false;
@@ -3065,10 +3393,11 @@ static class RuntimeTests
             catch (ArgumentException error) when (error.Message.StartsWith("action_handoff_required")) { rejected = true; }
             Check(rejected, "goal accepted a missing or non-actionable script");
         }
-        Console.WriteLine("PASS: continuous goal nodes must publish executable primary and fallback scripts");
+        Console.WriteLine("PASS: continuous goal nodes require an executable primary, with recovery tracked independently");
         var incrementalPlan = new AgentTaskPlan();
         var travelRoot = (JsonObject)executableNode.DeepClone();
         travelRoot["description"] = "Start traveling now";
+        travelRoot["on_failure"] = "return tool('decision_point',{reason:'Inspect the blocked route'});";
         travelRoot["conditions"] = new JsonArray(new JsonObject { ["kind"] = "item", ["type"] = 1, ["count"] = 1 });
         var next = new JsonObject { ["id"] = "next", ["description"] = "Prepare while underway",
             ["depends_on"] = new JsonArray("travel"), ["script"] = executableNode["script"].DeepClone(),
@@ -3076,12 +3405,15 @@ static class RuntimeTests
         var registered = incrementalPlan.Create(new JsonObject { ["goal"] = "incremental plan", ["mode"] = "dag",
             ["steps"] = new JsonArray(travelRoot, next) }, _ => 0, requireActionPolicy: true);
         Check(registered["ready_steps"].AsArray().Single().ToString() == "travel"
-            && incrementalPlan.PreparationNodes("travel", _ => 0).Single().ToString() == "next",
-            "an unfinished future policy delayed an executable root or was invisible to preparation");
+            && incrementalPlan.PreparationNodes("travel", _ => 0).Select(node => node.ToString()).SequenceEqual(new[] { "travel", "next" })
+            && !incrementalPlan.NeedsPreparation("next", _ => 0),
+            "a usable root could not start before its recovery or the unfinished policies were invisible");
         incrementalPlan.Revise(new JsonObject { ["expected_revision"] = registered["revision"].DeepClone(),
             ["reason"] = "prepare a fallback during travel", ["nodes"] = new JsonArray(new JsonObject
+                { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() }, new JsonObject
                 { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() }) }, _ => 0);
-        Check(!incrementalPlan.NeedsPreparation("next", _ => 0), "publishing the fallback did not activate the existing draft");
+        Check(!incrementalPlan.NeedsPreparation("next", _ => 0) && incrementalPlan.PreparationNodes("travel", _ => 0).Count == 0,
+            "publishing recovery did not activate the existing draft or clear the active root's preparation notice");
         incrementalPlan.Advance("travel", _ => int.MaxValue);
         var restoredPlan = new AgentTaskPlan();
         restoredPlan.RestoreDag(incrementalPlan.Snapshot(), _ => 0);
@@ -3091,7 +3423,7 @@ static class RuntimeTests
             && restored["steps"][1]["on_failure"]?.ToString() == executableNode["on_failure"].ToString()
             && restored["steps"][1]["best_actual"][0].GetValue<int>() == 0,
             "DAG restore lost verified progress or reused stale measurements for pending work");
-        Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
+        Console.WriteLine("PASS: executable nodes stay ready while missing recovery remains visible");
         async Task TestScriptReviewToolReply()
         {
             Agent.Load(); NativeAgent.Stop(); AgentTools.NewTask();
@@ -3106,6 +3438,14 @@ static class RuntimeTests
             var workflows = AgentTools.Workflows.Keys.ToHashSet();
             try
             {
+                const string outgoing = """{"observed":true}""";
+                AgentTools.Watches.RequestForNode("Recover the finished approach", null, "travel");
+                var idleReply = JsonNode.Parse(await Execute(NativeAgent.AttachScriptReview(outgoing, true, default)));
+                Check(idleReply["observed"]?.GetValue<bool>() == true
+                    && idleReply["script_review"]?["reviews"]?.AsArray().Single()["reason"]?.ToString() == "Recover the finished approach"
+                    && idleReply["script_review"]?["running_action"] == null
+                    && await NativeAgent.AttachScriptReview(outgoing, true, default) == outgoing,
+                    "explicit review waited for a second model turn after the game action had already stopped: " + idleReply);
                 Game.LocalPlayer.inventory[49] = new Terraria.Item();
                 var reviewRoot = travelRoot.DeepClone().AsObject();
                 reviewRoot["script"] = "tool('decision_point',{reason:'Prepare the next route'});" + reviewRoot["script"];
@@ -3123,17 +3463,17 @@ static class RuntimeTests
                     ["steps"] = new JsonArray(reviewRoot, next.DeepClone())
                 }, default)));
                 Check(planReply["ready_steps"]?.AsArray().Single().ToString() == "travel"
-                    && planReply["prepare_before_handoff"]?["nodes"]?.AsArray().Single().ToString() == "next",
-                    "model-visible task plan lost the future draft before travel started: " + planReply);
+                    && planReply["prepare_before_handoff"]?["nodes"]?.AsArray().Select(node => node.ToString())
+                        .SequenceEqual(new[] { "travel", "next" }) == true,
+                    "model-visible task plan lost a pending recovery before travel started: " + planReply);
                 var launch = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
                     { ["task_node"] = "travel" }, default)));
                 await PumpUntil(() => starts == 1);
                 var preparation = launch["prepare_before_handoff"];
-                Check(preparation?["nodes"]?.AsArray().Single().ToString() == "next"
+                Check(preparation?["nodes"]?.AsArray().Select(node => node.ToString()).SequenceEqual(new[] { "travel", "next" }) == true
                     && JsonNode.DeepEquals(preparation["expected_revision"], planReply["revision"])
                     && AgentTools.Actions.PrimaryHandle == launch["handle"]?.ToString(),
                     "starting background work did not return the outstanding preparation: " + launch);
-                const string outgoing = """{"observed":true}""";
                 var reply = JsonNode.Parse(await Execute(NativeAgent.AttachScriptReview(outgoing, true, default)));
                 Check(reply["observed"]?.GetValue<bool>() == true
                     && reply["script_review"]?["reviews"]?.AsArray().Single()["reason"]?.ToString() == "Prepare the next route"
@@ -3143,13 +3483,14 @@ static class RuntimeTests
                 var patched = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
                 {
                     ["expected_revision"] = preparation["expected_revision"].DeepClone(),
-                    ["reason"] = "prepare successor before arrival", ["nodes"] = new JsonArray(new JsonObject
-                        { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() })
+                    ["reason"] = "prepare root recovery before arrival", ["nodes"] = new JsonArray(new JsonObject
+                        { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() })
                 }, default)));
-                Check(patched["error"] == null && patched["prepare_before_handoff"] == null
+                Check(patched["error"] == null && patched["prepare_before_handoff"]?["nodes"]?.AsArray().Single().ToString() == "next"
+                    && patched["prepare_before_handoff"]?["needs_primary"] is JsonArray { Count: 0 }
                     && !AgentTools.Plan.NeedsPreparation("next", _ => 0) && starts == 1
                     && AgentTools.Actions.PrimaryHandle == launch["handle"].ToString(),
-                    "prepared successor remained in the model's draft list: " + patched);
+                    "recovery preparation blocked an executable successor or replaced the running action: " + patched);
                 Game.LocalPlayer.inventory[49] = new Terraria.Item { type = 1, stack = 1 };
                 finishTravel = true;
                 var handoff = System.Diagnostics.Stopwatch.StartNew();
@@ -3159,7 +3500,7 @@ static class RuntimeTests
                     return starts >= 2;
                 });
                 Check(starts == 2 && handoff.ElapsedMilliseconds < 1000 && !AgentTools.Watches.HasScriptReviews,
-                    "the prepared successor waited for another review instead of taking over");
+                    "the executable successor waited for optional recovery instead of taking over");
                 Console.WriteLine($"SCRIPT_REVIEW_TOOL_REPLY_PASS handoff_ms={handoff.ElapsedMilliseconds} model_calls=0");
             }
             finally
@@ -3197,12 +3538,14 @@ static class RuntimeTests
                     ["steps"] = new JsonArray(travelRoot.DeepClone(), next.DeepClone())
                 }, default)));
                 Check(planReply["ready_steps"]?.AsArray().Single().ToString() == "travel"
-                    && planReply["prepare_before_handoff"]?["nodes"]?.AsArray().Single().ToString() == "next",
-                    "model-visible task plan lost the future draft before travel started: " + planReply);
+                    && planReply["prepare_before_handoff"]?["nodes"]?.AsArray().Select(node => node.ToString())
+                        .SequenceEqual(new[] { "travel", "next" }) == true,
+                    "model-visible task plan lost a pending recovery before travel started: " + planReply);
                 var patched = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
                 {
                     ["expected_revision"] = planReply["revision"].DeepClone(),
                     ["reason"] = "prepare successor before arrival", ["nodes"] = new JsonArray(new JsonObject
+                        { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() }, new JsonObject
                         { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() })
                 }, default)));
                 Check(patched["error"] == null && patched["prepare_before_handoff"] == null
@@ -3442,6 +3785,14 @@ static class RuntimeTests
             Check(huntingScene["candidates"].AsArray().Any(c => c["kind"]?.ToString() == "npc"
                 && c["distance"].GetValue<float>() > 40 && c["blocked_reason"] == null),
                 "active hunting filtered an observed enemy before attempting to approach");
+            observationArgs.Remove("source_area");
+            sources = JsonNode.Parse(await Execute(AgentTools.Execute("gather_observe", observationArgs, default)));
+            Check(sources["candidates"].AsArray().Single(c => c["kind"].ToString() == "npc" && c["who"].GetValue<int>() == 0)["blocked_reason"] == null,
+                "gather tool required optional pursuit to approach an explicitly requested source");
+            observationArgs["approach_observed_enemies"] = false;
+            sources = JsonNode.Parse(await Execute(AgentTools.Execute("gather_observe", observationArgs, default)));
+            Check(sources["candidates"].AsArray().Single(c => c["kind"].ToString() == "npc" && c["who"].GetValue<int>() == 0)["blocked_reason"]?.ToString() == "combat_out_of_range",
+                "gather tool ignored an explicit local-only request");
             Game.npc[0].position = nearbyPosition;
             bool clear = Terraria.Collision.Clear;
             try
@@ -3510,6 +3861,9 @@ static class RuntimeTests
             {"hp":100,"bosses":[{"who":0,"type":222,"hp":3400,"x":20,"y":30}]}
             """).AsObject();
         bossWatch.Observe(bossScene);
+        Check(!bossWatch.HasModelInterrupting && !bossWatch.InterruptsAction("combat", scriptDelivery: true)
+            && bossWatch.ScriptBlocker("combat", preparedHandoff: true) == null,
+            "Boss appearance interrupted the script between summoning and entering combat");
         var bossNotice = bossWatch.Take(1);
         Check(bossNotice.Count == 1 && bossNotice[0]["kind"].ToString() == "boss_appeared"
             && bossNotice[0]["wake_deferred"] == null && bossNotice[0]["evidence"]["type"].GetValue<int>() == 222
@@ -3520,6 +3874,8 @@ static class RuntimeTests
         bossWatch.Observe(new JsonObject { ["bosses"] = new JsonArray() }); bossWatch.Observe(bossScene);
         Check(bossWatch.Take().Single()["kind"].ToString() == "boss_appeared", "a later Boss encounter inherited the prior encounter's acknowledgement");
         var beforeBoss = Game.npc[0];
+        var beforeBossFight = (Attack: Combat.Enabled, Dodge: Dodge.Enabled, Permission: AgentPermissions.Attack,
+            Inventory: Game.LocalPlayer.inventory, UseItem: Game.LocalPlayer.controlUseItem);
         try
         {
             Game.npc[0] = new Terraria.NPC { active = true, boss = true, type = 222, whoAmI = 0,
@@ -3533,8 +3889,27 @@ static class RuntimeTests
             Agent.PostUpdateEverything();
             Check(AgentTools.Watches.Take().Any(e => e["kind"].ToString() == "boss_appeared"
                 && e["evidence"]["hp"].GetValue<int>() == 3400), "native observer omitted the nearby Boss and its real health");
+            Combat.Enabled = Dodge.Enabled = AgentPermissions.Attack = true;
+            Game.LocalPlayer.inventory = Enumerable.Range(0, 58).Select(_ => new Terraria.Item()).ToArray();
+            FightCoordinator.Stop();
+            Game.LocalPlayer.controlUseItem = true;
+            FightCoordinator.StartAction(65, new[] { 222 });
+            for (int frame = 0; frame < 400; frame++)
+                FightCoordinator.Tick(Game.LocalPlayer, processing: false);
+            Check(FightCoordinator.IsActive && !FightCoordinator.EndedWithoutTarget && Game.LocalPlayer.controlUseItem,
+                "a live in-range delegated Boss lost the fight scope or its delegated item input");
+            Game.npc[0].position.X += 2000;
+            FightCoordinator.Tick(Game.LocalPlayer, processing: false);
+            Check(!FightCoordinator.IsActive && FightCoordinator.EndedWithoutTarget,
+                "delegated Boss pursuit ignored the requested fight range");
         }
-        finally { Game.npc[0] = beforeBoss; AgentTools.Watches.Reset(); }
+        finally
+        {
+            FightCoordinator.Stop();
+            (Combat.Enabled, Dodge.Enabled, AgentPermissions.Attack, Game.LocalPlayer.inventory, Game.LocalPlayer.controlUseItem) = beforeBossFight;
+            Game.npc[0] = beforeBoss;
+            AgentTools.Watches.Reset();
+        }
         int observedHp = Game.LocalPlayer.statLife, observedMaximum = Game.LocalPlayer.statLifeMax2;
         try
         {
@@ -3617,7 +3992,17 @@ static class RuntimeTests
                 catch (OperationCanceledException) { cancelled = true; }
                 Check(cancelled && Game.LocalPlayer.dead, "physical action ran before respawn");
             }
+            using var respawnDeadline = new CancellationTokenSource(3000);
+            var interrupted = AgentTools.Execute("act", new JsonObject { ["move_x"] = 1, ["ticks"] = 1 }, respawnDeadline.Token);
+            var respawn = Task.Delay(100);
+            await PumpUntil(() => respawn.IsCompleted);
             Game.LocalPlayer.dead = false;
+            var receipt = JsonNode.Parse(await Execute(interrupted));
+            var freshPlayer = receipt["state_after_respawn"];
+            Check(receipt["outcome"]?.ToString() == "interrupted_by_death"
+                && freshPlayer?["player"]?["dead"]?.GetValue<bool>() == false
+                && freshPlayer["snapshot_tick"] != null && freshPlayer["inventory"] == null
+                && freshPlayer["world"] == null, "respawn receipt must contain a fresh, projected player snapshot");
             Check(JsonNode.Parse(await Execute(AgentTools.State(default)))["player"]["dead"].GetValue<bool>() == false,
                 "respawn retained stale death state");
         }
@@ -4226,6 +4611,14 @@ static class RuntimeTests
                 AgentTools.ObserveBossControl(false);
                 Check(!Combat.Enabled && !Dodge.Enabled && Game.playerInventory,
                     "idle host activated Boss controls without an executing task");
+                AgentTools.ObserveBossControl(false, following: true);
+                Check(Combat.Enabled && Dodge.Enabled, "companion ignored boss after planner finished");
+                Game.npc[0].active = false;
+                AgentTools.ObserveBossControl(false, following: true);
+                Check(!Combat.Enabled && !Dodge.Enabled && !AgentTools.HasBossControlOverride,
+                    "companion kept boss controls after encounter");
+                Game.npc[0].active = true;
+                Game.playerInventory = true;
                 Game.LocalPlayer.dead = true;
                 AgentTools.ObserveBossControl(true);
                 Check(!Combat.Enabled && !Dodge.Enabled, "dead player activated automatic Boss controls");
@@ -4315,6 +4708,45 @@ static class RuntimeTests
                 await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 100, ["y"] = 100 }, default));
             }
             Console.WriteLine("PASS: coordinate navigation preserves the requested waypoint instead of snapping downward");
+            {
+                var player = Game.LocalPlayer;
+                var original = (player.position, player.statLife, player.active);
+                string previousNode = ActionTasks.NodeContext.Value;
+                try
+                {
+                    player.active = true; player.statLife = 100;
+                    player.position = new System.Numerics.Vector2(106 * 16 + 8 - player.width / 2f, 100 * 16 + 8 - player.height / 2f);
+                    AgentTools.Plan.Create(JsonNode.Parse("""
+                        {"goal":"Reach the waypoint and continue","mode":"dag","steps":[
+                          {"id":"approach","description":"Enter the measured arrival region","depends_on":[],
+                           "script":"return tool('nav_to',{x:100,y:100});","conditions":[{"kind":"position","x":100,"y":100,"radius":5,"count":1}]},
+                          {"id":"next","description":"Continue","depends_on":["approach"],
+                           "script":"return tool('nav_to',{x:200,y:100});","conditions":[{"kind":"position","x":200,"y":100,"radius":5,"count":1}]}]}
+                        """).AsObject(), AgentTaskEvidence.Measure);
+                    ActionTasks.NodeContext.Value = "approach";
+                    HttpServerSystem.Handler = (path, payload) => (200, path == "/nav_recede_done" ? "{\"done\":true}" : "{\"accepted\":true}");
+                    var waypoint = new JsonObject { ["x"] = 100, ["y"] = 100 };
+                    var early = await Execute(AgentTools.Navigate(waypoint, default, useTaskArrival: true));
+                    Check(RecedingNav.LastArrivalRadius == 5 && !early["done"].GetValue<bool>()
+                        && !AgentTools.Plan.Advance("approach", AgentTaskEvidence.Measure)["verified"].GetValue<bool>(),
+                        "route and DAG disagreed on the out-of-radius interaction position");
+                    waypoint["mode"] = "interact";
+                    var interaction = await Execute(AgentTools.Navigate(waypoint, default, useTaskArrival: true));
+                    Check(interaction["done"].GetValue<bool>(), "explicit interaction incorrectly required waypoint arrival");
+                    waypoint["mode"] = "travel";
+                    player.position.X -= 16;
+                    var arrived = await Execute(AgentTools.Navigate(waypoint, default, useTaskArrival: true));
+                    Check(arrived["done"].GetValue<bool>() && AgentTools.Plan.Advance("approach", AgentTaskEvidence.Measure)["verified"].GetValue<bool>()
+                        && AgentTools.Plan.Snapshot()["ready_steps"].AsArray().Any(id => id.ToString() == "next"),
+                        "entering the required radius did not unlock the prepared successor");
+                }
+                finally
+                {
+                    RecedingNav.Stop(); AgentTools.Plan.Reset(); ActionTasks.NodeContext.Value = previousNode;
+                    (player.position, player.statLife, player.active) = original;
+                }
+                Console.WriteLine("PASS: waypoint navigation uses task arrival evidence and preserves explicit interaction reach");
+            }
             foreach (string mode in new[] { "travel", "mine", "interact", "stand" })
             {
                 HttpServerSystem.Handler = (path, payload) =>
@@ -4357,9 +4789,25 @@ static class RuntimeTests
             {
                 Game.LocalPlayer.inventory[6] = new Terraria.Item { stack = 1, pick = 50 };
                 Game.tile[12, 34] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 0 };
-                Reach.MineTest = (player, x, y) =>
+                bool moving = false, stoppedForTool = false;
+                Reach.MineTest = (_, x, y) => moving && x == 12 && y == 34;
+                HttpServerSystem.Handler = (path, _) =>
                 {
-                    Check(player.selectedItem == 6, "mining distance used a different held tool");
+                    if (path == "/nav_recede") moving = true;
+                    if (path == "/nav_recede_stop") stoppedForTool = true;
+                    return (200, path == "/nav_recede_done" ? """{"done":false,"nav":true}""" : """{"ok":true}""");
+                };
+                var early = JsonNode.Parse(await Execute(AgentTools.Execute("nav_to", new JsonObject
+                {
+                    ["x"] = 10, ["y"] = 36, ["mode"] = "stand",
+                    ["collect_target"] = new JsonObject { ["x"] = 12, ["y"] = 34, ["type"] = 0 }
+                }, default)));
+                Check(stoppedForTool && early["condition_met"]?.GetValue<bool>() == true
+                    && early["arrival"]?["at_requested_stand"]?.GetValue<bool>() == false,
+                    "collection must end the approach without claiming exact standing: " + early);
+                Reach.MineItemTest = (player, x, y, item) =>
+                {
+                    Check(item == player.inventory[6], "mining distance used a different candidate tool");
                     return approachedForMining;
                 };
                 HttpServerSystem.Handler = (path, payload) =>
@@ -4375,6 +4823,7 @@ static class RuntimeTests
                         ? "{\"active\":false,\"outcome\":\"removed\"}" : "{\"ok\":true}");
                 };
                 var reached = await Execute(AgentTools.CollectTarget(12, 34, default));
+                Reach.MineItemTest = null;
                 Check(approachedForMining && reached?["outcome"]?.ToString() == "removed", "collection failed to approach with actual tool distance: " + reached);
                 int approaches = 0;
                 Reach.MineTest = (player, _, _) => approaches == 2;
@@ -4425,6 +4874,7 @@ static class RuntimeTests
             }
             finally
             {
+                Reach.MineItemTest = null;
                 Reach.MineTest = null; Game.LocalPlayer.position = beforeRangePosition;
                 Game.LocalPlayer.inventory[6] = new Terraria.Item(); Game.tile[12, 34] = default;
             }
@@ -4582,6 +5032,7 @@ static class RuntimeTests
                 Check(transport.Requests == 1 && firstPage["text"].ToString().Contains("frame=(54,0)")
                     && secondPage["text"].ToString().Contains("frame=(72,0)"),
                     "Wiki response was fetched again or live tile evidence was cached");
+                await WikiSectionsAndPagination();
             }
             finally
             {
@@ -4789,7 +5240,7 @@ static class RuntimeTests
                         { ["task_node"] = "next", ["background"] = true }, default)));
                     Check(scriptConflict["error"]?.ToString() == "action_busy" && scriptConflict["active_handle"]?.ToString() == handle
                         && NativeAgent.Status == "running nav_to" && RecedingNav.Active,
-                        "a rejected background script hid ongoing navigation from its caller or status display");
+                        $"a rejected background script hid ongoing navigation: expected={handle} actual={scriptConflict["active_handle"]} error={scriptConflict["error"]} status={NativeAgent.Status} nav={RecedingNav.Active}");
                 }
                 finally { AgentTools.Plan.Reset(); }
                 Check(query["status"].ToString() == "running" && query["observation"]["hp"].GetValue<int>() == Game.LocalPlayer.statLife,
@@ -5042,8 +5493,11 @@ static class RuntimeTests
     {
         string status = "not_started";
         int started = 0;
-        HttpServerSystem.Handler = (path, _) => path switch
+        int prefetched = 0;
+        HttpServerSystem.Handler = (path, payload) => path switch
         {
+            "/descent_main_route" when JsonNode.Parse(payload)?["prefetch"]?.GetValue<bool>() == true
+                => (++prefetched > 0 ? 200 : 500, "{\"prefetch_status\":\"running\"}"),
             "/descent_main_route" => (200, "{\"found\":true,\"line_kind\":\"main_descent\",\"entrance\":{\"x\":10,\"y\":10},\"line\":[[10,10],[11,10]],\"line_len\":100,\"next_offset\":2}"),
             "/descent_route_status" => (200, new JsonObject { ["status"] = status,
                 ["result"] = status == "ready" ? JsonNode.Parse("{\"line\":[[1,99]],\"treasures\":[{\"x\":1,\"y\":1},{\"x\":2,\"y\":2}]}") : null }.ToJsonString()),
@@ -5052,6 +5506,10 @@ static class RuntimeTests
         };
         try
         {
+            var warm = JsonNode.Parse(await Execute(AgentTools.Execute("descent_route", new JsonObject
+                { ["name"] = "jungle", ["dry"] = true, ["prefetch"] = true }, default)));
+            Check(prefetched == 1 && started == 0 && warm["prefetch_status"].ToString() == "running",
+                "route prefetch waited for the full route or started treasure computation");
             var pending = JsonNode.Parse(await Execute(AgentTools.Execute("descent_route", new JsonObject { ["name"] = "jungle" }, default)));
             Check(started == 1 && pending["treasures_status"].ToString() == "running"
                 && pending["line"][0][0].GetValue<int>() == 10 && pending["next_offset"].GetValue<int>() == 2,
@@ -5142,8 +5600,10 @@ static class RuntimeTests
                         "the idle scheduler invented an action without supporting evidence");
                     continue;
                 }
-                Check(AgentTools.LastContinuation?["status"]?.ToString() == (scenario == "prepared_node" ? "starting" : "dispatched")
-                    && (scenario == "prepared_node" || moved != 0),
+                var continuation = AgentTools.LastContinuation;
+                Check(scenario == "prepared_node"
+                    ? continuation?["task_node"]?.ToString() == "scout" && continuation["started_handle"] is JsonValue
+                    : continuation?["status"]?.ToString() == "dispatched" && moved != 0,
                     "an available fallback was not dispatched on the first update: " + scenario);
                 await PumpUntil(() => moved != 0 || destinations.Count > 1);
                 Check(scenario == "prepared_node" ? destinations.SequenceEqual(new[] { 30, 38 })
@@ -5561,6 +6021,43 @@ static class RuntimeTests
                 string handle = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 20, ["y"] = 34 }, default)["handle"].ToString();
                 ActionTasks.NodeContext.Value = null;
                 await PumpUntil(() => RecedingNav.Active);
+                AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray(), ["loot_chests_in_reach"] = false });
+                var chestObservation = JsonNode.Parse(await Execute(AgentTools.Execute("combat_assess", new JsonObject
+                    { ["passing_chests"] = true, ["radius"] = 60 }, default)));
+                Check(!AgentTools.Watches.LootChestsInReach
+                    && chestObservation?["passing_chests"] is JsonArray candidates
+                    && candidates.Any(chest => chest?["x"]?.GetValue<int>() == 12 && chest?["y"]?.GetValue<int>() == 34)
+                    && Game.chest[0].item[0].stack == 3 && Game.LocalPlayer.chest == -1
+                    && RecedingNav.Active && AgentTools.Actions.ActiveHandle == handle,
+                    "passing chest observation depended on automatic looting or interrupted navigation: " + chestObservation);
+                var origin = Game.LocalPlayer.position;
+                var savedOtherChest = Game.chest[1];
+                var savedApproaches = MazeWand.ResourceApproachTest;
+                var savedInteract = Reach.InteractTest;
+                try
+                {
+                    Game.LocalPlayer.position = new(10 * 16, 29 * 16);
+                    Reach.InteractTest = (_, _, _) => false;
+                    Game.chest[1] = new Terraria.Chest { x = 30, y = 34 };
+                    Game.chest[1].item[0] = new Terraria.Item { type = 999, stack = 1 };
+                    MazeWand.ResourceApproachTest = (_, budget) =>
+                    {
+                        Check(budget > MazeWand.FlatTripH(15), "chest discovery was clipped to the combat radius");
+                        return new() { [(30, 34)] = (0, budget - 1) };
+                    };
+                    var found = JsonNode.Parse(await Execute(AgentTools.Execute("combat_assess", new JsonObject
+                        { ["passing_chests"] = true, ["radius"] = 15 }, default)))["passing_chests"].AsArray();
+                    Check(found.Any(chest => chest["x"]?.GetValue<int>() == 30 && chest["route_cost"]?.GetValue<int>() > 0)
+                        && !found.Any(chest => chest["x"]?.GetValue<int>() == 12),
+                        "chest discovery dropped an accessible farther chest or kept a closer chest without a walking approach");
+                }
+                finally
+                {
+                    Game.LocalPlayer.position = origin;
+                    Game.chest[1] = savedOtherChest;
+                    MazeWand.ResourceApproachTest = savedApproaches;
+                    Reach.InteractTest = savedInteract;
+                }
                 AgentTools.LootPassingChest();
                 Check(opens == 0, "route looting ran without script authorization");
                 AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest"), ["loot_chests_in_reach"] = true });
@@ -6043,7 +6540,66 @@ static class RuntimeTests
         Console.WriteLine("PASS: event delivery and model review preserve movement; explicit pause stops it");
     }
 
-    sealed class WikiFixtureHandler : HttpMessageHandler
+    internal static async Task WikiSectionsAndPagination()
+    {
+        const string recommendation = "Use a ranged weapon that can clear the summoned enemies.";
+        string introduction = new string('a', 5997) + "\U0001F41D";
+        string guide = introduction + "<h3>Weapons</h3>" + recommendation;
+        int sectionRevision = 123;
+        var transport = new WikiFixtureHandler(query =>
+        {
+            if (query.Contains("section=7"))
+            {
+                Check(query.Contains("page=Fixture-long-"), "Wiki section request changed the requested page");
+                return new JsonObject { ["parse"] = new JsonObject
+                    { ["revid"] = sectionRevision, ["text"] = new JsonObject { ["*"] = recommendation } } }.ToJsonString();
+            }
+            return new JsonObject { ["parse"] = new JsonObject { ["title"] = "Guide:Fixture",
+                ["revid"] = 123, ["text"] = new JsonObject { ["*"] = guide },
+                ["sections"] = new JsonArray(
+                    new JsonObject { ["index"] = "7", ["line"] = "<span>Weapons</span>", ["anchor"] = "Weapons" },
+                    new JsonObject { ["index"] = "8", ["line"] = "Duplicate", ["anchor"] = "Duplicate" },
+                    new JsonObject { ["index"] = "9", ["line"] = "Duplicate", ["anchor"] = "Duplicate_2" }) } }.ToJsonString();
+        });
+        using var client = new HttpClient(transport);
+        string title = "Fixture-long-" + Guid.NewGuid().ToString("N");
+        async Task<JsonNode> Read(JsonObject args)
+        {
+            args["title"] = title;
+            return JsonNode.Parse(await Execute(AgentTools.ReadWiki("wiki_page", args, default, client)));
+        }
+        var first = await Read(new JsonObject());
+        Check(first["next_offset"].GetValue<int>() == 6000 && first["text_truncated"].GetValue<bool>()
+            && !first["text"].ToString().Contains(recommendation) && first["sections"][0]["title"].ToString() == "Weapons",
+            "the first page did not expose a later section and a usable pagination cursor");
+        var next = await Read(new JsonObject { ["offset"] = first["next_offset"].DeepClone() });
+        Check(next["text"].ToString().Contains(recommendation) && next["next_offset"] == null && transport.Requests == 1,
+            "Wiki continuation lost the post-limit recommendations or re-fetched the article");
+        var weapons = await Read(new JsonObject { ["section"] = "weapons" });
+        Check(weapons["text"].ToString() == recommendation && weapons["section"]["index"].ToString() == "7"
+            && weapons["url"].ToString().EndsWith("#Weapons") && transport.Requests == 2,
+            "Wiki section request did not return the requested chapter and its provenance");
+        var ambiguous = await Read(new JsonObject { ["section"] = "Duplicate" });
+        var missing = await Read(new JsonObject { ["section"] = "Misspelled" });
+        var invalidOffset = await Read(new JsonObject { ["offset"] = 100000 });
+        Check(ambiguous["error"].ToString() == "wiki_section_ambiguous" && ambiguous["sections"].AsArray().Count == 2
+            && missing["error"].ToString() == "wiki_section_not_found"
+            && invalidOffset["error"].ToString() == "wiki_offset_out_of_range",
+            "Wiki lookup did not report ambiguous, missing or out-of-range requests");
+        var unicode = AgentTools.WikiPage("Fixture", new string('a', 5999) + "\U0001F41D");
+        Check(unicode["next_offset"].GetValue<int>() == 5999, "Wiki pagination split a Unicode character");
+        title += "-updated";
+        sectionRevision = 124;
+        var changed = await Read(new JsonObject { ["section"] = "Weapons" });
+        Check(changed["error"].ToString() == "wiki_revision_changed", "Wiki used section numbering from a different revision");
+        sectionRevision = 123;
+        var retried = await Read(new JsonObject { ["section"] = "Weapons" });
+        Check(retried["text"].ToString() == recommendation && transport.Requests == 6,
+            "a Wiki revision change did not refresh the article and section requests");
+        Console.WriteLine("PASS: wiki sections and pagination recover recommendations beyond the first 6000 characters");
+    }
+
+    sealed class WikiFixtureHandler(Func<string, string> reply = null) : HttpMessageHandler
     {
         internal int Requests;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -6051,7 +6607,8 @@ static class RuntimeTests
             Requests++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"parse":{"text":{"*":"<li>Internal Tile ID: 1 (4)</li>"}}}""")
+                Content = new StringContent(reply?.Invoke(request.RequestUri.Query)
+                    ?? """{"parse":{"text":{"*":"<li>Internal Tile ID: 1 (4)</li>"}}}""")
             });
         }
     }
@@ -6259,6 +6816,19 @@ static class RuntimeTests
         AgentTools.Watches.Reset();
         try
         {
+            var observed = JsonNode.Parse("""{"tick":42,"terrain":{"rows":["###"]},"choice":"reassess"}""").AsObject();
+            AgentTools.Watches.RequestTacticalReview("test", "changed", observed, scriptReview: true);
+            var review = NativeAgent.TakeScriptReviewRequest(false, default)["reviews"][0];
+            var field = "watch_event/" + review["id"];
+            var eventDetail = JsonNode.Parse(await Execute(AgentTools.Execute("get_state",
+                new JsonObject { ["fields"] = new JsonArray(field) }, default)));
+            var note = AgentContext.WorkNote(JsonNode.Parse(await Execute(AgentTools.State(default, false, false, AgentContext.NoteFields()))).AsObject());
+            Check(review["evidence"]["observed"]["terrain"] == null && review["evidence"]["observed"]["tick"].GetValue<int>() == 42
+                && JsonNode.DeepEquals(eventDetail[field]["evidence"]["observed"], observed) && eventDetail["watch"] == null
+                && note["player"]["hp"] != null && note["snapshot_tick"] != null && note["terrain"] == null
+                && note["bag_slot_type_stack_name"].AsArray().All(s => s[1].GetValue<int>() > 0),
+                "work note hid live state or original review evidence");
+            AgentTools.Watches.Reset();
             AgentTools.Watches.Configure(JsonNode.Parse("{\"events\":[\"nearby_chest\"],\"passive_events\":[\"nearby_chest\"]}").AsObject());
             for (int i = 0; i < 240; i++)
                 AgentTools.Watches.Observe(new JsonObject { ["hp"] = 100, ["chests"] = new JsonArray(new JsonObject { ["x"] = i, ["y"] = 2 }) });
@@ -6504,6 +7074,9 @@ static class RuntimeTests
     static async Task TestNavigationTerminalOutcomes()
     {
         var handler = HttpServerSystem.Handler;
+        var reach = Reach.InteractTest;
+        var evasionRevision = typeof(FightCoordinator).GetProperty("EvasionRevision", BindingFlags.Static | BindingFlags.NonPublic);
+        uint beforeEvasion = FightCoordinator.EvasionRevision;
         var position = Game.LocalPlayer.position;
         int heldSlot = Game.LocalPlayer.selectedItem;
         var heldItem = Game.LocalPlayer.inventory[heldSlot];
@@ -6547,10 +7120,70 @@ static class RuntimeTests
             VanillaNavBridge.Enabled = false;
             Game.LocalPlayer.itemAnimation = 3; Game.LocalPlayer.itemTime = 8;
             var stand = AgentTools.Navigate(new JsonObject { ["x"] = 12, ["y"] = 34, ["mode"] = "stand" }, default);
-            Check((await Execute(stand))["done"]?.GetValue<bool>() == true && starts == 2
+            var standResult = await Execute(stand);
+            Check(standResult["done"]?.GetValue<bool>() == true && starts == 2
                 && Game.LocalPlayer.itemAnimation == 3 && Game.LocalPlayer.itemTime == 8
                 && !FightCoordinator.NavigationSnapshotPending, "legacy stand approach waited for an unused native snapshot or interrupted the animation");
+            Check(standResult["arrival"]?["mode"]?.ToString() == "stand"
+                && standResult["arrival"]?["check"]?.ToString() == "stand_position"
+                && standResult["arrival"]?["at_requested_stand"]?.GetValue<bool>() == true
+                && standResult["arrival"]?["at_target_tile"]?.GetValue<bool>() == true,
+                "exact standing did not expose its actual footing");
+            var standMatch = RecedingNav.StandMatchTest;
+            try
+            {
+                var standAboveFeetRow = new JsonObject { ["x"] = 12, ["y"] = 33, ["mode"] = "stand" };
+                RecedingNav.StandMatchTest = (_, x, y) => x == 12 && y == 33;
+                var supported = await Execute(AgentTools.Navigate(standAboveFeetRow, default));
+                Check(supported["done"]?.GetValue<bool>() == true
+                    && supported["arrival"]?["at_requested_stand"]?.GetValue<bool>() == true
+                    && supported["arrival"]?["feet"]?["y"]?.GetValue<int>() == 34
+                    && supported["arrival"]?["at_target_tile"]?.GetValue<bool>() == false,
+                    "valid native standing rewrote the actual feet row or lost its verification");
+                RecedingNav.StandMatchTest = (_, _, _) => false;
+                var shortStand = await Execute(AgentTools.Navigate(standAboveFeetRow, default));
+                Check(shortStand["done"]?.GetValue<bool>() == false && shortStand["status"]?.ToString() == "stopped_short"
+                    && shortStand["arrival"]?["at_requested_stand"]?.GetValue<bool>() == false,
+                    "a nearby but unverified stand advanced the workflow");
+            }
+            finally { RecedingNav.StandMatchTest = standMatch; }
             Game.LocalPlayer.itemAnimation = Game.LocalPlayer.itemTime = 0;
+            var nearby = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 17, ["y"] = 34, ["mode"] = "travel" }, default));
+            Check(nearby["done"]?.GetValue<bool>() == true && nearby["arrival"]?["mode"]?.ToString() == "travel"
+                && nearby["arrival"]?["check"]?.ToString() == "interaction_reach"
+                && nearby["arrival"]?["target"]?["x"]?.GetValue<int>() == 17
+                && nearby["arrival"]?["feet"]?["x"]?.GetValue<int>() == 12
+                && nearby["arrival"]?["distance_tiles"]?.GetValue<int>() == 5
+                && nearby["arrival"]?["at_target_tile"]?.GetValue<bool>() == false,
+                "within-reach navigation hid the difference between its destination and real footing");
+            Game.LocalPlayer.inventory[heldSlot].pick = 35;
+            var toolReach = await Execute(AgentTools.Navigate(new JsonObject
+            { ["x"] = 17, ["y"] = 34, ["mode"] = "use", ["tool_slot"] = heldSlot }, default));
+            Check(toolReach["done"]?.GetValue<bool>() == true && toolReach["arrival"]?["mode"]?.ToString() == "use"
+                && toolReach["arrival"]?["check"]?.ToString() == "tool_reach",
+                "tool-range navigation omitted its effective arrival check");
+            Reach.InteractTest = (player, x, _) => Math.Abs((int)(player.Center.X / 16) - x) <= 5;
+            foreach (bool evaded in new[] { false, true })
+            {
+                Game.LocalPlayer.position = new(192, 544);
+                int recoveryStarts = 0;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/nav_recede") recoveryStarts++;
+                    if (path != "/nav_recede_done") return (200, "{}");
+                    if (recoveryStarts == 1)
+                    {
+                        Game.LocalPlayer.position = new(64, 544);
+                        if (evaded) evasionRevision.SetValue(null, beforeEvasion + 1);
+                    }
+                    else Game.LocalPlayer.position = new(192, 544);
+                    return (200, "{\"done\":true,\"status\":\"done\"}");
+                };
+                var outcome = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 17, ["y"] = 34, ["mode"] = "travel" }, default));
+                Check(outcome["done"].GetValue<bool>() == evaded && recoveryStarts == (evaded ? 2 : 1),
+                    $"evaded={evaded} route starts={recoveryStarts} rev={FightCoordinator.EvasionRevision}: {outcome}");
+            }
+            Reach.InteractTest = reach;
             foreach (string outcome in new[] { "failed", "stopped_short", "done" })
             {
                 AgentTools.Watches.Reset(); AgentTools.Recovery.Reset(); AgentTools.Workflows.Remove(workflow);
@@ -6590,6 +7223,8 @@ static class RuntimeTests
             AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Watches.Reset();
             AgentTools.Workflows.Remove(workflow); HttpServerSystem.Handler = handler; Game.LocalPlayer.position = position;
             VanillaNavBridge.Enabled = false; FightCoordinator.NavigationSnapshotPending = false;
+            Reach.InteractTest = reach;
+            evasionRevision.SetValue(null, beforeEvasion);
             Game.LocalPlayer.inventory[heldSlot] = heldItem;
             Game.LocalPlayer.itemAnimation = animation; Game.LocalPlayer.itemTime = itemTime;
         }
@@ -7019,10 +7654,11 @@ static class RuntimeTests
                 AgentTools.ContinuePreparedNode(default);
                 if (continueSaved || !main || runSibling)
                     await PumpUntil(() => AgentTools.LastContinuation?["status"]?.ToString() is "returned" or "execution_gap");
-                if (runSibling) await PumpUntil(() => starts == 2);
+                if (continueSaved || runSibling) await PumpUntil(() => starts >= 2);
                 Check(starts == (continueSaved || runSibling ? 2 : 1) && AgentTools.Plan.Incomplete
                     && (!runSibling || lastDestination == 20) && (scenario != "main-receipt" || lastDestination == 16),
-                    "handoff skipped the saved script, bypassed review or incorrectly completed the node");
+                    $"handoff mismatch in {scenario}: starts={starts}, last_destination={lastDestination}, "
+                    + $"plan_incomplete={AgentTools.Plan.Incomplete}, continuation={AgentTools.LastContinuation}");
                 Console.WriteLine("TEMPORARY_PROGRESS_HANDOFF scenario=" + scenario + " starts=" + starts + " model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
             }
@@ -7174,9 +7810,11 @@ static class RuntimeTests
                 if (opportunity)
                 {
                     var notice = JsonNode.Parse(await Execute(AgentTools.Execute("script_events", new JsonObject { ["wait_ms"] = 0 }, default)));
-                    Check(notice["events"].AsArray().Any(e => e["kind"]?.ToString() == "nearby_tile")
+                    Check(AgentTools.Watches.Subscribed("nearby_tile")
+                        && notice["events"].AsArray().Count(e => e["key"]?.ToString() == "adjacent-spore") == 1
                         && !AgentTools.Watches.HasScriptReviews,
-                        "prepared navigation consumed or discarded the opportunity notification");
+                        $"prepared navigation changed the opportunity notification ({background}, {tail}): "
+                        + $"reply={notice}, has_reviews={AgentTools.Watches.HasScriptReviews}");
                 }
                 if (tail == "review")
                 {
@@ -7501,7 +8139,7 @@ static class RuntimeTests
                     && !AgentTools.Watches.HasInterrupting, "handoff erased the wrapper failure or retained its blocking notice");
                 Console.WriteLine($"VERIFIED_NODE_HANDOFF ending={ending} handoff_ms={timer.ElapsedMilliseconds} model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
-                var dispatch = (Task)typeof(AgentTools).GetField("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var dispatch = (Task)typeof(AgentTools).GetProperty("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                 await PumpUntil(() => dispatch.IsCompleted); await dispatch;
             }
         }
@@ -7663,7 +8301,16 @@ static class RuntimeTests
             joined += chunk;
         }
         Check(joined == new string('测', 2000), "reply splitting lost text");
+        ModPacket.Sent.Clear();
+        Check(AgentNetwork.RelayAgentReply("能给我点武器吗？", attention: true), "AI attention message was not relayed");
+        using (var reader = new BinaryReader(new MemoryStream(ModPacket.Sent.Single().Data)))
+            Check(reader.ReadByte() == 7 && reader.ReadString() == "能给我点武器吗？", "AI attention message lost its packet type");
         Game.netMode = NetmodeID.Server; Game.dedServ = true;
+        Receive(7, 1, writer => writer.Write("能给我点武器吗？"));
+        var alert = ModPacket.Sent.Last();
+        using (var reader = new BinaryReader(new MemoryStream(alert.Data)))
+            Check(alert.Recipient == 0 && reader.ReadByte() == 8 && reader.ReadString() == "AI[1] 能给我点武器吗？",
+                "AI attention did not return to the owner with its packet type");
         Receive(3, 1, writer => writer.Write("任务完成"));
         var reply = ModPacket.Sent.Last();
         using (var reader = new BinaryReader(new MemoryStream(reply.Data)))

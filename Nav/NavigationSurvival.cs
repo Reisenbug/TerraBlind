@@ -8,16 +8,45 @@ namespace TerraBlind;
 
 public static class NavigationSurvival
 {
-    static int heldSlot = -1, previousSlot = -1, stashedSlot = -1;
-    static bool holdingPlacement, holdingPotion;
-    static int heldType;
-    static int webFallStart;
-    static int gravityPhase, gravityTicks;
-    static float originalGravity;
-    static Point webTarget;
-    static int lavaRedirect;
-    static ulong nextFallCatchSearch;
-    public static int Interventions { get; private set; }
+    sealed class ActorState
+    {
+        public int heldSlot = -1;
+        public int previousSlot = -1;
+        public int stashedSlot = -1;
+        public bool holdingPlacement;
+        public bool holdingPotion;
+        public int heldType;
+        public int webFallStart;
+        public int gravityPhase;
+        public int gravityTicks;
+        public float originalGravity;
+        public Point webTarget;
+        public int lavaRedirect;
+        public ulong nextFallCatchSearch;
+        public int Interventions;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref int heldSlot => ref BotState.heldSlot;
+    static ref int previousSlot => ref BotState.previousSlot;
+    static ref int stashedSlot => ref BotState.stashedSlot;
+    static ref bool holdingPlacement => ref BotState.holdingPlacement;
+    static ref bool holdingPotion => ref BotState.holdingPotion;
+    static ref int heldType => ref BotState.heldType;
+    static ref int webFallStart => ref BotState.webFallStart;
+    static ref int gravityPhase => ref BotState.gravityPhase;
+    static ref int gravityTicks => ref BotState.gravityTicks;
+    static ref float originalGravity => ref BotState.originalGravity;
+    static ref Point webTarget => ref BotState.webTarget;
+    static ref int lavaRedirect => ref BotState.lavaRedirect;
+    static ref ulong nextFallCatchSearch => ref BotState.nextFallCatchSearch;
+    public static int Interventions { get => BotState.Interventions; private set => BotState.Interventions = value; }
+
+    internal static bool OwnsPlacement(Player player, Item item, int x, int y)
+        => holdingPlacement && heldSlot == player.selectedItem && heldType == item.type
+            && webTarget.X == x && webTarget.Y == y;
 
     public static void Reset(Player player)
     {
@@ -100,17 +129,27 @@ public static class NavigationSurvival
         player.controlLeft = lavaRedirect < 0;
     }
 
-    public static bool Apply(Player player)
+    public static bool Apply(Player player) => Apply(player, out _);
+
+    internal static bool Apply(Player player, out bool allowDefense)
     {
-        if (!(RecedingNav.Active || AgentTools.AutonomyActive) || player.dead || Manual.On
+        allowDefense = false;
+        bool autonomous = RecedingNav.Active || AgentTools.AutonomyActive;
+        bool airDuringBossFight = Dodge.Fighting && player.wet;
+        if (!(autonomous || airDuringBossFight || NavigationAirPocket.Recovering) || !player.active || player.dead || Manual.On
             || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All, delegated: true))
         {
             NavigationGrapple.CancelFallCatch(player);
             Reset(player);
-            NavigationAirPocket.Reset(player);
+            NavigationAirPocket.Cancel(player);
             return false;
         }
-        if (NavigationAirPocket.Apply(player)) return true;
+        if (NavigationAirPocket.Apply(player))
+        {
+            allowDefense = NavigationAirPocket.AllowsDefense(player);
+            return true;
+        }
+        if (!autonomous) return false;
         if (NavigationGrapple.TickFallCatch(player, RecedingNav.HazardSnapshot)) return true;
         if (FallSafety.Immune(player))
         {
@@ -137,7 +176,9 @@ public static class NavigationSurvival
         if (heldSlot >= 0 && holdingPlacement && (heldType == ItemID.Cobweb
             ? player.position.Y >= (webTarget.Y + 1) * 16 : player.Bottom.Y > webTarget.Y * 16))
         {
-            DiagLog.Write($"[survival-placement] outcome=missed target=({webTarget.X},{webTarget.Y}) pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##}");
+            var cell = Main.tile[webTarget.X, webTarget.Y];
+            var item = player.inventory[heldSlot];
+            DiagLog.Write($"[survival-placement] outcome=missed target=({webTarget.X},{webTarget.Y}) tile={(cell.HasTile ? cell.TileType : -1)} item={heldType} slot={heldSlot} selected={player.selectedItem} remaining={(item.type == heldType ? item.stack : 0)} release={player.releaseUseItem} animation={player.itemAnimation} item_time={player.itemTime} pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##}");
             Reset(player);
         }
         if (heldSlot >= 0)
@@ -351,7 +392,7 @@ public static class NavigationSurvival
         if (FallSafety.Immune(player) || player.gravDir != 1 || player.AnyExtraJumpUsable()
             || player.itemAnimation > 0 || player.itemTime > 0) return false;
         var projected = ProjectLanding(player, 60);
-        if (projected.Damage <= 0) return false;
+        if (!projected.Landed || projected.Damage <= 0) return false;
         float nextVelocity = System.Math.Min(player.velocity.Y + player.gravity, player.maxFallSpeed);
         float followingVelocity = System.Math.Min(nextVelocity + player.gravity, player.maxFallSpeed);
         int y = (int)System.Math.Ceiling((player.Bottom.Y + nextVelocity + followingVelocity) / 16);
@@ -428,8 +469,9 @@ public static class NavigationSurvival
             velocity.Y += player.gravity * player.gravDir;
             if (velocity.Y * player.gravDir > player.maxFallSpeed)
                 velocity.Y = player.maxFallSpeed * player.gravDir;
+            bool down = player.controlDown;
             var allowed = Collision.TileCollision(position, velocity, player.width, player.height,
-                false, false, (int)player.gravDir);
+                down, down, (int)player.gravDir);
             if (player.gravDir == 1 && (player.waterWalk || player.waterWalk2))
                 allowed = Collision.WaterCollision(position, allowed, player.width, player.height, player.controlDown, false, player.waterWalk);
             position += allowed;
@@ -446,7 +488,10 @@ public static class NavigationSurvival
         Interventions++;
         RecedingNav.InterruptForSurvival();
         ClearControls(player);
-        DiagLog.Write($"[survival] action={action} pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##} fall_start={player.fallStart} target=({webTarget.X},{webTarget.Y})");
+        string input = holdingPlacement
+            ? $" item={heldType} slot={heldSlot} selected={player.selectedItem} remaining={player.inventory[heldSlot].stack} release={player.releaseUseItem} animation={player.itemAnimation} item_time={player.itemTime}"
+            : "";
+        DiagLog.Write($"[survival] action={action} pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##} fall_start={player.fallStart} target=({webTarget.X},{webTarget.Y}){input}");
     }
 
     static void HoldItem(Player player, int slot)

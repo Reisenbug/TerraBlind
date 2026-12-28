@@ -14,12 +14,33 @@ namespace TerraBlind
 	public static class BridgeStart
 	{
 		enum Ph { Idle, Goto, Place, Stand, Verify, Done }
-		static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _tx;
+		    public int _ty;
+		    public int _phaseFrames;
+		    public int _held;
+		    public int _tries;
+		    public (int X, int Y, RecedingNav.Mode Mode)? _navigationGoal;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int _gotoTries;
+		}
 
-		static string _item = "";
-		static int _tx, _ty;
-		static int _phaseFrames, _held, _tries;
-		static (int X, int Y, RecedingNav.Mode Mode)? _navigationGoal;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static ref Ph _ph => ref BotState._ph;
+
+		static ref string _item => ref BotState._item;
+		static ref int _tx => ref BotState._tx;
+		static ref int _ty => ref BotState._ty;
+		static ref int _phaseFrames => ref BotState._phaseFrames;
+		static ref int _held => ref BotState._held;
+		static ref int _tries => ref BotState._tries;
+		static ref (int X, int Y, RecedingNav.Mode Mode)? _navigationGoal => ref BotState._navigationGoal;
 
 		// 站住这么多帧才认。1 秒 -- 短于此的"到了"都可能是路过
 		const int HoldFrames = 60;
@@ -28,8 +49,8 @@ namespace TerraBlind
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
 		internal static bool ReservesMovement => _ph == Ph.Verify || _ph == Ph.Stand && SettleAt.IsRunning;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 		internal static bool ApproachFailed { get; private set; }
 
 		public static bool Start(string item, int tx, int ty, out string why)
@@ -74,7 +95,7 @@ namespace TerraBlind
 			return -1;
 		}
 		const int FootScan = 12;
-		static int _gotoTries;
+		static ref int _gotoTries => ref BotState._gotoTries;
 
 		static bool ReadyToPlace(Player player) => player.velocity == Microsoft.Xna.Framework.Vector2.Zero
 			&& Reach.CanPlace(player, _tx, _ty) && !Predicates.IsLava(_tx, _ty)

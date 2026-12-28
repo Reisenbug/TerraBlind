@@ -14,19 +14,37 @@ namespace TerraBlind
 	public static class HopUp
 	{
 		private enum Ph { Align, Hop, Done }
-		private static Ph _ph = Ph.Done;
-		private static bool _running;
-		private static int _targetCy;     // the row we want to be STANDING on (the surface's own row)
-		private static int _col;          // column to line up under before hopping; int.MinValue = no alignment
-		private static int _frames, _stall, _lastCy;
-		private static bool _wasFalling;  // to detect the moment we land, so a multi-hop can push off again
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Done;
+		    public bool _running;
+		    public int _targetCy;
+		    public int _col;
+		    public int _frames;
+		    public int _stall;
+		    public int _lastCy;
+		    public bool _wasFalling;
+		    public string Outcome = "idle";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+		private static ref bool _running => ref BotState._running;
+		private static ref int _targetCy => ref BotState._targetCy;     // the row we want to be STANDING on (the surface's own row)
+		private static ref int _col => ref BotState._col;          // column to line up under before hopping; int.MinValue = no alignment
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _stall => ref BotState._stall;
+		private static ref int _lastCy => ref BotState._lastCy;
+		private static ref bool _wasFalling => ref BotState._wasFalling;  // to detect the moment we land, so a multi-hop can push off again
 
 		private const int MaxFrames = 300;
 		// 连着这么多帧行号没变 = 跳不上去。一次跳约 20 帧,给两跳的余量
 		private const int StallDig = 45;
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";   // idle running done timeout
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done timeout
 		public static int TargetCy => _targetCy;
 
 		// targetWy = the row of the surface to land on. col (optional) = the column to line the body up under first,

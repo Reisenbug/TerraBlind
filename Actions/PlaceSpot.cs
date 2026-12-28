@@ -97,7 +97,8 @@ namespace TerraBlind
 					{ why = new Blocker(BlockKind.Terrain, x, y, "占位里有东西"); return false; }
 				}
 
-			// 2) 底下要有整齐的支撑。半砖/斜砖撑不住家具,挖掉重放比垫更省事
+			// 原版会尝试所有合法锚点，默认朝向的底部支撑只用于失败诊断。
+			if (TileObject.CanPlace(wx, wy, type, probe.placeStyle, 1, out _, onlyCheck: true)) return true;
 			if (data.AnchorBottom.tileCount > 0)
 			{
 				int ay = y0 + data.Height;
@@ -115,10 +116,26 @@ namespace TerraBlind
 				}
 			}
 
-			// 3) 前两条都过了还是放不下,交给 vanilla 说最终的话
-			if (!TileObject.CanPlace(wx, wy, type, probe.placeStyle, 1, out _, onlyCheck: true))
-			{ why = new Blocker(BlockKind.Hopeless, wx, wy, "vanilla 说放不了"); return false; }
-			return true;
+			var options = new System.Collections.Generic.List<string>();
+			for (int i = 0; i <= data.AlternatesCount; i++)
+			{
+				var variant = TileObjectData.GetTileData(type, probe.placeStyle, i);
+				var anchors = new System.Collections.Generic.List<string>();
+				void Add(string side, Terraria.DataStructures.AnchorData anchor)
+				{
+					if (anchor.tileCount > 0) anchors.Add($"{side}={anchor.type} x{anchor.tileCount}");
+				}
+				Add("below", variant.AnchorBottom);
+				Add("above", variant.AnchorTop);
+				Add("left", variant.AnchorLeft);
+				Add("right", variant.AnchorRight);
+				if (variant.AnchorWall) anchors.Add("background wall");
+				string option = string.Join(" + ", anchors);
+				if (option.Length > 0 && !options.Contains(option)) options.Add(option);
+			}
+			why = new Blocker(BlockKind.Hopeless, wx, wy, "placement rejected" +
+				(options.Count == 0 ? "" : "; anchor options: " + string.Join(" OR ", options)));
+			return false;
 		}
 
 		// 这一格挡不挡得住放置。照抄 vanilla TileObject.CanPlace 里那一行:
@@ -139,7 +156,7 @@ namespace TerraBlind
 		{
 			why = default;
 			if (!Predicates.InBounds(wx, wy)) { why = new Blocker(BlockKind.Hopeless, wx, wy, "越界"); return false; }
-			if (Main.tile[wx, wy].HasTile)
+			if (Blocks(wx, wy))
 			{ why = new Blocker(BlockKind.Terrain, wx, wy, "格子被占"); return false; }
 			// 方块和平台都要贴着东西才放得住。没锚点就造一个
 			if (!MazeWand.PlatformAnchor(wx, wy))

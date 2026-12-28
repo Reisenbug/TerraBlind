@@ -27,6 +27,7 @@ class Program
         Game.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), BindingFlags.Instance | BindingFlags.NonPublic,
             null, new object[] { (ushort)300, (ushort)300 }, null);
         Game.projectile = Enumerable.Range(0, 1000).Select(_ => new Projectile()).ToArray();
+        Game.npc = Enumerable.Range(0, Game.maxNPCs + 1).Select(_ => new NPC()).ToArray();
         var self = new Player { active = true, whoAmI = 0, name = "AI", position = new Vector2(2000, 2000), velocity = new Vector2(0, -2) };
         var target = new Player { active = true, hostile = true, whoAmI = 1, name = "opponent", position = new Vector2(2200, 2000) };
         Game.player[0] = self; Game.player[1] = target; Game.myPlayer = 0;
@@ -63,8 +64,10 @@ class Program
         Check(!GameMovement.Blocked(1, 0, solid, world, Vector2.Zero, snapshot.MovementReserveScale), "PvP retained the large Boss reserve");
         Check(GameMovement.Blocked(1, 0, solid with { Right = 10 }, world, Vector2.Zero, snapshot.MovementReserveScale), "PvP ignored a close wall");
         self.miscEquips[3].type = ItemID.SlimySaddle;
+        self.velocity.Y = -GameMovement.MountEntrySpeed;
         snapshot = sensor.CapturePlayer(self, target, 4, intent, 0);
         Check(snapshot.HasMount && snapshot.AvailableActions.Any(option => option.Intent.VerticalSize == Magnitude.Large), "Equipped mount was not offered");
+        self.velocity.Y = -2;
         Game.tileSolid[TileID.Dirt] = true;
         var edge = new Player { velocity = new Vector2(2, 0), runAcceleration = .2f, runSlowdown = .2f };
         edge.position = new Vector2(1619 - edge.width / 2f, 2400 - edge.height);
@@ -92,6 +95,79 @@ class Program
         edge.controlDown = true;
         GameMovement.PreventHoneyPlatformDrop(edge);
         Check(edge.controlDown, "Normal platform descent was suppressed");
+        var arenaDrop = new DodgeIntent(DodgeDirection.Down, Magnitude.None, Magnitude.Small, false);
+        var lowerPlatform = Game.tile[102, 154];
+        lowerPlatform.HasTile = true; lowerPlatform.TileType = TileID.Platforms;
+        var control = TerraBlind.AgentTools.Control;
+        control.ArenaBottom = 152;
+        var dropDriver = new GameMovement();
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 5 });
+        Check(!edge.controlDown, "Confined dodge dropped toward a landing outside the arena");
+        control.ArenaBottom = 155;
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
+        Check(edge.controlDown, "Confined dodge rejected a lower platform inside the arena");
+        edge.position.Y += 2;
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
+        Check(!edge.controlDown, "Confined dodge kept holding Down after clearing the first platform");
+        edge.position.Y = 154 * 16 - edge.height;
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
+        Check(!edge.controlDown, "The same decision dropped through a second platform");
+        Mount.mounts = new Mount.MountData[MountID.Count];
+        Mount.mounts[MountID.Slime] = new Mount.MountData { heightBoost = 20, buff = BuffID.SlimeMount };
+        Game.worldSurface = 160;
+        var dive = new DodgeIntent(DodgeDirection.Down, Magnitude.None, Magnitude.Large, false);
+        bool DiveOffered() => sensor.CapturePlayer(self, target, 7, intent, 0).AvailableActions.Any(o => o.Intent == dive);
+        self.velocity.Y = -1;
+        self.slowFall = true;
+        Check(!DiveOffered() && !GameMovement.CanMountDive(self), "Saddle dive offered during ascent");
+        var brake = new GameMovement().Apply(self, dive, snapshot with { Sequence = 7 });
+        Check(brake.Applied.VerticalSize == Magnitude.Small && self.controlDown && !self.mount.Active,
+            "A stale dive command should brake ascent without mounting");
+        self.slowFall = false;
+        self.velocity.Y = 5;
+        Check(DiveOffered(), "A clear aerial saddle dive was suppressed inside the arena");
+        var enemy = Game.npc[0];
+        enemy.active = enemy.noTileCollide = true;
+        enemy.width = enemy.height = 40;
+        enemy.position = self.Bottom + new Vector2(18, 0);
+        Check(GameMovement.SlimeBounce(self, self.position, self.height, 0), "Missed a stomp at the edge of the saddle");
+        enemy.immune[self.whoAmI] = 2;
+        Check(!GameMovement.SlimeBounce(self, self.position, self.height, 0), "An immune enemy caused a false bounce");
+        enemy.immune[self.whoAmI] = 0;
+        control.ArenaTop = (self.position.Y - 28) / 16;
+        Check(!DiveOffered(), "A stomp would launch the player above the arena");
+        enemy.active = false;
+        Check(DiveOffered(), "An empty descent was rejected near the ceiling");
+        control.ArenaTop = null;
+        control.ArenaBottom = self.Bottom.Y / 16f + .5f;
+        Check(!DiveOffered(), "Saddle dive exceeded the arena floor");
+        control.ArenaBottom = 155;
+        edge.miscEquips[3].type = ItemID.SlimySaddle;
+        edge.position.Y -= 8;
+        edge.velocity = new Vector2(0, 5);
+        Check(!GameMovement.CanMountDive(edge), "Second vertical step would skip the platform");
+        self.velocity.Y = -2;
+        control.ArenaBottom = null;
+        lowerPlatform.ClearEverything();
+        var rise = new DodgeIntent(DodgeDirection.Up, Magnitude.None, Magnitude.Large, false);
+        var riser = new GameMovement();
+        bool RiseOffered() => sensor.CapturePlayer(self, target, 8, intent, 0).AvailableActions.Any(o => o.Intent == rise);
+        Check(!RiseOffered(), "Slow aerial drift cannot start a saddle rise without a jump, wings or hook");
+        var lost = riser.Apply(self, rise, snapshot with { Sequence = 8 });
+        Check(lost.Reason == "grapple target lost" && lost.Applied == DodgeIntent.Idle && !self.controlHook,
+            "A failed grapple was reported as a completed grapple or a mounted ascent");
+        self.jump = 3;
+        Check(RiseOffered(), "An ongoing jump should prepare a mount without a grapple");
+        var prepare = riser.Apply(self, rise, snapshot with { Sequence = 9 });
+        Check(prepare.Reason == "vertical mount waiting for upward speed" && prepare.Applied.VerticalSize == Magnitude.Small
+            && self.controlJump && !self.controlHook, "Preparing a saddle rise must apply jump alone");
+        self.jump = 0;
+        self.velocity.Y = -GameMovement.MountEntrySpeed;
+        Check(RiseOffered(), "Sufficient upward momentum should permit mounting without a grapple");
+        self.velocity.Y = -2;
+        riser.Release(self);
+        Console.WriteLine("MOUNT_RISE_PASS unavailable=true preparation=true ready=true");
+        Console.WriteLine("ARENA_PLATFORM_DROP_PASS native_tile_collision=true one_platform_per_decision=true");
         for (int y = 124; y <= 130; y++)
         {
             var tile = Game.tile[132, y];
@@ -122,6 +198,71 @@ class Program
         Check(!TerraBlind.PvpTerrain.ValidStance(self, stanceX, stanceY), "removed support accepted for recovery");
         Check(!TerraBlind.PvpTerrain.ValidStance(self, float.NaN, stanceY), "nonfinite recovery coordinate accepted");
         CheckCover(self, target);
+        var policy = TerraBlind.AgentTools.Control;
+        self.position.X = 100 * 16;
+        self.width = 20;
+        self.velocity.X = 3f;
+        self.runSlowdown = .2f;
+        policy.ArenaRight = 102f;
+        Check(GameMovement.BrakeAtArenaEdge(self) && self.controlLeft && !self.controlRight,
+            "the arena boundary ignored momentum before the player crossed it");
+        self.position.X += 32;
+        Check(!GameMovement.BrakeAtArenaEdge(self), "the boundary brake took over from out-of-bounds recovery");
+        policy.ArenaRight = null;
+        self.position = new Vector2(1600, 2000);
+        self.velocity = new Vector2(0, -2);
+        self.gravity = .4f;
+        self.gravDir = 1;
+        Player.jumpHeight = 15;
+        Player.jumpSpeed = 5.01f;
+        self.jump = 1;
+        policy.ArenaTop = (self.position.Y - 8) / 16;
+        var partial = new GameMovement().Apply(self, intent, snapshot);
+        Check(self.controlRight && !self.controlJump && partial.Applied.Direction == DodgeDirection.Right,
+            "the upper boundary canceled the legal horizontal part of a diagonal dodge");
+        policy.ArenaTop = (self.position.Y - 40) / 16;
+        Check(sensor.CapturePlayer(self, target, 2, DodgeIntent.Idle, 0).AvailableActions.Any(o => o.Intent == intent),
+            "a nearly complete jump was charged a second full jump at the arena ceiling");
+        self.velocity.Y = 0;
+        Check(!sensor.CapturePlayer(self, target, 3, DodgeIntent.Idle, 0).AvailableActions.Any(o => o.Intent == intent),
+            "an entire jump cannot fit in the same remaining space");
+        policy.ArenaTop = (self.position.Y - 118) / 16;
+        var room = sensor.CapturePlayer(self, target, 4, DodgeIntent.Idle, 0);
+        Check(room.AvailableActions.Any(o => o.Intent == intent) && new GameMovement().Apply(self, intent, room).Applied == intent,
+            "a legal jump was lost between planning and execution");
+        policy.ArenaTop = (self.position.Y + 64) / 16;
+        Check(GameMovement.ArenaOffset(self, self.position) == new Vector2(0, 64), "Wrong direction above the arena");
+        self.velocity.Y = 2;
+        self.slowFall = true;
+        var back = new DodgeIntent(DodgeDirection.DownRight, Magnitude.Small, Magnitude.Small, false);
+        var reentry = new GameMovement().Apply(self, back, snapshot);
+        Check(self.controlDown && self.controlRight && reentry.Applied == back, "Returning must permit lateral dodging with featherfall suppressed");
+        self.velocity.Y = -2;
+        var evade = new GameMovement().Apply(self, intent, snapshot);
+        Check(self.controlRight && self.controlJump && !self.controlDown && evade.Applied == intent,
+            "An escape from incoming contact must be able to briefly move away from the arena");
+        policy.ArenaTop = null;
+        Console.WriteLine("ARENA_RECOVERY_PASS stomp=true steer=true");
+        Game.dedServ = true;
+        Game.dust = Enumerable.Range(0, Game.maxDust + 1).Select(_ => new Dust()).ToArray();
+        self.buffImmune[BuffID.SlimeMount] = true;
+        self.velocity.Y = 3.34f;
+        self.miscEquips[3].type = ItemID.SlimySaddle;
+        var rider = new GameMovement();
+        rider.Apply(self, dive, snapshot with { Sequence = 247 });
+        Check(self.mount.Active, "Downward movement did not mount the saddle");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 248) == dive, "One idle reply cancelled the dive");
+        self.position.Y += 12;
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 248) == dive, "Repeated frames counted as new decisions");
+        Check(rider.ContinueMount(self, dive, 249) == null, "An explicit dive was overridden");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 250) == dive, "Resuming the dive did not reset release");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 251) == null, "Two idle replies failed to release");
+        Check(rider.ContinueMount(self, intent, 252) == null, "Mount overrode a reversal");
+        Check(rider.ContinueMount(self, back with { Dash = true }, 253) == null, "Mount overrode a dash");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 254) == dive, "A brief pause did not coast");
+        self.position.Y += 42;
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 254) == null, "A delayed reply prolonged the dive");
+        Console.WriteLine("MOUNT_RELEASE_PASS brake=true coasting=true reversal=true dash=true");
         Console.WriteLine("PVP_PORT_CHECKS_COMPLETE real_engine_objects=true gameplay_loop=false");
     }
 
@@ -134,7 +275,7 @@ class Program
         var snapshot = sensor.CapturePlayer(self, target, 5, DodgeIntent.Idle, 0);
         var swing = snapshot.AvailableActions.Single(option => option.Intent.Direction == DodgeDirection.Right
             && option.Intent.HorizontalSize == Magnitude.Medium);
-        var driver = new GameMovement { CommitGrapple = true };
+        var driver = new GameMovement();
         var tick = typeof(Game).GetField("_gameUpdateCount", BindingFlags.NonPublic | BindingFlags.Static);
         tick.SetValue(null, 100u);
         driver.Apply(self, swing.Intent, snapshot);
@@ -154,10 +295,18 @@ class Program
         tick.SetValue(null, 104u);
         driver.Apply(self, DodgeIntent.Idle, snapshot);
         Check(self.controlJump, "a latched grapple could not be released for movement");
+        driver.Release(self);
+        self.controlJump = self.releaseJump = false;
+        driver.Apply(self, swing.Intent, snapshot);
+        Check(!self.controlJump, "manual grapple was taken over");
+        driver.Apply(self, DodgeIntent.Idle, snapshot, recoverAttachment: true);
+        Check(!self.controlJump, "an idle bot detached without a movement request");
+        driver.Apply(self, swing.Intent, snapshot, recoverAttachment: true);
+        Check(self.controlJump && self.releaseJump && !self.controlHook, "bot remained pinned after controller handoff");
         self.grapCount = 0; hook.active = false;
 
         tick.SetValue(null, 110u);
-        var vanished = new GameMovement { CommitGrapple = true };
+        var vanished = new GameMovement();
         for (int y = 124; y <= 130; y++) { var tile = Game.tile[132, y]; tile.HasTile = false; }
         vanished.Apply(self, swing.Intent, snapshot);
         Check(!self.controlHook && !vanished.GrappleActive, "grapple fired at an anchor that was removed");
@@ -181,6 +330,22 @@ class Program
         var block = Game.tile[123, y]; block.HasTile = true; block.TileType = TileID.Dirt;
         Check(!TerraBlind.PvpTerrain.DirectShotClear(self.Center, target.Center), "verified cover cell did not close the direct shot");
         Check(TerraBlind.PvpTerrain.WalkProbe(self, -1).HasValue, "covered stance had no verified retreat");
+        foreach (var (attacker, defender) in new[] { (self, target), (target, self) })
+        {
+            var angle = TerraBlind.PvpTerrain.NearestFiringAngle(attacker, defender);
+            Check(angle is Vector2 point && TerraBlind.PvpTerrain.DirectShotClear(point, defender.Center)
+                && !Collision.SolidCollision(point - attacker.Size * .5f, attacker.width, attacker.height),
+                "blocked or occupied firing angle proposed after swapping sides");
+        }
+    }
+}
+
+namespace TerraBlind.JevariaCombat
+{
+    internal static class ProjectileMotion
+    {
+        internal static bool IsBeam(Projectile shot) => false;
+        internal static Vector2 Velocity(Projectile shot) => shot.velocity * shot.MaxUpdates;
     }
 }
 
@@ -190,12 +355,29 @@ namespace TerraBlind
     public enum ControlBehavior { Dodge, Navigation }
     public sealed class TestControl
     {
-        public bool HasSpatial(ControlBehavior behavior) => false;
+        public float? ArenaRight;
+        public float? ArenaBottom;
+        public float? ArenaTop;
+        public System.Collections.Generic.IEnumerable<(int X, int Y, int Width, int Height)> Confinements(ControlBehavior behavior)
+        {
+            if (HasSpatial(behavior)) yield return (0, (int)(ArenaTop ?? 0), (int)(ArenaRight ?? 300), (int)(ArenaBottom ?? 300) - (int)(ArenaTop ?? 0));
+        }
+        public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue || ArenaBottom.HasValue || ArenaTop.HasValue;
         public bool ForbiddenAt(ControlBehavior behavior, int x, int y) => false;
         public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height,
-            (float X, float Y) returningFrom) => true;
+            (float X, float Y)? returningFrom = null) => (ArenaRight is not float right || x + width <= right)
+                && (ArenaBottom is not float bottom || y + height <= bottom) && (ArenaTop is not float top || y >= top);
     }
     public static class AgentTools { public static TestControl Control { get; } = new(); }
+    internal static class NavigationGrapple
+    {
+        internal static Point? HookContact(Vector2 center) => throw new NotSupportedException("Run the engine grapple probe.");
+    }
+    internal static class DecisionFacts
+    {
+        internal static int FramesUntilContact(Vector2 offset, Vector2 velocity, Vector2 halfSize, int horizon)
+            => throw new NotSupportedException("Run the engine grapple probe.");
+    }
     public static class ActExecutor
     {
         public static int OriginCx(Player player) => (int)(player.Center.X / 16);

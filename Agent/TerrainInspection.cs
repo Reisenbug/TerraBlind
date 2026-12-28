@@ -12,6 +12,130 @@ namespace TerraBlind;
 
 public static class TerrainInspection
 {
+    internal static IEnumerable<Rectangle> CoverOccupants()
+    {
+        foreach (var player in Main.player)
+            if (player is { active: true, dead: false }) yield return player.Hitbox;
+        foreach (var npc in Main.npc)
+            if (npc is { active: true, life: > 0 }) yield return npc.Hitbox;
+    }
+
+    internal static bool CoverCellOccupied(IEnumerable<Rectangle> occupants, int x, int y)
+    {
+        var cell = new Rectangle(x * 16, y * 16, 16, 16);
+        return occupants.Any(actor => actor.Intersects(cell));
+    }
+
+    internal static JsonArray CoverDecisionOptions(JsonArray candidates, JsonObject scene)
+    {
+        const int horizon = 60;
+        if (candidates.Count == 0) return candidates;
+        var player = scene["player"];
+        var size = player["size_pixels"];
+        var start = new Vector2(Number(player["pos"], "x"), Number(player["pos"], "y")) / 16;
+        var end = start + new Vector2(size["width"].GetValue<int>(), size["height"].GetValue<int>()) / 16;
+        var center = (start + end) / 2;
+        var playerVelocity = player["velocity"] is JsonNode v
+            ? new Vector2(Number(v, "x"), Number(v, "y")) / 16 : Vector2.Zero;
+        int firstUseTicks = 1 + Math.Max(0, Main.LocalPlayer.itemTime);
+        var ranged = scene["targets"].AsArray()
+            .Where(n => n["ranged_attack"] != null || n["observed_behavior"]?["confirmed_hit_projectile_type"] != null)
+            .Select(n => (Id: n["who"].GetValue<int>(), Point: PointOf(n)))
+            .Where(enemy => ClearLine(enemy.Point, center)).ToArray();
+        var shots = scene["projectiles"].AsArray().Where(p => p["tile_collision"]?.GetValue<bool>() == true)
+            .Select(p =>
+            {
+                var origin = PointOf(p);
+                var velocity = new Vector2(Number(p, "vx_pixels_per_tick"), Number(p, "vy_pixels_per_tick")) / 16;
+                var half = new Vector2(Number(p, "width_tiles"), Number(p, "height_tiles")) / 2;
+                var hit = RayEntry(origin, velocity - playerVelocity, start - half, end + half, horizon);
+                return (Source: p, Origin: origin, Velocity: velocity, Half: half, Hit: hit);
+            }).Where(p => float.IsFinite(p.Hit) && ClearLine(p.Origin, p.Origin + p.Velocity * p.Hit)).ToArray();
+        var distinct = candidates.AsArray().OfType<JsonObject>().GroupBy(Geometry)
+            .Select(group => group.MinBy(c => c["estimated_use_ticks"].GetValue<int>()));
+        var ranked = distinct.Select(cover =>
+        {
+            var action = cover["action"];
+            var cells = action == null
+                ? cover["cells"].AsArray().Select(p => new Vector2(p[0].GetValue<int>(), p[1].GetValue<int>())).ToArray()
+                : Enumerable.Range(0, cover["cost"].GetValue<int>()).Select(i =>
+                    new Vector2(action["x"].GetValue<int>(), action["y"].GetValue<int>() + i * action["step_y"].GetValue<int>())).ToArray();
+            var lines = new JsonArray(ranged.Where(enemy => cells.Any(cell =>
+                float.IsFinite(RayEntry(enemy.Point, center - enemy.Point, cell, cell + Vector2.One, 1))))
+                .Select(enemy => (JsonNode)JsonValue.Create(enemy.Id)).ToArray());
+            var intercepted = new JsonArray();
+            int useTicks = cover["estimated_use_ticks"].GetValue<int>() / cells.Length;
+            foreach (var shot in shots)
+            {
+                float wall = float.PositiveInfinity;
+                int readyTicks = 0;
+                for (int i = 0; i < cells.Length; i++)
+                {
+                    var cell = cells[i];
+                    float contact = RayEntry(shot.Origin, shot.Velocity,
+                        cell - shot.Half, cell + Vector2.One + shot.Half, shot.Hit);
+                    int ready = firstUseTicks + i * useTicks;
+                    if (ready >= contact || contact >= wall) continue;
+                    wall = contact;
+                    readyTicks = ready;
+                }
+                if (!float.IsFinite(wall)) continue;
+                intercepted.Add(new JsonObject { ["type"] = shot.Source["type"].DeepClone(),
+                    ["wall_contact_ticks"] = (int)wall, ["player_contact_ticks"] = (int)shot.Hit,
+                    ["estimated_cell_ready_ticks"] = readyTicks,
+                    ["damage"] = shot.Source["estimated_player_damage"].DeepClone() });
+            }
+            cover["cover_geometry"] = new JsonObject { ["ranged_lines"] = lines, ["incoming_shots"] = intercepted };
+            return (Option: cover, Shots: intercepted.Count, Lines: lines.Count);
+        }).OrderByDescending(c => c.Shots).ThenByDescending(c => c.Lines)
+            .ThenByDescending(c => c.Option["kind"] != null)
+            .ThenBy(c => c.Option["estimated_use_ticks"].GetValue<int>())
+            .Take(63).Select(c => (JsonNode)c.Option).ToArray();
+        candidates.Clear();
+        return new JsonArray(ranked);
+
+        static Vector2 PointOf(JsonNode point) => new(Number(point, "x"), Number(point, "y"));
+        static float Number(JsonNode point, string key) => point[key].GetValue<float>();
+        static bool ClearLine(Vector2 from, Vector2 to) => Collision.CanHitLine(from * 16, 1, 1, to * 16, 1, 1);
+        static string Geometry(JsonObject cover) => cover["action"] is JsonNode a
+            ? $"{a["x"]}:{a["y"]}:{a["n"]}:{a["step_y"]}"
+            : $"{cover["kind"]}:{cover["target"]}:{cover["cells"].ToJsonString()}";
+    }
+
+    internal static float RayEntry(Vector2 start, Vector2 velocity, Vector2 low, Vector2 high, float until)
+    {
+        float enter = 0;
+        return Clip(start.X, velocity.X, low.X, high.X, ref enter, ref until)
+            && Clip(start.Y, velocity.Y, low.Y, high.Y, ref enter, ref until) ? enter : float.PositiveInfinity;
+
+        static bool Clip(float origin, float velocity, float low, float high, ref float enter, ref float exit)
+        {
+            if (velocity == 0) return origin >= low && origin <= high;
+            float a = (low - origin) / velocity, b = (high - origin) / velocity;
+            enter = Math.Max(enter, Math.Min(a, b));
+            exit = Math.Min(exit, Math.Max(a, b));
+            return enter <= exit;
+        }
+    }
+
+    internal static int FirstContactFrame(Vector2 playerCenter, Vector2 combinedHalfSize,
+        Vector2 enemyCenter, Vector2 enemyVelocity, IEnumerable<Vector2> playerPath, int immuneFrames)
+    {
+        int frame = 0;
+        var relative = playerCenter - enemyCenter;
+        foreach (var position in playerPath)
+        {
+            var next = position - (enemyCenter + enemyVelocity * ++frame);
+            if (frame > immuneFrames)
+            {
+                float entry = RayEntry(relative, next - relative, -combinedHalfSize, combinedHalfSize, 1);
+                if (float.IsFinite(entry)) return frame;
+            }
+            relative = next;
+        }
+        return 0;
+    }
+
     internal static JsonObject MovementExposure(JsonObject scene, JsonObject movement)
     {
         var player = scene["player"];
@@ -59,11 +183,12 @@ public static class TerrainInspection
             or WallID.CrimsonSandstone or WallID.CrimsonHardenedSand
             or WallID.HallowSandstone or WallID.HallowHardenedSand;
 
-    internal static JsonObject DestinationSandRisk(int x, int y)
+    internal static JsonObject DestinationSandRisk(int x, int y, bool following = false)
     {
         if (!WorldGen.InWorld(x, y, 1)) return null;
         bool desert = y >= Main.worldSurface && UndergroundDesertWall(x, y);
         int falling = 0, tallest = 0;
+        bool overhead = false;
         for (int col = Math.Max(1, x - 4); col <= Math.Min(Main.maxTilesX - 2, x + 4); col++)
         {
             int column = 0;
@@ -72,6 +197,7 @@ public static class TerrainInspection
                 var tile = Main.tile[col, row];
                 if (tile.HasUnactuatedTile && TileID.Sets.Falling[tile.TileType])
                 {
+                    if (col == x && row <= y || Math.Abs(col - x) == 1 && row <= y - 2) overhead = true;
                     falling++;
                     tallest = Math.Max(tallest, ++column);
                 }
@@ -79,6 +205,7 @@ public static class TerrainInspection
             }
         }
         bool dense = falling >= 12 && tallest >= 3;
+        if (following && !desert && !overhead && y < Main.worldSurface) return null;
         return desert || dense ? new JsonObject { ["underground_desert"] = desert,
             ["nearby_falling_tiles"] = falling, ["tallest_falling_column"] = tallest,
             ["dense_falling_terrain"] = dense } : null;
@@ -108,10 +235,17 @@ public static class TerrainInspection
         var sampled = new HashSet<(int, int)>();
         var approachCells = new HashSet<(int, int)>();
         double halfWidth = player.width / 32.0, halfHeight = player.height / 32.0;
+        bool needsAir = !player.gills && !player.accMerman;
+        bool submergedCorridor = false;
         int steps = Math.Max(1, (int)Math.Ceiling(approach * 2));
         for (int step = 0; step <= steps; step++)
         {
             double cx = sx + (tx - sx) * step / steps, cy = sy + (ty - sy) * step / steps;
+            if (needsAir && !submergedCorridor)
+            {
+                var sample = new Vector2((float)((cx - halfWidth) * 16), (float)((cy - halfHeight) * 16));
+                submergedCorridor = Collision.DrownCollision(sample, player.width, player.height, player.gravDir);
+            }
             for (int ix = (int)Math.Floor(cx - halfWidth); ix <= (int)Math.Floor(cx + halfWidth - 0.001); ix++)
                 for (int iy = (int)Math.Floor(cy - halfHeight); iy <= (int)Math.Floor(cy + halfHeight - 0.001); iy++)
                     if (ix >= 1 && iy >= 1 && ix < Main.maxTilesX - 1 && iy < Main.maxTilesY - 1)
@@ -178,9 +312,10 @@ public static class TerrainInspection
         return new JsonObject { ["ok"] = true, ["tick"] = (long)Main.GameUpdateCount, ["elapsed_ms"] = clock.Elapsed.TotalMilliseconds,
             ["target"] = targetState,
             ["approach_direct_distance"] = approach, ["direct_corridor_solid_cells"] = solids,
+            ["direct_corridor_needs_air"] = submergedCorridor,
             ["hazards"] = hazards, ["liquids"] = liquids, ["sampled_cells"] = sampled.Count, ["route_relation"] = relation,
             ["reachable"] = null, ["travel_time_ms"] = null, ["required_mining_cells"] = null,
-            ["limitations"] = "只检查当前方块、直线人物扫掠范围及目标周边4格。liquids报告种类及0..255水量，不等于危险判定；未判断头部浸没、呼吸余量、停留时长或液体对当前装备的影响。附近有水不等于必须涉水或溺水。挡路格数不是必挖数量；未模拟跳跃、落差、绕路、敌人、射出的机关或返程，不证明安全可达。由Agent/JS决定接近、跳过或进一步调查。" };
+            ["limitations"] = "只检查当前方块、直线人物扫掠范围及目标周边4格。direct_corridor_needs_air表示采样到头部浸没且角色无法水下呼吸。liquids报告种类及0..255水量。未估算呼吸余量或停留时长；挡路格数不是必挖数量；未模拟跳跃、落差、绕路、敌人、射出的机关或返程，不证明安全可达。由Agent/JS决定接近、跳过或进一步调查。" };
     }
 
     internal static JsonObject BlockRegion(int x, int y, int width, int height)
@@ -240,13 +375,15 @@ public static class TerrainInspection
             ["trap_tiles"] = hazards, ["detail"] = "附近存在机关，导航已停止；这不证明所有离开方向都危险。用inspect_terrain检查，选择绕行、拆除或换目标。若决定接受这些已观察机关的风险，可将其x/y/type/frame_x/frame_y放入本次nav_to的accepted_traps；只影响此次导航的附近机关检查，不关闭其他安全检查。不要原样重试或挖落头顶巨石。" };
     }
 
-    public static JsonObject Read(int radius)
+    public static JsonObject Read(int radius) => Read(radius, Main.LocalPlayer);
+
+    internal static JsonObject Read(int radius, Player player, int reachX = 0)
     {
         if (radius is < 2 or > 12) throw new ArgumentException("radius须2..12格。");
-        var player = Main.LocalPlayer;
         int cx = (int)player.Center.X / 16, cy = (int)player.Center.Y / 16;
-        int left = Math.Max(1, cx - radius), top = Math.Max(1, cy - radius);
-        int right = Math.Min(Main.maxTilesX - 2, cx + radius), bottom = Math.Min(Main.maxTilesY - 2, cy + radius);
+        reachX = Math.Clamp(reachX, -60, 60);
+        int left = Math.Max(1, cx + Math.Min(-radius, reachX)), top = Math.Max(1, cy - radius);
+        int right = Math.Min(Main.maxTilesX - 2, cx + Math.Max(radius, reachX)), bottom = Math.Min(Main.maxTilesY - 2, cy + radius);
         int bodyLeft = (int)Math.Floor(player.position.X / 16), bodyTop = (int)Math.Floor(player.position.Y / 16);
         int bodyRight = (int)Math.Floor((player.position.X + player.width - 1) / 16);
         int bodyBottom = (int)Math.Floor((player.position.Y + player.height - 1) / 16);

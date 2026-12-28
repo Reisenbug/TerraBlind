@@ -10,6 +10,26 @@ static class TaskPlanTests
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
     static JsonObject Parse(string text) => JsonNode.Parse(text).AsObject();
 
+    static void VerifyDistanceOption()
+    {
+        var bot = new Player { HasAmmunition = false };
+        var weapon = bot.inventory[0] = new Item { type = 1, stack = 1, shoot = 1199, damage = 8 };
+        ContentSamples.ProjectilesByType.Add(weapon.shoot, new Projectile { aiStyle = ProjAIStyleID.ShortSword });
+        try
+        {
+            Check(!CombatLoadout.HasDistanceOption(bot), "a stabbing projectile counted as ranged support");
+            ContentSamples.ProjectilesByType[weapon.shoot].aiStyle = 1;
+            weapon.useAmmo = 1;
+            Check(!CombatLoadout.HasDistanceOption(bot), "an empty weapon counted as ranged support");
+            bot.HasAmmunition = true;
+            Check(CombatLoadout.HasDistanceOption(bot), "a loaded weapon still triggered gear review");
+            weapon.pick = 10;
+            Check(!CombatLoadout.HasDistanceOption(bot), "a tool counted as ranged support");
+        }
+        finally { ContentSamples.ProjectilesByType.Remove(weapon.shoot); }
+        Console.WriteLine("PASS: team gear check distinguishes stabbing, tools, empty and loaded weapons");
+    }
+
     static void VerifyPreparation()
     {
         foreach (string code in new[] { "return tool('script_program',{operation:'get',name:'use_life_crystals'});",
@@ -66,16 +86,223 @@ static class TaskPlanTests
         Console.WriteLine("PASS: preparation coverage identifies query-only successors, preserves dynamic actions and checks current completion evidence");
     }
 
+    static void VerifyDraftConditions()
+    {
+        var plan = new AgentTaskPlan();
+        var request = Parse("""
+            {"goal":"explore and prepare equipment","mode":"dag","steps":[
+             {"id":"explore","description":"reach the cave","script":"return tool('nav_to',{x:1,y:2});",
+              "on_failure":"return tool('nav_to',{x:2,y:3});","conditions":[{"kind":"permanent_health","count":120}]},
+             {"id":"gear","description":"pick suitable gear after research","depends_on":["explore"],"conditions":[]}]}
+            """);
+        var initial = plan.Create(request, _ => 100, requireActionPolicy: true);
+        Check(initial["ready_steps"].ToJsonString() == "[\"explore\"]"
+            && plan.PreparationNodes("explore", _ => 100).ToJsonString() == "[\"gear\"]",
+            "a draft successor delayed the executable root or was hidden from parallel preparation");
+        Check(plan.Advance("explore", _ => 120)["verified"].GetValue<bool>(), "root did not verify");
+        var restored = new AgentTaskPlan();
+        restored.RestoreDag(plan.Snapshot(), _ => 120);
+        Check(restored.NeedsPreparation("gear", _ => 120) && !restored.Advance("gear", _ => 120)["verified"].GetValue<bool>()
+            && !restored.VerifyFinal(_ => 120)["verified"].GetValue<bool>(), "draft verified without conditions after restore");
+        try { restored.Script("gear"); throw new Exception("draft executed without conditions"); }
+        catch (InvalidOperationException) { }
+        var patch = Parse("""
+            {"reason":"publish researched gear","nodes":[{"id":"gear","conditions":[{"kind":"item","type":191,"count":1}],
+             "script":"return tool('gather',{targets:[{item_type:191,count:1}]});",
+             "on_failure":"return tool('get_state');"}]}
+            """);
+        patch["expected_revision"] = restored.Revision;
+        restored.Revise(patch, _ => 0);
+        Check(!restored.NeedsPreparation("gear", _ => 0) && restored.Script("gear")["code"] != null
+            && restored.PreparationNodes("gear", _ => 0).ToJsonString() == "[\"gear\"]"
+            && !restored.Advance("gear", _ => 0)["verified"].GetValue<bool>(),
+            "publishing the primary should allow execution, expose missing recovery and retain the verification gate");
+        var recovery = Parse("""
+            {"reason":"prepare recovery separately","nodes":[{"id":"gear","on_failure":"return tool('nav_to',{x:2,y:3});"}]}
+            """);
+        recovery["expected_revision"] = restored.Revision;
+        restored.Revise(recovery, _ => 0);
+        Check(!restored.NeedsPreparation("gear", _ => 0) && restored.Script("gear")["code"] != null
+            && restored.Advance("gear", _ => 1)["verified"].GetValue<bool>()
+            && restored.VerifyFinal(_ => 1)["verified"].GetValue<bool>(), "a sealed draft could not execute and verify its actual conditions");
+        Console.WriteLine("PASS: a draft can publish its primary and verification before adding recovery");
+    }
+
+    static void VerifyTravelPreferences()
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory("tb-travel-");
+        try
+        {
+            var bot = new Player();
+            BotSettings.Attach(bot, folder.FullName);
+            var settings = BotSettings.For(bot);
+            Check(settings.UpdateTravel("forbid", "trip_join") && settings.NoRecall && settings.Rejoin == true,
+                "trip order not applied");
+            settings.EndTrip();
+            Check(!settings.NoRecall && settings.Rejoin == null, "trip order persisted after stop");
+            Check(settings.UpdateTravel("never", "always"), "persistent travel preference write failed");
+            settings.UpdateTravel("allow_once", "trip_walk");
+            Check(!settings.NoRecall && settings.Rejoin == false, "temporary override ignored");
+            var loaded = new Player();
+            BotSettings.Attach(loaded, folder.FullName);
+            var saved = BotSettings.For(loaded);
+            Check(saved.NoRecall && saved.Rejoin == true, "persistent preference lost across character reload");
+            using (new HostedAgentContext(loaded))
+                Check(!AgentTools.AllowTaskRecall, "saved preference did not reach recall control");
+            using (new HostedAgentContext(bot))
+                Check(AgentTools.AllowTaskRecall, "another bot's order leaked into this one");
+            saved.UpdateTravel("allow", "reset");
+            BotSettings.Attach(loaded, folder.FullName);
+            Check(!BotSettings.For(loaded).NoRecall && BotSettings.For(loaded).Rejoin == null, "cleared rules came back");
+            Check(NativeAgent.RespawnOrder("human", "join", true) == null
+                && NativeAgent.RespawnOrder("none", "walk", false) == null
+                && NativeAgent.RespawnOrder("bot", "join", false) == "trip_join"
+                && NativeAgent.RespawnOrder("bot", "join", true) == "always", "wrong death subject or scope");
+            var session = new NativeAgent();
+            int joins = 0;
+            bool Tick(bool dead, bool ready = true, bool blocked = false, bool safe = true) =>
+                session.TryOrderedReunion(true, dead, blocked, ready, () => { joins++; return safe; });
+            Check(!Tick(false) && !Tick(true) && !Tick(false, false) && joins == 0, "premature respawn teleport");
+            Check(!Tick(false, safe: false) && Tick(false) && !Tick(false) && joins == 2, "unsafe arrival consumed or duplicated reunion");
+            Check(!Tick(true) && !Tick(false, blocked: true) && !Tick(false) && joins == 2, "blocked reunion fired late");
+            Check(NativeAgent.ResolveReaction("request", "follow_player", "continue_follow", coordination: "guide") == "agent",
+                "lead request restarted following");
+            Check(NativeAgent.HandBackLead("follow", "request", "direct", "agent", "unchanged")
+                && NativeAgent.HandBackLead("follow", "request", "direct", "replace_with_follow_player", "walk")
+                && !NativeAgent.HandBackLead("follow", "request", "ordered", "agent", "unchanged")
+                && !NativeAgent.HandBackLead("follow", "question", "direct", "agent", "unchanged")
+                && !NativeAgent.HandBackLead("follow", "request", "direct", "teleport_to_player", "allow")
+                && !NativeAgent.HandBackLead("guide", "request", "direct", "agent", "unchanged"),
+                "changing lead must be immediate and explicit");
+            Console.WriteLine("PASS: travel rules reload by bot, trip override, clearing, guide and single safe reunion");
+        }
+        finally { folder.Delete(true); }
+    }
+
+    static void VerifyChatContinuation()
+    {
+        Check(NativeAgent.ResolveReaction("request", "agent", null, "direct", "walk", "wait", 0.26) == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", null, "direct", "walk", "wait") == "agent"
+            && NativeAgent.ResolveReaction("request", "pause", null, "direct", "unchanged", "wait", 0.26) == "pause",
+            "a weak wait guess must not turn a movement correction into a pause");
+        Check(NativeAgent.ResolveReaction("chat", "agent", "other", "direct", "unchanged", "wait", 0.9) == "pause"
+            && NativeAgent.ResolveReaction("contribution", "agent", null, "direct", "unchanged", "wait", 0.9) == "pause"
+            && NativeAgent.ResolveReaction("request", "pause", null, "direct", "unchanged", "unchanged") == "pause"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow", "direct", "unchanged", "wait") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", null, "direct", "allow", "wait") == "teleport_to_player"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", null, "ordered", "allow", "unchanged") == "agent"
+            && NativeAgent.ResolveReaction("request", "pause", null, "ordered", "unchanged", "unchanged") == "agent"
+            && NativeAgent.ResolveReaction("contribution", "agent", null, "ordered", "unchanged", "wait", 0.9) == "pause"
+            && NativeAgent.ResolveReaction("question", "agent", null, "direct", "unchanged", "wait") == "agent",
+            "urgent teammate corrections must pause without stealing direct movement or bypassing prerequisites");
+        var harvest = NativeAgent.TeamEvidence("run_script",
+            """{"input_effects":true,"tool_counts":{"chop_wood":1},"value":{"trees_felled":1,"gained":8,"state":{"noise":0}}}""");
+        Check(NativeAgent.HasTeamOutcome(harvest) && harvest["result"]["trees_felled"].GetValue<int>() == 1
+            && harvest["result"]["state"] == null, "preserve concrete action results without whole snapshots");
+        var resumedHarvest = NativeAgent.TeamEvidence("run_script",
+            """{"input_effects":true,"tool_counts":{"action_control.resume":1},"value":{"wood":{"outcome":"enough","trees_felled":1,"gained":6,"state":{"hp":100}},"status":"running"}}""");
+        Check(NativeAgent.HasTeamOutcome(resumedHarvest) && resumedHarvest["result"]["wood"]["gained"].GetValue<int>() == 6
+            && resumedHarvest["result"]["wood"]["state"] == null, "preserve completed work when follow resumes");
+        Check(NativeAgent.TeamEvidence("run_script",
+            """{"input_effects":false,"tool_counts":{"action_control.resume":1},"value":{"status":"running"}}""") == null
+            && !NativeAgent.HasTeamOutcome(NativeAgent.TeamEvidence("run_script",
+                """{"input_effects":true,"value":{"status":"running"}}"""))
+            && !NativeAgent.HasTeamOutcome(NativeAgent.TeamEvidence("run_script",
+                """{"input_effects":true,"value":{"error":"no_target"}}""")),
+            "follow resumption, in-flight work and failure cannot confirm a contribution");
+        Check(NativeAgent.ResolveReaction("request", "agent", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("contribution", "assist_mining", "assist_mining") == "agent"
+            && NativeAgent.ResolveReaction("contribution", "update_collection", "other") == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", "assist_mining") == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", "update_collection") == "agent"
+            && NativeAgent.ResolveReaction("request", "assist_mining", "other") == "agent"
+            && NativeAgent.ResolveReaction("joint_dig", "agent", "other") == "assist_mining"
+            && NativeAgent.ResolveReaction("hands_on", "continue_follow", "other") == "cooperate"
+            && NativeAgent.ResolveReaction("contribution", "cooperate", "other") == "agent"
+            && NativeAgent.ResolveReaction("chat", "cooperate", "other") == "agent"
+            && NativeAgent.ResolveReaction("question", "continue_follow", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("advice", "stop", "other") == "agent"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "stop", "continue_follow") == "stop",
+            "ongoing follow must not consume a question or override explicit requests");
+        Check(NativeAgent.ResolveReaction("project", "travel_to_jungle_then_agent", "other", "ordered") == "agent"
+            && NativeAgent.ResolveReaction("hands_on", "follow_player", "continue_follow", "ordered") == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", "give_to_sender", "ordered") == "agent"
+            && NativeAgent.ResolveReaction(null, "explore_local_descent_then_agent", null, "ordered") == "agent"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", "other", null) == "agent"
+            && NativeAgent.ResolveReaction("request", "travel_to_jungle", "other", "direct") == "travel_to_jungle",
+            "ordered requests must reach the planner before any fast action or continuity override");
+        Check(NativeAgent.ResolveReaction("lead", "follow_player", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("request", "follow_player_then_agent", "guide") == "agent"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", "approach_player", "direct", "unchanged") == "approach_player"
+            && NativeAgent.ResolveReaction("request", "agent", "teleport_while_following", "direct", "unchanged") == "agent"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", "other", "direct", "allow") == "teleport_to_player",
+            "guidance must not reverse the leader and a rendezvous alone does not request fast teleport");
+        Check(NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "direct", "allow") == "teleport_while_following"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "direct", "walk") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "direct", "unchanged") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "ordered", "allow") == "agent",
+            "only an immediate authorized teleport can refine ordinary follow");
+        Check(NativeAgent.ChatLookup("find_biome") && NativeAgent.ChatLookup("recipe")
+            && !NativeAgent.ChatLookup("follow_teammate") && !NativeAgent.ChatLookup("script_program")
+            && !NativeAgent.ChatLookup("give_to_sender"), "chat may look up facts without taking control");
+        Check(NativeAgent.TaskEffectAllows("teleport_to_player", "keep")
+            && NativeAgent.TaskEffectAllows("heal_while_working", "keep")
+            && !NativeAgent.TaskEffectAllows("replace_with_approach_player", "keep")
+            && !NativeAgent.TaskEffectAllows("replace_work", null)
+            && !NativeAgent.TaskEffectAllows("stop_then_agent", "keep")
+            && NativeAgent.TaskEffectAllows("replace_with_quick_heal_then_agent", "replace")
+            && NativeAgent.TaskEffectAllows("stop", "stop"), "temporary requests must not replace ongoing work");
+        Check(NativeAgent.DecisionReceipt("Arrived", 475) == "Decision · 475 ms · Arrived", "decision attribution lost");
+        Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"ok":false,"outcome":"no_stand_in_survey"}}""")
+            ?["outcome"]?.ToString() == "no_stand_in_survey", "outer success hid an unresolved action");
+        Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"status":"yield"}}""") != null,
+            "yielded workflow silently ended");
+        Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"ok":true}}""") == null,
+            "a successful simple action triggered a repair");
+        int materials = 1, product = 0;
+        int Measure(JsonObject condition) => condition["type"].GetValue<int>() == 1 ? materials : product;
+        var plan = new AgentTaskPlan();
+        plan.Create(Parse("""
+            {"goal":"make an item together","mode":"dag","steps":[
+              {"id":"gather","description":"collect ingredients","script":"return tool('gather',{});","conditions":[{"kind":"item","type":1,"count":2}]},
+              {"id":"craft","description":"craft item","depends_on":["gather"],"script":"return tool('craft_into_inventory',{});","conditions":[{"kind":"item","type":2,"count":1}]}
+            ]}
+            """), Measure);
+        NativeAgent.VerifyChatSteps(plan, Measure);
+        Check(plan.CurrentNodeId == "gather", "partial collection ended a chat task");
+        Check(!NativeAgent.MonitorPolicyOnly(plan, true) && plan.ReservesItem(1) && plan.ReservesItem(2)
+            && !plan.ReservesItem(3), "a live policy masked unfinished work or failed to reserve required items");
+        materials++;
+        NativeAgent.VerifyChatSteps(plan, Measure);
+        Check(plan.CurrentNodeId == "craft", "chat task did not advance after collecting materials");
+        var resumed = new AgentTaskPlan();
+        resumed.RestoreDag(plan.Snapshot(), Measure);
+        materials = 0;
+        product = 1;
+        NativeAgent.VerifyChatSteps(resumed, Measure);
+        Check(resumed.VerifyFinal(Measure)["verified"].GetValue<bool>(), "resumed chat task lost verified collection");
+        Check(NativeAgent.MonitorPolicyOnly(resumed, true) && !resumed.ReservesItem(1),
+            "a finished task kept reservations or restarted work instead of monitoring");
+        product = 0;
+        Check(!resumed.VerifyFinal(Measure)["verified"].GetValue<bool>(), "chat task trusted a stale item result");
+    }
+
     public static void Run()
     {
+        VerifyChatContinuation();
+        VerifyTravelPreferences();
         VerifyDag();
+        VerifyDistanceOption();
         VerifyPreparation();
+        VerifyDraftConditions();
         VerifyDagInsertion();
         VerifyHardmodeOrder();
         VerifyPassingChests();
         VerifyChestEvidence();
         VerifyPosition();
         VerifyBiome();
+        VerifyJointArrival();
         VerifyTiles();
         var plan = new AgentTaskPlan();
         var missingPlan = plan.VerifyFinal(AgentTaskEvidence.Measure);
@@ -277,8 +504,21 @@ static class TaskPlanTests
         Check(!AgentTaskEvidence.VerifyChest(before), "opening unchanged chest counted as loot");
         chest.item[0].stack = 0;
         Check(!AgentTaskEvidence.VerifyChest(before), "chest removal without inventory gain counted as loot");
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "empty chest without a transfer was reused");
         Main.LocalPlayer.inventory[0].stack = 1;
         Check(AgentTaskEvidence.VerifyChest(before) && !AgentTaskEvidence.VerifyChest(before), "verified chest transfer missing or counted twice");
+        var prior = AgentTaskEvidence.PriorCollection(21, 31);
+        Check(prior?["reason"]?.ToString() == "already_collected" && prior["new_chest_loot_verified"].GetValue<bool>() == false,
+            "another cell of the emptied chest did not reuse its receipt");
+        chest.item[0].stack = 1;
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "refilled chest skipped");
+        chest.item[0].stack = 0;
+        Main.chest[0] = new Chest { x = 20, y = 30 };
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "replacement chest inherited the previous transfer");
+        Main.chest[0] = chest;
+        Main.worldID++;
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "another world inherited the previous transfer");
+        Main.worldID--;
         Check(plan.Advance("loot", AgentTaskEvidence.Measure)["verified"].GetValue<bool>(), "host chest evidence did not verify plan");
         plan.Create(Parse("""
             {"goal":"another chest","steps":[{"id":"loot","description":"loot new chest",
@@ -368,15 +608,19 @@ static class TaskPlanTests
         Check(plan.Snapshot()["ready_steps"].ToJsonString() == "[\"a\",\"e\"]", "DAG did not expose independent roots");
         try { plan.Advance("b", Measure); throw new Exception("DAG bypassed prerequisite"); }
         catch (InvalidOperationException) { }
-        plan.Advance("a", Measure);
-        string workflow = plan.Script("b")["workflow"].ToString();
         int revision = plan.Snapshot()["revision"].GetValue<int>();
+        plan.Advance("a", Measure);
+        Check(plan.Revision > revision, "verified progress must still invalidate the persisted snapshot");
+        string workflow = plan.Script("b")["workflow"].ToString();
         var update = Parse("""
-            {"reason":"new observed route","nodes":[{"id":"b","script":"return 7;","depends_on":["a","c"]}]}
+            {"reason":"new observed route","nodes":[{"id":"b","script":"return 7;","depends_on":["a","c"],
+            "on_failure":"return tool('nav_to',{x:2,y:3});"}]}
             """);
         update["expected_revision"] = revision;
         plan.Revise(update, Measure);
-        Check(plan.Snapshot()["steps"][0]["status"].ToString() == "completed", "graph edit lost shared prerequisite evidence");
+        Check(plan.Snapshot()["steps"][0]["status"].ToString() == "completed"
+            && plan.Snapshot()["steps"][1]["on_failure"]?.ToString().Contains("nav_to") == true,
+            "progress-only version change rejected recovery or the edit lost shared prerequisite evidence");
         try { plan.Revise(update, Measure); throw new Exception("stale graph edit accepted"); }
         catch (InvalidOperationException) { }
         plan.Select("c"); plan.Advance("c", Measure);
@@ -419,9 +663,10 @@ static class TaskPlanTests
               {"id":"weapon","description":"wrong item identity","conditions":[{"kind":"item","type":190,"count":1}]},
               {"id":"final","description":"weapon and fresh kill","conditions":[{"kind":"item","type":190,"count":1},{"kind":"npc_kills","type":222,"count":1}]}]}
             """), Measure);
+        int revision = plan.Revision;
         plan.Advance("health", Measure); kills++;
         string health = plan.Snapshot()["steps"][0].ToJsonString();
-        int progress = plan.Progress, revision = plan.Snapshot()["revision"].GetValue<int>();
+        int progress = plan.Progress;
         var request = Parse($$"""
             {"expected_revision":{{revision}},"reason":"catalog confirmed identity","changes":[
               {"step":"weapon","condition":0,"expected_type":190,"type":191},
@@ -462,6 +707,32 @@ static class TaskPlanTests
 
     static void VerifyTiles()
     {
+        var layout = new AgentTaskPlan();
+        layout.Create(Parse("""
+            {"goal":"build and use a platform","mode":"dag","steps":[
+             {"id":"platform","description":"build the intermediate platform","script":"return tool('build_bridge',{});",
+              "conditions":[{"kind":"tiles","type":19,"x":3000,"y":381,"width":19,"height":1,"count":19}]},
+             {"id":"final","description":"finish the arena","depends_on":["platform"],"script":"return tool('build_bridge',{});",
+              "conditions":[{"kind":"tiles","type":19,"x":3010,"y":392,"width":20,"height":1,"count":20}]}]}
+            """), _ => 0);
+        var patch = Parse("""
+            {"reason":"observed a usable nearby layout","nodes":[{"id":"platform","script":"return tool('build_bridge',{from_x:3005,to_x:3014,y:380});",
+             "conditions":[{"kind":"tiles","type":19,"x":3005,"y":380,"width":10,"height":1,"count":10}]}]}
+            """);
+        var before = layout.Snapshot();
+        patch["expected_revision"] = layout.Revision;
+        var adapted = layout.Revise(patch, _ => 0);
+        Check(adapted["steps"][0]["conditions"][0]["y"].GetValue<int>() == 380
+            && adapted["steps"][0]["best_actual"][0].GetValue<int>() == 0
+            && JsonNode.DeepEquals(adapted["steps"][1], before["steps"][1])
+            && JsonNode.DeepEquals(adapted["steps"][0]["workflow"], before["steps"][0]["workflow"]),
+            "layout change rebuilt the graph, changed the terminal goal or fabricated build progress");
+        patch["nodes"][0]["id"] = "final";
+        patch["expected_revision"] = layout.Revision;
+        try { layout.Revise(patch, _ => 0); throw new Exception("terminal platform condition was overwritten"); }
+        catch (InvalidOperationException) { }
+        Check(JsonNode.DeepEquals(layout.Snapshot(), adapted), "rejected terminal layout change mutated the graph");
+
         var original = new[] { Main.tile[910, 910], Main.tile[911, 910], Main.tile[912, 910] };
         try
         {
@@ -518,6 +789,51 @@ static class TaskPlanTests
         }
         finally { (p.active, p.dead, p.statLife, p.ZoneJungle, p.ZoneDirtLayerHeight, p.ZoneRockLayerHeight, p.position) = saved; }
         Console.WriteLine("PASS: biome completion uses live native flags, depth and life, with fresh final verification");
+    }
+
+    static void VerifyJointArrival()
+    {
+        var bot = new Player { active = true, statLife = 78, ZoneJungle = true, ZoneDirtLayerHeight = true, position = new(1000 * 16, 340 * 16) };
+        var leader = new Player { active = true, statLife = 100, ZoneJungle = true, ZoneDirtLayerHeight = true, position = new(1007 * 16, 280 * 16) };
+        int Measure(JsonObject condition) => AgentTaskEvidence.Arrived(condition, bot, leader) ? 1 : 0;
+        var request = Parse("""
+            {"goal":"travel together","mode":"dag","steps":[{"id":"visit","description":"follow the player",
+             "script":"return tool('follow_teammate',{mode:'follow'});",
+             "conditions":[{"kind":"biome","name":"jungle","depth":"below_surface","count":1}]}]}
+            """);
+        var plan = new AgentTaskPlan { RequireJointArrival = true };
+        plan.Reset();
+        plan.Create(request, Measure);
+        bool Passed() => plan.Advance("visit", Measure)["verified"].GetValue<bool>();
+        Check(!Passed(), "Bot alone 60 tiles below the player verified a joint arrival");
+        var saved = plan.Snapshot();
+        plan = new AgentTaskPlan();
+        plan.RestoreDag(saved, Measure);
+        Check(plan.RequireJointArrival && !Passed(), "resume dropped the joint arrival check");
+        leader.position = bot.position;
+        leader.ZoneDirtLayerHeight = false;
+        Check(!Passed(), "leader had not reached the requested depth");
+        leader.ZoneDirtLayerHeight = true;
+        leader.dead = true;
+        Check(!Passed(), "dead leader counted toward shared arrival");
+        leader.dead = false;
+        Check(Passed(), "two live teammates in the same biome and depth did not pass");
+        leader.position.X += 13 * 16;
+        Check(!plan.VerifyFinal(Measure)["verified"].GetValue<bool>(), "final verification accepted stale teammate proximity");
+        plan = new AgentTaskPlan();
+        plan.Create(request, Measure);
+        plan.RequireJointArrival = true;
+        Check(!Passed(), "joining in progress missed the teammate check");
+        plan.RequireJointArrival = false;
+        Check(Passed(), "splitting up still required a nearby teammate");
+        var position = Parse("""{"kind":"position","x":80,"y":60,"radius":3,"count":1,"together":true}""");
+        bot.position = new(80 * 16, 60 * 16);
+        leader.position = new(86 * 16, 60 * 16);
+        Check(!AgentTaskEvidence.Arrived(position, bot, leader) && !AgentTaskEvidence.Arrived(position, bot, null),
+            "missing or nearby leader outside target radius passed");
+        leader.position = bot.position;
+        Check(AgentTaskEvidence.Arrived(position, bot, leader), "joint position failed at destination");
+        Console.WriteLine("PASS: joint arrivals verify both live destinations and proximity, including resume and split");
     }
 
     static void VerifyPosition()

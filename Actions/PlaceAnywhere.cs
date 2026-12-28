@@ -13,38 +13,69 @@ namespace TerraBlind
 	public static class PlaceAnywhere
 	{
 		private enum Ph { Idle, Step, Move, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _targetType;
+		    public int TargetWall;
+		    public int JumpedAt;
+		    public bool _awaitingFurniture;
+		    public int _tx;
+		    public int _ty;
+		    public List<(int x, int y)> _chain = new();
+		    public int _idx;
+		    public int _frames;
+		    public int _cellFrames;
+		    public bool _awaitingCell;
+		    public readonly HashSet<(int, int)> _bad = new();
+		    public int _rebuilds;
+		    public uint _failureRevision;
+		    public int _lastPx = int.MinValue;
+		    public int _blockedFrames;
+		    public bool _asideNav;
+		    public string _where = "";
+		    public int _heartbeat;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _tx, _ty;
-		private static List<(int x, int y)> _chain = new();
-		private static int _idx;
-		private static int _frames, _cellFrames;
-		private static readonly HashSet<(int, int)> _bad = new();
-		private static int _rebuilds;
-		private static uint _failureRevision;
-		private static int _lastPx = int.MinValue;   // 上一帧人在哪一列,判"推了却没挪窝"
-		private static int _blockedFrames;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _tx => ref BotState._tx;
+		private static ref int _ty => ref BotState._ty;
+		private static ref List<(int x, int y)> _chain => ref BotState._chain;
+		private static ref int _idx => ref BotState._idx;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _cellFrames => ref BotState._cellFrames;
+		private static ref bool _awaitingCell => ref BotState._awaitingCell;
+		private static HashSet<(int, int)> _bad => BotState._bad;
+		private static ref int _rebuilds => ref BotState._rebuilds;
+		private static ref uint _failureRevision => ref BotState._failureRevision;
+		private static ref int _lastPx => ref BotState._lastPx;   // 上一帧人在哪一列,判"推了却没挪窝"
+		private static ref int _blockedFrames => ref BotState._blockedFrames;
 
 		private const int MaxFrames = 60 * 90;
 		private const int MaxCellFrames = 150;
 		private const int MaxRebuilds = 8;
-		private const int RowGap = 4;   // 行差超过这个,横向走位就不可能够到
 		private const int JumpSettleFrames = 25;   // 一次跳约20帧落地,过了就别再等
-		private static bool _asideNav;   // 这次让位是不是起了寻路(决定要不要看 LastStop)
+		private static ref bool _asideNav => ref BotState._asideNav;   // 这次让位是不是起了寻路(决定要不要看 LastStop)
 		// 每条无声 return 留个名字,60 帧汇报一次。人不动时唯一能查的就是"卡在哪一条"
-		private static string _where = "";
-		private static int _heartbeat;
+		private static ref string _where => ref BotState._where;
+		private static ref int _heartbeat => ref BotState._heartbeat;
 		const int HeartbeatEvery = 60;
 		private const int MaxAsideCols = 5;   // 让位最多往外找几列。再远就够不着了(tileRangeX=5)
-		private const int AsideRows = 3;
 		// 人头顶留几行不许砌。跳一下约 3 行,留够跳出去的空间
 		private const int HeadRoom = 3;      // 上下找几行。半砖/坡地上落脚点未必和目标同高
 		private const int BlockedAt = 20;   // 朝目标推了这么多帧还没换列 = 被顶住了
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(string itemName, int tx, int ty, out string why)
 		{
@@ -53,17 +84,25 @@ namespace TerraBlind
 			if (p == null) { why = "no_player"; return false; }
 			_item = itemName; _tx = tx; _ty = ty;
 			_frames = 0; _cellFrames = 0; _idx = 0; _rebuilds = 0; _bad.Clear();
+			_awaitingCell = false;
 			_failureRevision = Unstick.FailureRevision;
 			_lastPx = int.MinValue; _blockedFrames = 0; _asideNav = false; _where = ""; _heartbeat = 0;
 			Outcome = "running"; Reason = "";
-			if (Occupied(tx, ty) && (!IsMultiCell(out _) || PlaceSpot.Blocks(tx, ty)))
-			{ Outcome = "done"; _ph = Ph.Done; DiagLog.Write($"[placeany] ({tx},{ty})已经有东西"); return true; }
+			BotState._awaitingFurniture = false;
+			BotState.JumpedAt = -1;
+			_ph = Ph.Idle;
 			// 【先问有没有货,再谈放哪儿】。Build() 只做几何搜索,它不知道背包里有没有这件东西,
 			// 所以手上没料时报出来的是"接不到任何有锚的地方" -- 一句几何措辞,把调用方指向
 			// 找更宽敞的地方,而真相是根本没得放。现场:背包里没工作台,报锚点问题,人白跑一趟。
-			if (PlaceAction.ResolveSlot(itemName) < 0)
+			int slot = PlaceAction.ResolveSlot(itemName);
+			if (slot < 0)
 			{ why = $"背包里没有{itemName}"; Outcome = "no_item"; Reason = why;
 			  DiagLog.Write($"[placeany] NO_ITEM {itemName}"); return false; }
+			BotState._targetType = p.inventory[slot].createTile;
+			BotState.TargetWall = p.inventory[slot].createWall;
+			if (TargetPlaced()) { Outcome = "done"; _ph = Ph.Done; return true; }
+			if (!PlacingWall && PlaceSpot.Blocks(tx, ty) && !IsMultiCell(out _))
+			{ why = $"occupied ({tx},{ty})"; Fail(why); return false; }
 			if (Predicates.IsLava(tx, ty))
 			{ why = $"({tx},{ty})是岩浆,不能放置"; Outcome = "stuck"; Reason = why;
 			  DiagLog.Write($"[placeany] STUCK {why}"); return false; }
@@ -102,8 +141,16 @@ namespace TerraBlind
 
 		// 锚点【跟着料走】:平台是 3x3 含斜角认墙,方块是四邻认墙。
 		// 绝不另写第三份(写过一次 3x3 的,7 格全判反)
+		static bool PlacingWall => BotState._targetType < 0 && BotState.TargetWall > 0;
+
 		static bool HasAnchor(int x, int y)
-			=> PlacingPlatform() ? MazeWand.PlatformAnchor(x, y) : MazeWand.BlockAnchor(x, y);
+		{
+			if (!PlacingWall) return PlacingPlatform() ? MazeWand.PlatformAnchor(x, y) : MazeWand.BlockAnchor(x, y);
+			if (!WorldGen.InWorld(x, y, 1)) return false;
+			return Main.tile[x, y].HasTile || MazeWand.BlockAnchor(x, y)
+				|| Main.tile[x - 1, y].WallType > 0 || Main.tile[x + 1, y].WallType > 0
+				|| Main.tile[x, y - 1].WallType > 0 || Main.tile[x, y + 1].WallType > 0;
+		}
 
 		// 平台虽有 1x1 TileObjectData,仍走接锚点链的流程。
 		static bool IsMultiCell(out int itemId)
@@ -126,13 +173,12 @@ namespace TerraBlind
 			return Main.tileSolidTop[it.createTile];
 		}
 
-		// 判空要跟游戏一致:它 occupied 看 HasTile,不看 tileSolid。草/藤/火把不 solid 但占位,
-		// 用 IsSolid 判空会反复选中同一格然后报 occupied(日志里连着 9 次)
-		static bool Occupied(int x, int y)
-			=> Predicates.InBounds(x, y) && Main.tile[x, y].HasTile;
+		static bool TargetPlaced()
+			=> Predicates.InBounds(_tx, _ty) && (PlacingWall ? Main.tile[_tx, _ty].WallType == BotState.TargetWall
+			   : Main.tile[_tx, _ty].HasTile && Main.tile[_tx, _ty].TileType == BotState._targetType);
 
 		static bool Free(int x, int y)
-			=> Predicates.InBounds(x, y) && !Occupied(x, y)
+			=> Predicates.InBounds(x, y) && (PlacingWall ? Main.tile[x, y].WallType == 0 : !PlaceSpot.Blocks(x, y))
 			   && !Predicates.IsLava(x, y)
 			   && !_bad.Contains((x, y));
 
@@ -186,8 +232,7 @@ namespace TerraBlind
 				{
 					var n = (cx + dx, cy + dy);
 					if (seen.Contains(n) || !Free(n.Item1, n.Item2)) continue;
-					if (InBodyCell(n.Item1, n.Item2)) continue;
-					if (SealsPlayer(n.Item1, n.Item2)) continue;
+					if (!PlacingWall && (InBodyCell(n.Item1, n.Item2) || SealsPlayer(n.Item1, n.Item2))) continue;
 					seen.Add(n); prev[n] = (cx, cy); q.Enqueue(n);
 				}
 			}
@@ -199,22 +244,40 @@ namespace TerraBlind
 
 		// 判据只有这一份:StepAside 和 Tick 用同一个,不然一边以为让开了一边还在等。
 		// 【走 vanilla 的矩形相交】,不拿 OriginCy±2 近似。半砖上身子跨 4 行,近似会判错
-		static bool InBody(Player p, int x, int y) => Predicates.BodyOverlaps(p, x, y);
+		static bool InBody(Player p, int x, int y) => !PlacingWall && Predicates.BodyOverlaps(p, x, y);
 
 		// 够得着又不压住目标的最近落脚列。伸手 tileRangeX=5,身子占 1~2 列,
 		// 所以离目标 2~4 列的地方两个条件都能满足。朝它走,而不是朝目标走。
-		static int ApproachCol(Player p, int x, int y)
+		static int ApproachCol(Player p, Item material, int x, int y)
 		{
-			var (c, _) = ApproachSpot(p, x, y);
-			return c < 0 ? ActExecutor.OriginCx(p) : c;
+			return ApproachSpot(p, material, x, y).col;
+		}
+
+		static bool ReachByJump(Player p, Item material, int x, int y)
+		{
+			if (p.gravDir != 1 || y >= p.position.Y / 16f ||
+				!Reach.CanPlace(p, x, (int)(p.Center.Y / 16f), material)) return false;
+			if (p.velocity.Y < 0)
+			{
+				p.controlJump = p.jump > 0;
+				return true;
+			}
+			if (BotState.JumpedAt == _idx) return false;
+			if (p.velocity.Y > 0) return true;
+			if (!p.releaseJump) { p.controlJump = false; return true; }
+			BotState.JumpedAt = _idx;
+			p.controlJump = true;
+			DiagLog.Write($"[placeany] 跳起放置({x},{y})");
+			return true;
 		}
 
 		// 【站哪儿才能放 (x,y)】:一格都不压住它而且够得着,找不到返回 (-1,-1) 让调用方交栈。
 		// 判据按【真碰撞箱】算 -- 近似会把"其实压着"判成"没压着",放不出来又不知道为什么
-		static (int col, int row) ApproachSpot(Player p, int x, int y)
+		static (int col, int row) ApproachSpot(Player p, Item material, int x, int y)
 		{
 			int cx = ActExecutor.OriginCx(p);
 			int span = Predicates.BodyCols(p).right - Predicates.BodyCols(p).left;
+			int rows = Player.tileRangeY + material.tileBoost + p.blockRange + p.height / 16;
 			int best = -1, bestRow = -1, bestD = int.MaxValue;
 			// 只找【站得住】的:脚下那格实心。悬空的列不算落脚点。走过去就掉下去
 			for (int off = span + 1; off <= MaxAsideCols; off++)
@@ -222,15 +285,15 @@ namespace TerraBlind
 				{
 					if (col < 1 || col >= Main.maxTilesX - 1) continue;
 					// 站在目标同一行、或者高一点低一点都行,逐行找踩得住的
-					for (int row = y - AsideRows; row <= y + AsideRows; row++)
+					for (int row = y - rows; row <= y + rows; row++)
 					{
 						if (!Predicates.IsSolid(col, row + 1)) continue;   // 脚下要有地
 						var position = new Microsoft.Xna.Framework.Vector2(col * 16f + 8f - p.width / 2f,
 							(row + 1) * 16f - p.height);
 						if (Collision.SolidCollision(position, p.width, p.height)) continue;
 						if (WouldOverlap(p, col, row, x, y)) continue;     // 站上去还压着目标就白搭
-						if (!ReachesFrom(p, col, row, x, y)) continue;     // 站上去够不着也白搭
-						int d = System.Math.Abs(col - cx) + System.Math.Abs(row - y);
+						if (!ReachesFrom(p, material, position, x, y)) continue;
+						int d = System.Math.Abs(col - cx) + System.Math.Abs(row - ActExecutor.OriginCy(p));
 						if (d < bestD) { bestD = d; best = col; bestRow = row; }
 					}
 				}
@@ -248,25 +311,24 @@ namespace TerraBlind
 		}
 
 		// 站在 (col,row) 上够不够得着 (x,y)。用 vanilla 自己的判据,不自己数格数
-		static bool ReachesFrom(Player p, int col, int row, int x, int y)
+		static bool ReachesFrom(Player p, Item material, Microsoft.Xna.Framework.Vector2 position, int x, int y)
 		{
 			var save = p.position;
-			p.position.X = col * 16f + 8f - p.width / 2f;
-			p.position.Y = (row + 1) * 16f - p.height;
-			bool ok = Reach.CanPlace(p, x, y);
+			p.position = position;
+			bool ok = Reach.CanPlace(p, x, y, material);
 			p.position = save;
 			return ok;
 		}
 
 		// 目标格在人身子里 → 挪到一个放得出来的位置。挪法一律交寻路(候选只收脚下实心的格);
 		// 一个候选都没有 = 谁站着都放不出来,交栈
-		static bool StepAside(Player p, int x, int y, out string why)
+		static bool StepAside(Player p, Item material, int x, int y, out string why)
 		{
 			why = "";
 			if (!InBody(p, x, y)) return false;
 			var (bl, br) = Predicates.BodyCols(p);
 
-			var (col, row) = ApproachSpot(p, x, y);
+			var (col, row) = ApproachSpot(p, material, x, y);
 			if (col < 0)
 			{
 				// 一个能站的地方都没有。这不是"再试一次"能解决的。交栈,让它去挖/搭
@@ -345,20 +407,29 @@ namespace TerraBlind
 				return;
 			}
 
-			if (Occupied(_tx, _ty) && (!IsMultiCell(out _) || PlaceSpot.Blocks(_tx, _ty)))
+			if (TargetPlaced())
 			{
 				Outcome = "done"; _ph = Ph.Done;
 				DiagLog.Write($"[placeany] DONE ({_tx},{_ty}) 接了{_idx}格");
 				return;
 			}
+			if (BotState._awaitingFurniture)
+			{
+				if (ItemUseCoordinator.IsActive) return;
+				BotState._awaitingFurniture = false;
+				if (ItemUseCoordinator.Outcome == "not_placed" && ItemUseCoordinator.Reason != "out_of_reach")
+				{ Fail($"({_tx},{_ty}){ItemUseCoordinator.Reason}"); return; }
+			}
 			// 边放边可能用光(铺链最费料)。用光了立刻说"没货了",别接着耗到超时再报几何原因
-			if (PlaceAction.ResolveSlot(_item) < 0)
+			int slot = PlaceAction.ResolveSlot(_item);
+			if (slot < 0)
 			{
 				Outcome = "no_item"; Reason = $"{_item}用完了,接到第{_idx}/{_chain.Count}格";
 				_ph = Ph.Idle;
 				DiagLog.Write($"[placeany] NO_ITEM 半路用完 {_item}");
 				return;
 			}
+			Item material = p.inventory[slot];
 			// 【家具每轮都要重问 vanilla】。Start 里交给 unstick 去补支撑之后就回到这儿了,
 			// 而支撑是下一帧才补上的。不重查就会拿着"还没补好"的现场去挥,挥空一轮又一轮。
 			// 查过合格才放手让下面的流程挥。
@@ -371,18 +442,26 @@ namespace TerraBlind
 					return;
 				}
 				// 合格了:人别压着,够得着就挥
-				if (Main.tileSolid[p.inventory[PlaceAction.ResolveSlot(_item)].createTile] && InBody(p, _tx, _ty))
-				{ if (StepAside(p, _tx, _ty, out _)) { _ph = Ph.Move; } return; }
-				if (!Reach.CanPlace(p, _tx, _ty))
+				if (Main.tileSolid[material.createTile] && InBody(p, _tx, _ty))
 				{
+					if (StepAside(p, material, _tx, _ty, out string why)) _ph = Ph.Move;
+					else if (why.Length > 0) Fail(why);
+					return;
+				}
+				if (!Reach.CanPlace(p, _tx, _ty, material))
+				{
+					if (ReachByJump(p, material, _tx, _ty)) return;
 					if (Unstick.Handle("placeany-furn", new Blocker(BlockKind.OutOfReach, _tx, _ty, "放家具够不着")))
 					{ Mark("靠近家具位"); return; }
 					Fail($"够不着({_tx},{_ty})");
 					return;
 				}
 				if (!ItemUseCoordinator.IsActive)
+				{
 					ItemUseCoordinator.Start(new ItemUseRequest
-					{ TargetWx = _tx, TargetWy = _ty, Slot = PlaceAction.ResolveSlot(_item), DurationTicks = 0, Strict = false });
+					{ TargetWx = _tx, TargetWy = _ty, Slot = slot, DurationTicks = 0, Strict = false });
+					BotState._awaitingFurniture = true;
+				}
 				Mark("放家具");
 				return;
 			}
@@ -392,7 +471,23 @@ namespace TerraBlind
 			if (_idx >= _chain.Count) { Fail($"链铺完了({_chain.Count}格)目标还是空的"); return; }
 
 			var (x, y) = _chain[_idx];
-			if (Occupied(x, y)) { _idx++; _cellFrames = 0; return; }
+			if (_awaitingCell)
+			{
+				if (PlaceAction.IsRunning) { Mark("挥手放置中"); return; }
+				_awaitingCell = false;
+				if (PlaceAction.Outcome == "blocked" && PlaceAction.Reason != "out_of_reach")
+				{
+					if (x == _tx && y == _ty) { Fail(PlaceAction.Reason); return; }
+					_bad.Add((x, y));
+					Retry($"({x},{y}){PlaceAction.Reason}");
+					return;
+				}
+			}
+			if (PlacingWall ? Main.tile[x, y].WallType == BotState.TargetWall : PlaceSpot.Blocks(x, y))
+			{
+				if (x == _tx && y == _ty) { Fail($"occupied ({x},{y})"); return; }
+				_idx++; _cellFrames = 0; return;
+			}
 			if (++_cellFrames > MaxCellFrames) { Retry($"({x},{y})卡了{_cellFrames}帧"); return; }
 
 			// 挡路的挖掉,不管够不够得着(手隔墙够得到时"够不着"分支不进,永远不挖)。
@@ -419,7 +514,7 @@ namespace TerraBlind
 			}
 
 			// 人挡着就让开。碰撞箱里放不了任何东西
-			if (StepAside(p, x, y, out string sw)) { _ph = Ph.Move; return; }
+			if (StepAside(p, material, x, y, out string sw)) { _ph = Ph.Move; return; }
 			if (sw.Length > 0) { Retry($"让不开({x},{y}):{sw}"); return; }
 			// StepAside 交栈之后还在身子里:栈那边在挖/搭,等它。落了地还没让开就换条链,
 			// 别干等到 MaxCellFrames。日志里每次白等 151 帧,那就是"每爬2格停几秒"的来源
@@ -433,12 +528,13 @@ namespace TerraBlind
 
 			// 够不着:左右走只能改列。让位时人可能掉下去十几行(日志:人1061 目标1051),
 			// 那时横向走一辈子也够不着。行差得多就当链失效,从人现在的位置重接一条。
-			if (!Reach.CanPlace(p, x, y))
+			if (!Reach.CanPlace(p, x, y, material))
 			{
+				if (ReachByJump(p, material, x, y)) return;
 				int cx = ActExecutor.OriginCx(p), cy = ActExecutor.OriginCy(p);
 				// 行差太大得先【改行】(pillar/平台梯),交栈。上方目标站位选 y+4:
 				// 再高目标进身体,再低放置尺子够不到(现场:桥起点悬空在头顶6行,这儿直接认输整趟 STUCK)
-				if (System.Math.Abs(cy - y) > RowGap)
+				if (!Reach.CanPlace(p, cx, y, material))
 				{
 					int foot = y < cy ? y + 4 : y - 1;
 					if (!Unstick.Handle("placeany", new Blocker(BlockKind.NoFooting, x, foot, $"差{System.Math.Abs(cy - y)}行,先造能放的站位")))
@@ -448,34 +544,24 @@ namespace TerraBlind
 				if (_cellFrames % 60 == 1) DiagLog.Write($"[placeany] 够不着({x},{y}) 人在({cx},{cy})");
 				// 【别朝目标走】:走到目标头上,StepAside 又把人赶开,两边互相推翻。
 				// 日志:settle 到 3508 → 这里往右推回 3511 → 让开 → 再推回,190帧全是 out_of_reach
-				int dst = ApproachCol(p, x, y);
+				int dst = ApproachCol(p, material, x, y);
 				// 【没有落脚列 = 要造一个,不是再算一遍链】。悬空处这是死结:要放砖得先走近,
 				// 要走近得有地站,要有地得先放砖 -- 重算 9 次只会转回同一个结论。交栈让它造
-				if (dst == cx)
+				if (dst < 0)
 				{
 					DiagLog.Write($"[placeany] 够不着({x},{y}) 人({cx},{cy}) 周围{MaxAsideCols}列内没有落脚列,交栈造一个");
 					if (!Unstick.Handle("placeany", new Blocker(BlockKind.NoFooting, x, y + 1, "够不着又没有落脚列")))
 						Retry($"够不着({x},{y})但没有能站的落脚列,交栈也没辙");
 					return;
 				}
-				int dir = dst > cx ? 1 : -1;
+				int dir = dst * 16f + 8f > p.Center.X ? 1 : -1;
 				// 地形挡着就挖开,不然横向走一辈子也过不去(卡满 MaxCellFrames 才报错)
 				if (ClearWay.Forward(p, dir)) { Mark("挖挡路"); return; }
 				if (dir > 0) p.controlRight = true; else p.controlLeft = true;
 				return;
 			}
 			if (PlaceAction.IsRunning) { Mark("挥手放置中"); return; }
-			if (PlaceAction.Outcome == "blocked")
-			{
-				DiagLog.Write($"[placeany] ({x},{y})放不上:{PlaceAction.Reason}");
-				// out_of_reach 是【人站错了】不是这格不行。拉黑它会把好格子一个个丢掉,
-				// 链越重算越远(日志里连丢 8 格)。这种只等下一帧,让上面的走位去解决。
-				if (PlaceAction.Reason != null && PlaceAction.Reason.Contains("out_of_reach")) { Mark("放置报够不着"); return; }
-				_bad.Add((x, y));
-				Retry($"({x},{y}){PlaceAction.Reason}");
-				return;
-			}
-			PlaceAction.Start(_item, x, y, 1, 0, 0, true, out _);
+			_awaitingCell = PlaceAction.Start(_item, x, y, 1, 0, 0, true, out _);
 		}
 
 		// 换一条链再来。地形/站位一直在变,所以重算而不是在原链上打转。
@@ -487,8 +573,9 @@ namespace TerraBlind
 				// 把当时的判据全打出来,不然只能看见"重算链"循环八次然后 STUCK
 				var pp = Main.LocalPlayer;
 				var (tx0, ty0) = _idx < _chain.Count ? _chain[_idx] : (_tx, _ty);
-				if (pp != null) DiagLog.Write($"[placeany] 卡住现场 目标({tx0},{ty0}) 人({ActExecutor.OriginCx(pp)},{ActExecutor.OriginCy(pp)})"
-					+ $" 身子里={InBody(pp, tx0, ty0)} 够得着={Reach.CanPlace(pp, tx0, ty0)} 落脚列={ApproachCol(pp, tx0, ty0)}"
+				int slot = PlaceAction.ResolveSlot(_item);
+				if (pp != null && slot >= 0) DiagLog.Write($"[placeany] 卡住现场 目标({tx0},{ty0}) 人({ActExecutor.OriginCx(pp)},{ActExecutor.OriginCy(pp)})"
+					+ $" 身子里={InBody(pp, tx0, ty0)} 够得着={Reach.CanPlace(pp, tx0, ty0, pp.inventory[slot])} 落脚列={ApproachCol(pp, pp.inventory[slot], tx0, ty0)}"
 					+ $" 放置中={PlaceAction.IsRunning} 放置结果={PlaceAction.Outcome}/{PlaceAction.Reason}"
 					+ $" vy={pp.velocity.Y:0.##} 拉黑={_bad.Count}");
 			}

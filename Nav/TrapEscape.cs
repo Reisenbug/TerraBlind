@@ -19,24 +19,69 @@ namespace TerraBlind
         // 它能空掉的前提是 coarseStates(一格只留一个状态);带速度时同一格囤几百个变体,open 永远不空。
         const int Budget = 20000;
 
-        static int _fails;
-        const int MaxFails = 3;
-        static int _lastH = int.MinValue;   // 上次脱困时的 H,用来判断"是不是真出去了"
+        sealed class ActorState
+        {
+            public int _fails;
+            public int _lastH = int.MinValue;
+            public System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search;
+            public System.Threading.CancellationTokenSource _searchCancellation;
+            public int _generation;
+            public int _searchGeneration;
+            public float _startPx;
+            public float _startPy;
+            public float _startVx;
+            public long _searchStartedAt;
+            public bool _holdingAnchor;
+            public readonly HashSet<(int, int)> heldAnchors = new();
+            public (int x, int y) _reqAt;
+            public (int x, int y) _reqTo;
+            public int _reqH;
+            public int _reqTH;
+        }
 
-        static System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search;
-        static System.Threading.CancellationTokenSource _searchCancellation;
-        static int _generation, _searchGeneration;
-        static float _startPx, _startPy, _startVx;
-        static long _searchStartedAt;
-        static bool _holdingAnchor;
-        static readonly HashSet<(int, int)> heldAnchors = new();
-        static (int x, int y) _reqAt, _reqTo;
-        static int _reqH, _reqTH;
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        static ref int _fails => ref BotState._fails;
+        const int MaxFails = 3;
+        static ref int _lastH => ref BotState._lastH;   // 上次脱困时的 H,用来判断"是不是真出去了"
+
+        static ref System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search => ref BotState._search;
+        static ref System.Threading.CancellationTokenSource _searchCancellation => ref BotState._searchCancellation;
+        static ref int _generation => ref BotState._generation;
+        static ref int _searchGeneration => ref BotState._searchGeneration;
+        static ref float _startPx => ref BotState._startPx;
+        static ref float _startPy => ref BotState._startPy;
+        static ref float _startVx => ref BotState._startVx;
+        static ref long _searchStartedAt => ref BotState._searchStartedAt;
+        static ref bool _holdingAnchor => ref BotState._holdingAnchor;
+        static HashSet<(int, int)> heldAnchors => BotState.heldAnchors;
+        static ref (int x, int y) _reqAt => ref BotState._reqAt;
+        static ref (int x, int y) _reqTo => ref BotState._reqTo;
+        static ref int _reqH => ref BotState._reqH;
+        static ref int _reqTH => ref BotState._reqTH;
 
         public static bool Busy => _search != null;
         internal static bool Computing => _search?.Status == System.Threading.Tasks.TaskStatus.Running;
 
         public static void Reset()
+        {
+            CancelSearch();
+            _fails = 0; _lastH = int.MinValue;
+            heldAnchors.Clear();
+        }
+
+        internal static void CancelDepartedSearch(Player player)
+        {
+            if (!Busy || !StateSpacePlanner.ExecRunning || AtSearchStart(player, _startPx, _startPy)) return;
+            DiagLog.Write($"[escape] superseded by movement from {_reqAt} actor={player.whoAmI}");
+            CancelSearch();
+        }
+
+        static bool AtSearchStart(Player player, float x, float y)
+            => System.MathF.Abs(player.position.X - x) <= .125f && System.MathF.Abs(player.position.Y - y) <= .01f;
+
+        static void CancelSearch()
         {
             var search = _search;
             var source = _searchCancellation;
@@ -45,8 +90,7 @@ namespace TerraBlind
             if (search != null)
                 _ = search.ContinueWith(task => { _ = task.Exception; source?.Dispose(); }, System.Threading.Tasks.TaskScheduler.Default);
             else source?.Dispose();
-            _fails = 0; _lastH = int.MinValue;
-            heldAnchors.Clear(); _holdingAnchor = false;
+            _holdingAnchor = false;
             _generation++;
         }
 
@@ -67,6 +111,15 @@ namespace TerraBlind
         {
             if (_search == null || !_search.IsCompleted) return false;
             var search = _search;
+            var p = Main.LocalPlayer;
+            if (_searchGeneration == _generation && search.IsCompletedSuccessfully && search.Result.Found
+                && p.velocity.Y != 0f && p.velocity.X == _startVx
+                && p.position.X == _startPx && p.position.Y == _startPy
+                && System.Diagnostics.Stopwatch.GetElapsedTime(_searchStartedAt).TotalSeconds < 1.5)
+            {
+                DiagLog.Trc($"[escape] awaiting settled launch at={_reqAt} vy={p.velocity.Y}");
+                return false;
+            }
             _search = null;
             _searchCancellation?.Dispose(); _searchCancellation = null;
             if (_searchGeneration != _generation)
@@ -74,11 +127,9 @@ namespace TerraBlind
                 DiagLog.Write("[escape] discard reset search");
                 return false;
             }
+            if (search.IsCanceled) return false;
             var res = search.GetAwaiter().GetResult();
-            var p = Main.LocalPlayer;
-            const float horizontalPositionTolerance = .125f;
-            if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > horizontalPositionTolerance
-                || System.MathF.Abs(p.position.Y - res.StartPy) > .01f
+            if (res.Found && (!AtSearchStart(p, res.StartPx, res.StartPy)
                 || System.MathF.Abs(p.velocity.X - _startVx) > .01f || p.velocity.Y != 0f))
             {
                 DiagLog.Write($"[escape] discard moved start d=({p.position.X - res.StartPx:0.##},{p.position.Y - res.StartPy:0.##}) vx={_startVx:0.##}->{p.velocity.X:0.##} vy={p.velocity.Y:0.##} steps={res.Steps.Count}");
@@ -119,8 +170,14 @@ namespace TerraBlind
         internal static bool TryHazardDetour(Dictionary<(int, int), int> field, int curCx, int curCy, int curH, int goalWx, int goalWy)
             => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: true, hazardDetour: true);
 
+        internal static bool TryPressurePlateApproach(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
+            NavigationHazards.Trap plate, System.Func<Microsoft.Xna.Framework.Vector2, bool> canReach)
+            => TryEscape(field, curCx, curCy, curH, plate.X, plate.Y, preferLocalExit: true,
+                hazardDetour: true, landingGoal: canReach);
+
         static bool TryEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
-                              int goalWx, int goalWy, bool preferLocalExit, bool hazardDetour = false)
+                              int goalWx, int goalWy, bool preferLocalExit, bool hazardDetour = false,
+                              System.Func<Microsoft.Xna.Framework.Vector2, bool> landingGoal = null)
         {
             int minDrop = preferLocalExit ? 1 : MinDrop;
             if (Busy || curH < minDrop) return false;
@@ -133,16 +190,18 @@ namespace TerraBlind
             bool nearbyGoal = hazardDetour && System.Math.Max(System.Math.Abs(goalWx - curCx), System.Math.Abs(goalWy - curCy)) <= 24
                 && field.ContainsKey((goalWx, goalWy));
             var p = Main.LocalPlayer;
-            bool searchForExit = StateSpacePlanner.PreserveTerrain && !hazardDetour
-                && curH != int.MaxValue && NavigationGrapple.EquippedHook(p) != null;
-            int? exitLimit = searchForExit ? System.Math.Max(0, curH - MinDrop) : null;
+            bool breathableRoute = RecedingNav.BreathableRoute;
+            bool searchForExit = !hazardDetour && curH != int.MaxValue
+                && (preferLocalExit || breathableRoute || StateSpacePlanner.PreserveTerrain && NavigationGrapple.EquippedHook(p) != null);
+            int baseline = preferLocalExit && searchForExit ? StateSpacePlanner.BestRecentCost(field, curH) : curH;
+            int? exitLimit = searchForExit ? System.Math.Max(0, baseline - minDrop) : null;
             var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
-            (int x, int y)? t = searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
+            (int x, int y)? t = landingGoal != null || searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
                 ? PickHazardExit(field, curCx, curCy)
                 : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
             if (t == null) return false;
             var target = t.Value;
-            int tH = exitLimit ?? field[(target.x, target.y)];
+            int tH = exitLimit ?? field.GetValueOrDefault(target, curH);
 
             _reqAt = (curCx, curCy); _reqTo = (target.x, target.y); _reqH = curH; _reqTH = tH;
             int tx = target.x, ty = target.y;
@@ -153,16 +212,19 @@ namespace TerraBlind
             _searchGeneration = _generation;
             _searchCancellation = new System.Threading.CancellationTokenSource();
             var cancellation = _searchCancellation.Token;
-            _search = System.Threading.Tasks.Task.Run(() =>
+            _search = WorldNavigationWork.Run(worldToken =>
             {
-                try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
-                    fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
+                using var linked = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellation, worldToken);
+                try { return StateSpacePlanner.PlanWithCancellation(linked.Token, tx, ty, start,
+                    fieldGoalWx: hazardDetour && landingGoal == null ? goalWx : -1,
+                    fieldGoalWy: hazardDetour && landingGoal == null ? goalWy : -1,
                     maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
-                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties); }
+                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties,
+                    landingGoal: landingGoal, breathableRoute: breathableRoute && !hazardDetour); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
-            }, cancellation);
-            DiagLog.Write(searchForExit
+            });
+            DiagLog.Write(landingGoal != null ? $"[nav-hazard] search_disarm_stand from=({curCx},{curCy}) plate=({tx},{ty})" : searchForExit
                 ? $"[escape] A* searching from ({curCx},{curCy}) for a reachable landing H<={exitLimit}"
                 : $"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
             return false;   // 这一帧没有路可派;调用方走 Commitment 兜底
@@ -172,6 +234,7 @@ namespace TerraBlind
         {
             var p = Main.LocalPlayer;
             var traps = RecedingNav.HazardSnapshot;
+            if (traps is not { Length: > 0 }) return null;
             var obstacle = System.Linq.Enumerable.MinBy(traps,
                 tile => System.Math.Abs(cx - tile.X) + System.Math.Abs(cy - tile.Y));
             int direction = cx <= obstacle.X ? 1 : -1;
@@ -197,7 +260,9 @@ namespace TerraBlind
         // 这片区域就是"这个坑"。区内 H 最低的格一定能到。A* 不会白搜。
         static (int x, int y)? PickTarget(Dictionary<(int, int), int> field, int cx, int cy, int curH, bool preferLocalExit, int minDrop)
         {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             var region = Flood(cx, cy);
+            double floodMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             (int x, int y)? best = null;
             int bestH = curH;
             int bestDistance = int.MaxValue;
@@ -211,12 +276,12 @@ namespace TerraBlind
             }
             if (best != null)
             {
-                DiagLog.Write($"[escape] 可达区 {region.Count} 格,区内最低 ({best.Value.x},{best.Value.y})H{bestH} 降{curH - bestH}");
+                DiagLog.Write($"[escape] 可达区 {region.Count} 格,区内最低 ({best.Value.x},{best.Value.y})H{bestH} 降{curH - bestH} flood_ms={floodMs:0.###}");
                 return best;
             }
             // 整片可达区都不比现在好 = 真死胡同,原路返回也出不去(泛洪已经含了回头路)。
             // 这时候没有"走一段就好"的解,交给调用方去做别的(挖墙/搭桥/放弃这一段)
-            DiagLog.Write($"[escape] 可达区 {region.Count} 格,最低 H{bestH} vs 现在 H{curH} — 整片都不比现在好");
+            DiagLog.Write($"[escape] 可达区 {region.Count} 格,最低 H{bestH} vs 现在 H{curH} — 整片都不比现在好 flood_ms={floodMs:0.###}");
             return null;
         }
 
@@ -228,34 +293,52 @@ namespace TerraBlind
         // 到 Build/Pillar 格),泛洪一个都不收,于是报"可达区 1 格,整片都不比现在好",
         // A* 直接不搜。两套判据对同一个坑给出相反的答案,人就在 1101↔1102 之间来回摆。
         // 改成也收 Build(铺一块平台就站得住):那正是 A* 自己能走的边,给它当目标不会白烧。
-        static HashSet<(int x, int y)> Flood(int sx, int sy)
+        static List<(int x, int y)> Flood(int sx, int sy)
         {
-            // 镐力取一次就够。逐格问会把泛洪拖慢好几倍,而一次泛洪期间背包不会变
-            _floodPick = MazeWand.BestPickPower();
-            var seen = new HashSet<(int x, int y)> { (sx, sy) };
-            var q = new Queue<(int x, int y)>();
-            q.Enqueue((sx, sy));
-            while (q.Count > 0 && seen.Count < MaxRegion)
+            int pick = MazeWand.BestPickPower();
+            var cells = new Dictionary<(int, int), (Cell kind, bool tested)>(MaxRegion);
+            var seen = new List<(int x, int y)>(MaxRegion) { (sx, sy) };
+            cells[(sx, sy)] = (CellKind.Of(sx, sy), true);
+
+            // 【收 Build 不收 Pillar】。Build 是"旁边锚得住,铺一块平台就站得上",那是坑壁边上
+            // 实实在在的落脚点;Pillar 是"四周没锚点,只能从底下砌塔上来"。空中每一格都算 Pillar,
+            // 收了它泛洪会顺着天空铺到 MaxRegion,挑出一个几十格外的目标,又回到白烧预算。
+            //
+            // 【Solid 里挖得动的也收】。A* 自己是会挖的(DigThroughWall/DigDown/DigUp 都在它的边生成里),
+            // 可挑目标这一步原来只认"不动地形就能站"的格。人卡在黑曜石坑里,出去的唯一办法是挖穿墙,
+            // 泛洪里没有这条边,于是铺满 3000 格上限全在坑内绕,报"整片都不比现在好",A* 连搜都不搜。
+            // 现场:(1040,953) 一带 H 全在 2064~2186,五次 escape 全是这句。
+            // 挖不动的(黑曜石/蜂巢)照旧不收。那是物理不可能,不是贵
+            Cell Visit(int x, int y, bool landingOnly = false)
             {
-                var (x, y) = q.Dequeue();
+                if (!cells.TryGetValue((x, y), out var entry))
+                    entry = (CellKind.Of(x, y), false);
+                if (entry.tested) return entry.kind;
+                if (!landingOnly || entry.kind == Cell.Stand)
+                {
+                    entry.tested = true;
+                    if (entry.kind is Cell.Stand or Cell.Build || entry.kind == Cell.Solid && DigTable.MineableWith(x, y, pick))
+                        seen.Add((x, y));
+                }
+                cells[(x, y)] = entry;
+                return entry.kind;
+            }
+
+            for (int head = 0; head < seen.Count && seen.Count < MaxRegion; head++)
+            {
+                var (x, y) = seen[head];
                 // 横走:同高、上一阶、下一阶
                 for (int dx = -1; dx <= 1; dx += 2)
                     for (int dy = -1; dy <= 1; dy++)
-                        Push(seen, q, x + dx, y + dy);
+                        Visit(x + dx, y + dy);
                 // 跳:正上方 JumpReach 格内,中途不能有挡的
                 for (int d = 1; d <= JumpUp; d++)
-                {
-                    if (!CellKind.Passable(x, y - d)) break;
-                    Push(seen, q, x, y - d);
-                }
+                    if (Visit(x, y - d) == Cell.Lava) break;
                 // 掉:正下方一直到落地。【这一条必须用 Stands】
                 // 掉是被动的,人停在真有地的那行;用 CanStandAfterBuild 的话正下方第一格空气
                 // 就算"到了",等于原地悬空,再也找不到底
                 for (int d = 1; d <= FallDown; d++)
-                {
-                    if (CellKind.Of(x, y + d) == Cell.Solid) break;
-                    if (CellKind.Stands(x, y + d)) { Push(seen, q, x, y + d); break; }
-                }
+                    if (Visit(x, y + d, landingOnly: true) is Cell.Solid or Cell.Stand) break;
             }
             return seen;
         }
@@ -263,30 +346,5 @@ namespace TerraBlind
         const int MaxRegion = 3000;   // 泛洪上限。坑再大也就这么大,超了说明本来就不是"坑"
         const int JumpUp = 6;         // 和 MazeWand.JumpReach 一致
         const int FallDown = 30;
-
-        // 【收 Build 不收 Pillar】。Build 是"旁边锚得住,铺一块平台就站得上",那是坑壁边上
-        // 实实在在的落脚点;Pillar 是"四周没锚点,只能从底下砌塔上来"。空中每一格都算 Pillar,
-        // 收了它泛洪会顺着天空铺到 MaxRegion,挑出一个几十格外的目标,又回到白烧预算。
-        //
-        // 【Solid 里挖得动的也收】。A* 自己是会挖的(DigThroughWall/DigDown/DigUp 都在它的边生成里),
-        // 可挑目标这一步原来只认"不动地形就能站"的格。人卡在黑曜石坑里,出去的唯一办法是挖穿墙,
-        // 泛洪里没有这条边,于是铺满 3000 格上限全在坑内绕,报"整片都不比现在好",A* 连搜都不搜。
-        // 现场:(1040,953) 一带 H 全在 2064~2186,五次 escape 全是这句。
-        // 挖不动的(黑曜石/蜂巢)照旧不收。那是物理不可能,不是贵
-        static bool FloodOk(int x, int y)
-        {
-            var k = CellKind.Of(x, y);
-            if (k == Cell.Stand || k == Cell.Build) return true;
-            if (k != Cell.Solid) return false;
-            return DigTable.MineableWith(x, y, _floodPick);
-        }
-        static int _floodPick;
-
-        static void Push(HashSet<(int x, int y)> seen, Queue<(int x, int y)> q, int x, int y)
-        {
-            if (!FloodOk(x, y)) return;
-            if (!seen.Add((x, y))) return;
-            q.Enqueue((x, y));
-        }
     }
 }

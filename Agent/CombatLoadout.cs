@@ -12,12 +12,25 @@ public static class CombatLoadout
 {
     sealed record AmmoUse(int Weapon, int Ammo);
     static readonly ConditionalWeakTable<Player, AmmoUse> lastAmmoUse = new();
-    public static int PreferredType;
-    public static int AmmoFallbackType;
-    internal static bool ContextualPreference;
-    static long contextualChoiceExpires;
-    static string preferenceNode;
-    static (int Type, int Fallback, bool Contextual) preferenceBeforeNode;
+    sealed class ActorState
+    {
+        public int PreferredType;
+        public int AmmoFallbackType;
+        public bool ContextualPreference;
+        public long contextualChoiceExpires;
+        public string preferenceNode;
+        public (int Type, int Fallback, bool Contextual) preferenceBeforeNode;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    public static ref int PreferredType => ref BotState.PreferredType;
+    public static ref int AmmoFallbackType => ref BotState.AmmoFallbackType;
+    internal static ref bool ContextualPreference => ref BotState.ContextualPreference;
+    static ref long contextualChoiceExpires => ref BotState.contextualChoiceExpires;
+    static ref string preferenceNode => ref BotState.preferenceNode;
+    static ref (int Type, int Fallback, bool Contextual) preferenceBeforeNode => ref BotState.preferenceBeforeNode;
 
     internal static void SetPreference(int type, int fallback, bool contextual, string node = null)
     {
@@ -54,6 +67,13 @@ public static class CombatLoadout
 
     public static bool Usable(Item item) => item != null && !item.IsAir && item.damage > 0 && item.ammo == 0
         && item.pick == 0 && item.axe == 0 && item.hammer == 0;
+
+    internal static bool HasDistanceOption(Player player) => player.inventory.Take(50).Any(item =>
+        Usable(item) && item.shoot > 0 && !item.consumable
+        && (!ContentSamples.ProjectilesByType.TryGetValue(item.shoot, out var shot)
+            || shot.aiStyle is not (ProjAIStyleID.ShortSword or ProjAIStyleID.Spear))
+        && CanUse(player, item));
+
     public static bool CanUse(Player player, Item item)
     {
         if (!Usable(item) || item.mana * player.manaCost > player.statMana) return false;

@@ -21,28 +21,54 @@ namespace TerraBlind
 		// cells BELOW the rope's top and therefore unable to reach the cell above it. Ending the action at the top
 		// and reporting that cell outright, is what lets the next action use the coordinate instead of deriving it.
 		private enum Ph { Idle, Place, Climb, TopUp, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _slot = -1;
+		    public int _want;
+		    public int _placed;
+		    public int _already;
+		    public int _targetWy;
+		    public int _climbToCy;
+		    public int _climbFrames;
+		    public int _lastOriginCy;
+		    public int _climbStall;
+		    public bool _swingIssued;
+		    public int _topWy = -1;
+		    public int _col;
+		    public int _topStall;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _slot = -1;
-		private static int _want, _placed, _already;
-		private static int _targetWy;          // the cell currently being placed into
-		private static int _climbToCy;         // origin cell we must reach before placing again
-		private static int _climbFrames;
-		private static int _lastOriginCy;      // to notice the climb actually progressing
-		private static int _climbStall;
-		private static bool _swingIssued;      // we started a swing whose outcome is ours to read
-		private static int _topWy = -1;        // highest rope cell of this column (world Y)
-		private static int _col;               // 整根绳梯钉在这一列,开工时定,中途不跟着身体走
-		private static int _topStall;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _want => ref BotState._want;
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _already => ref BotState._already;
+		private static ref int _targetWy => ref BotState._targetWy;          // the cell currently being placed into
+		private static ref int _climbToCy => ref BotState._climbToCy;         // origin cell we must reach before placing again
+		private static ref int _climbFrames => ref BotState._climbFrames;
+		private static ref int _lastOriginCy => ref BotState._lastOriginCy;      // to notice the climb actually progressing
+		private static ref int _climbStall => ref BotState._climbStall;
+		private static ref bool _swingIssued => ref BotState._swingIssued;      // we started a swing whose outcome is ours to read
+		private static ref int _topWy => ref BotState._topWy;        // highest rope cell of this column (world Y)
+		private static ref int _col => ref BotState._col;               // 整根绳梯钉在这一列,开工时定,中途不跟着身体走
+		private static ref int _topStall => ref BotState._topStall;
 
 		// A climb that stops making progress is stuck (blocked above, fell off, not actually on a rope). Bounded so
 		// no path here can hang: this is the structural guarantee, not a heuristic.
 		private const int ClimbStallLimit = 120;
 
 		public static bool IsRunning => _ph == Ph.Place || _ph == Ph.Climb || _ph == Ph.TopUp;
-		public static string Outcome = "idle";   // idle running done no_item blocked stuck
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done no_item blocked stuck
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 
 		public static bool Start(string itemName, int n, out string why)

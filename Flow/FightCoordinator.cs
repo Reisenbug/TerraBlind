@@ -9,26 +9,58 @@ namespace TerraBlind
 {
     public static class FightCoordinator
     {
-        private static volatile bool _active;
-        private static volatile int _framesLeft;
-        private static float _maxDistTiles = 20f;
+        sealed class ActorState
+        {
+            public volatile bool _active;
+            public volatile int _framesLeft;
+            public float _maxDistTiles = 20f;
+            public HashSet<int> _types;
+            public NPC _actionTarget;
+            public bool _endWithoutTarget;
+            public bool EndedWithoutTarget;
+            public bool _idleDefense;
+            public bool NavigationSnapshotPending;
+            public bool _usingItem;
+            public bool _evading;
+            public bool _evadeJumpHeld;
+            public (int Player, int Index, int Type, double ObservedDamage)? _lethalContact;
+            public int _animationSlot = -1;
+            public Vector2 _animationAim;
+            public NPC _animationTarget;
+            public bool _animationAttack;
+            public bool _animationSeen;
+            public bool _attackNext;
+            public Vector2? AimTarget;
+            public uint EvasionRevision;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static bool _active { get => BotState._active; set => BotState._active = value; }
+        private static int _framesLeft { get => BotState._framesLeft; set => BotState._framesLeft = value; }
+        private static ref float _maxDistTiles => ref BotState._maxDistTiles;
         private const int TimeoutFrames = 360;
-        private static HashSet<int> _types;
-        private static NPC _actionTarget;
-        private static bool _endWithoutTarget;
-        internal static bool EndedWithoutTarget { get; private set; }
-        private static bool _idleDefense;
-        internal static bool NavigationSnapshotPending;
-        private static bool _usingItem;
-        private static bool _evading;
-        private static bool _evadeJumpHeld;
-        private static int _animationSlot = -1;
-        private static Vector2 _animationAim;
-        private static NPC _animationTarget;
-        private static bool _animationAttack, _animationSeen, _attackNext;
+        private static ref HashSet<int> _types => ref BotState._types;
+        private static ref NPC _actionTarget => ref BotState._actionTarget;
+        private static ref bool _endWithoutTarget => ref BotState._endWithoutTarget;
+        internal static bool EndedWithoutTarget { get => BotState.EndedWithoutTarget; private set => BotState.EndedWithoutTarget = value; }
+        private static ref bool _idleDefense => ref BotState._idleDefense;
+        internal static ref bool NavigationSnapshotPending => ref BotState.NavigationSnapshotPending;
+        private static ref bool _usingItem => ref BotState._usingItem;
+        private static ref bool _evading => ref BotState._evading;
+        private static ref bool _evadeJumpHeld => ref BotState._evadeJumpHeld;
+        private static ref (int Player, int Index, int Type, double ObservedDamage)? _lethalContact => ref BotState._lethalContact;
+        private static ref int _animationSlot => ref BotState._animationSlot;
+        private static ref Vector2 _animationAim => ref BotState._animationAim;
+        private static ref NPC _animationTarget => ref BotState._animationTarget;
+        private static ref bool _animationAttack => ref BotState._animationAttack;
+        private static ref bool _animationSeen => ref BotState._animationSeen;
+        private static ref bool _attackNext => ref BotState._attackNext;
         private static readonly Dictionary<int, Vector2> _selfBlastSizes = new();
-        public static Vector2? AimTarget { get; private set; }
+        public static Vector2? AimTarget { get => BotState.AimTarget; private set => BotState.AimTarget = value; }
         internal static bool OwnsUseInput => _usingItem;
+        internal static NPC AttackTarget => AimTarget.HasValue ? _animationTarget : null;
         internal static bool OwnsEvadeInput => _evading;
         public static bool AttackAnimationActive => _animationSlot >= 0 && _animationAttack && Main.LocalPlayer.itemAnimation > 0;
         static bool ApproachingHellSite => AgentTools.ControlSession.Tool == "hell_run" && RecedingNav.Active;
@@ -114,14 +146,37 @@ namespace TerraBlind
                         && FallSafety.LandingDamage(player, player.position, player.fallStart) > 0);
 
         internal static int EstimateProjectileDamage(Player player, Projectile shot)
-            => Math.Max(1, (int)((shot.damage * 2f
-                - Math.Max(0, player.statDefense - shot.ArmorPenetration) * player.DefenseEffectiveness.Value)
+            => EstimateIncomingDamage(player, shot.damage * 2f, shot.ArmorPenetration);
+
+        internal static int EstimateIncomingDamage(Player player, float sourceDamage, int armorPenetration = 0)
+            => sourceDamage <= 0 ? 0 : Math.Max(1, (int)((sourceDamage
+                - Math.Max(0, player.statDefense - armorPenetration) * player.DefenseEffectiveness.Value)
                 * (1f - player.endurance)));
+
+        internal static void PreserveContactEscape(Player player, int index, int type, double observedDamage = 0)
+        {
+            if (_lethalContact is { } previous && previous.Player == player.whoAmI
+                && previous.Index == index && previous.Type == type)
+                observedDamage = Math.Max(observedDamage, previous.ObservedDamage);
+            _lethalContact = (player.whoAmI, index, type, observedDamage);
+        }
+
+        internal static void ClearContactEscape() => _lethalContact = null;
+
+        static NPC ContactThreat(Player p)
+        {
+            if (_lethalContact is not { } threat || threat.Player != p.whoAmI) return null;
+            var enemy = threat.Index >= 0 && threat.Index < Main.npc.Length ? Main.npc[threat.Index] : null;
+            if (!p.dead && enemy is { active: true, friendly: false } && enemy.type == threat.Type
+                && Math.Max(threat.ObservedDamage, EstimateIncomingDamage(p, enemy.damage)) >= p.statLife) return enemy;
+            ClearContactEscape();
+            return null;
+        }
 
         internal static (NPC Source, double Damage) ProjectilePressure(Player player)
         {
-            var hit = AgentTools.LastDamage;
-            if (hit?["kind"]?.ToString() != "hurt" || hit["attacker"]?["via"]?.ToString() != "projectile") return default;
+            var hit = AgentTools.LastProjectileDamage;
+            if (hit?["player_slot"]?.GetValue<int>() != player.whoAmI) return default;
             long age = (long)Main.GameUpdateCount - hit["tick"].GetValue<long>();
             double damage = hit["damage"].GetValue<double>();
             if (age is < 0 or > 300 || damage <= 0 || player.statLife > 2 * damage) return default;
@@ -157,7 +212,7 @@ namespace TerraBlind
         {
             bool blocked = target != null && NeedsClearLine(p.HeldItem)
                 && !Collision.CanHitLine(p.Center, 4, 4, target.Center, 4, 4);
-            var shots = new List<(Projectile Shot, Vector2[] Path, int Damage)>();
+            var shots = new List<(Projectile Shot, Vector2[] Path, Vector2 Acceleration, int Damage)>();
             var enemies = new List<(NPC Enemy, Vector2[] Path)>();
             float sideSpeed = Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
             float verticalSpeed = p.velocity.Y * p.gravDir;
@@ -165,12 +220,14 @@ namespace TerraBlind
             float dropSpeed = Math.Max(verticalSpeed, p.maxFallSpeed);
             var center = p.Center;
             var playerTopLeft = center - new Vector2(p.width / 2f, p.height / 2f);
-            bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin, Vector2[] path = null)
+            bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin,
+                Vector2[] path = null, Vector2 acceleration = default)
             {
                 float halfWidth = (p.width + width) / 2f + margin, halfHeight = (p.height + height) / 2f + margin;
-                for (int frame = 1; frame <= (path?.Length ?? 24); frame++)
+                int horizon = path?.Length ?? (acceleration == Vector2.Zero ? 24 : AgentProjectileEvidence.AccelerationHorizon);
+                for (int frame = 1; frame <= horizon; frame++)
                 {
-                    var point = path == null ? origin + velocity * frame : path[frame - 1];
+                    var point = path == null ? AgentProjectileEvidence.Project(origin, velocity, acceleration, frame) : path[frame - 1];
                     var relative = point - center;
                     float down = relative.Y * p.gravDir;
                     if (Math.Abs(relative.X) < sideSpeed * frame + halfWidth
@@ -187,8 +244,9 @@ namespace TerraBlind
                         ProjectileID.JungleSpike => JungleSpikePath(shot),
                         _ => null
                     };
-                    if (CanIntercept(shot.Center, shot.velocity * (shot.extraUpdates + 1), shot.width, shot.height, 6, path))
-                        shots.Add((shot, path, EstimateProjectileDamage(p, shot)));
+                    var acceleration = path == null ? AgentProjectileEvidence.Acceleration(shot) : Vector2.Zero;
+                    if (CanIntercept(shot.Center, shot.velocity * (shot.extraUpdates + 1), shot.width, shot.height, 6, path, acceleration))
+                        shots.Add((shot, path, acceleration, EstimateProjectileDamage(p, shot)));
                 }
             foreach (var npc in Main.npc)
                 if (npc.active && !npc.friendly && !npc.townNPC && npc.damage > 0
@@ -202,6 +260,13 @@ namespace TerraBlind
                     if (path == null || CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, margin, path))
                         enemies.Add((npc, path));
                 }
+            var critical = ContactThreat(p);
+            if (critical != null && !enemies.Exists(enemy => enemy.Enemy == critical))
+            {
+                ClearContactEscape();
+                DiagLog.Write($"[agent_contact_evade] released npc={critical.whoAmI} safe_separation=true");
+                critical = null;
+            }
             int currentDirection = p.controlRight ? 1 : p.controlLeft ? -1 : 0;
             bool canStartExtraJump = p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable();
             bool canStartJump = p.velocity.Y == 0 && p.releaseJump || canStartExtraJump;
@@ -216,6 +281,8 @@ namespace TerraBlind
             bool checkFall = RecedingNav.Active && !FallSafety.Immune(p);
             bool checkLava = !p.lavaImmune && p.lavaTime <= 0;
             bool escapingLava = checkLava && Collision.LavaCollision(p.position, p.width, p.height);
+            int projectileHorizon = shots.Exists(shot => shot.Acceleration != Vector2.Zero)
+                ? AgentProjectileEvidence.AccelerationHorizon : 24;
             float Risk(int direction, bool jump, out bool projectedHit)
             {
                 projectedHit = false;
@@ -229,9 +296,11 @@ namespace TerraBlind
                 bool inLava = escapingLava;
                 float score = direction == currentDirection ? 0 : .01f;
                 if (jump != currentJump) score += .02f;
-                for (int frame = 1; frame <= (checkFall ? 96 : 24); frame++)
+                Span<bool> countedShots = stackalloc bool[shots.Count];
+                countedShots.Clear();
+                for (int frame = 1; frame <= (checkFall ? 96 : projectileHorizon); frame++)
                 {
-                    if (frame > 24 && landed) break;
+                    if (frame > projectileHorizon && landed) break;
                     float desired = direction * Math.Max(p.maxRunSpeed, p.accRunSpeed);
                     float acceleration = direction == 0 ? p.runSlowdown : p.runAcceleration;
                     velocity.X += Math.Clamp(desired - velocity.X, -acceleration, acceleration);
@@ -261,26 +330,31 @@ namespace TerraBlind
                         fallStart = FallSafety.ResetDistance(p, position - halfSize, fallStart, landed ? 0 : movement.Y, frame);
                     }
                     if (movement.Y != velocity.Y) velocity.Y = 0;
-                    if (frame > 24) continue;
+                    if (frame > projectileHorizon) continue;
                     bool contact = Collision.HurtTiles(position - halfSize, p.width, p.height, p).type >= 0;
                     if (contact && !clearingContact) return float.PositiveInfinity;
-                    if (contact) score += (25 - frame) * 1000;
+                    if (contact) score += (projectileHorizon + 1 - frame) * 1000;
                     else clearingContact = false;
                     if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge,
                         (position.X - p.width / 2f) / 16, (position.Y - p.height / 2f) / 16, p.width / 16f, p.height / 16f))
                         return float.PositiveInfinity;
-                    if (blocked && !Collision.CanHitLine(position, 4, 4, target.Center + target.velocity * frame, 4, 4)) score++;
-                    foreach (var (shot, path, damage) in shots)
+                    if (frame <= 24 && blocked && !Collision.CanHitLine(position, 4, 4, target.Center + target.velocity * frame, 4, 4)) score++;
+                    for (int i = 0; i < shots.Count; i++)
                     {
-                        if (path != null && frame > path.Length) continue;
-                        Vector2 point = path == null ? shot.Center + shot.velocity * ((shot.extraUpdates + 1) * frame) : path[frame - 1];
+                        var (shot, path, projectileAcceleration, damage) = shots[i];
+                        int horizon = path?.Length ?? (projectileAcceleration == Vector2.Zero ? 24 : projectileHorizon);
+                        if (frame > horizon) continue;
+                        Vector2 point = path == null ? AgentProjectileEvidence.Project(shot.Center,
+                            shot.velocity * (shot.extraUpdates + 1), projectileAcceleration, frame) : path[frame - 1];
                         if (Math.Abs(point.X - position.X) < (p.width + shot.width) / 2f + 6
                             && Math.Abs(point.Y - position.Y) < (p.height + shot.height) / 2f + 6)
                         {
                             projectedHit = true;
-                            score += (25 - frame) * (100 + damage + (damage >= p.statLife ? 100 : 0));
+                            score += (horizon + 1 - frame) * (countedShots[i] ? 1 : 100 + damage + (damage >= p.statLife ? 100 : 0));
+                            countedShots[i] = true;
                         }
                     }
+                    if (frame > 24) continue;
                     if (pressure.Source is { } shooter && ShooterCanSee(shooter,
                         shooterPath == null ? shooter.Center + shooter.velocity * frame : shooterPath[frame - 1],
                         p, position - halfSize))
@@ -293,14 +367,16 @@ namespace TerraBlind
                         Vector2 point = path == null ? npc.Center + npc.velocity * frame : path[frame - 1];
                         float gap = Math.Max(Math.Abs(point.X - position.X) - (p.width + npc.width) / 2f,
                             Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
-                        if (gap < 4)
+                        float margin = npc.boss ? 32 : 16;
+                        if (npc == critical) score += (25 - frame) * margin / (1 + Math.Max(0, gap));
+                        if (gap < (npc == critical ? margin : 4))
                         {
                             projectedHit = true;
-                            score += (25 - frame) * (100 + npc.damage);
+                            score += (25 - frame) * (100 + npc.damage
+                                + (npc == critical ? 100 + margin - gap : 0));
                         }
                         else
                         {
-                            float margin = npc.boss ? 32 : 16;
                             if (gap < margin) score += (25 - frame) * (margin - gap);
                         }
                     }
@@ -312,16 +388,21 @@ namespace TerraBlind
             }
             (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
             float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
-            if (RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
+            float baselineRisk = bestRisk;
+            var candidateRisks = !_evading && shots.Count > 0 && routeHit ? new List<string>() : null;
+            if (critical == null && RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
                 && (LegacyNativePrediction.HoldingAnchor || StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump))) return best;
             foreach (int direction in new[] { -1, 0, 1 })
             foreach (bool jump in new[] { false, true })
             {
                 if (jump && !canStartJump && !canHoldJump) continue;
                 float risk = Risk(direction, jump, out _);
+                candidateRisks?.Add($"{direction}/{jump}:{risk:0.##}");
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
-            return best;
+            if (best.Apply && candidateRisks != null)
+                DiagLog.Write($"[agent_evade_choice] baseline={currentDirection}/{currentJump}:{baselineRisk:0.##} selected={best.Direction}/{best.Jump}:{bestRisk:0.##} candidates={string.Join(',', candidateRisks)}");
+            return critical != null && float.IsFinite(bestRisk) ? (best.Direction, best.Jump, true) : best;
         }
 
         static Vector2[] TerrainLimitedEnemyPath(NPC npc)
@@ -448,7 +529,10 @@ namespace TerraBlind
 
         public static void Tick(Player p) => Tick(p, AgentTools.AutonomyActive);
 
-        internal static void Tick(Player p, bool processing, bool primaryItemUse = false)
+        internal static uint EvasionRevision { get => BotState.EvasionRevision; private set => BotState.EvasionRevision = value; }
+
+        internal static void Tick(Player p, bool processing, bool primaryItemUse = false, bool allowMovement = true,
+            bool bossOwnsUse = false)
         {
             AimTarget = null;
             if (HoldingFallProtection(p))
@@ -460,12 +544,13 @@ namespace TerraBlind
             }
             bool evading = false;
             bool holdingJump = false;
-            if ((processing || IsActive) && !p.dead && !Manual.On && AgentNetwork.CanAutomate
+            bool contactEscape = false;
+            if (allowMovement && (processing || IsActive) && !p.dead && !Manual.On && AgentNetwork.CanAutomate
                 && !PvpDuel.Active && !PlayerCombat.Active && !AgentTools.ContactEscapeActive
                 && !AgentTools.ControlSession.OwnsDirectMovement
                 && !BridgeStart.ReservesMovement
                 && !FeedbackControl.IsApplying
-                && (!CombatForecast.ReservesRoutePrefix || ProjectilePressure(p).Source != null)
+                && (!CombatForecast.ReservesRoutePrefix || ProjectilePressure(p).Source != null || ContactThreat(p) != null)
                 && AgentPermissions.CanDodge(delegated: true))
             {
                 bool bossMovement = false;
@@ -476,6 +561,7 @@ namespace TerraBlind
                 var evade = Evade(p, projectilesOnly: bossMovement);
                 if (evade.Apply)
                 {
+                    EvasionRevision++;
                     p.controlLeft = evade.Direction < 0;
                     p.controlRight = evade.Direction > 0;
                     bool escapingHoney = Dodge.OwnsMovement && p.honeyWet && !p.ignoreWater && p.controlUp;
@@ -484,12 +570,25 @@ namespace TerraBlind
                     p.controlJump = evade.Jump || escapingHoney && p.controlJump;
                     evading = true;
                     holdingJump = evade.Jump;
+                    contactEscape = ContactThreat(p) != null;
                 }
             }
             _evadeJumpHeld = holdingJump;
             if (evading != _evading)
                 DiagLog.Write($"[agent_evade] active={evading} tick={Main.GameUpdateCount} x={p.position.X} y={p.position.Y} hp={p.statLife}");
             _evading = evading;
+            if (bossOwnsUse || PvpDuel.Active && !PvpDuel.ExternalAction)
+            {
+                _animationSlot = -1;
+                _animationTarget = null;
+                _usingItem = _idleDefense = false;
+                return;
+            }
+            if (contactEscape && primaryItemUse && p.HeldItem.createTile >= 0)
+            {
+                p.controlUseItem = false;
+                primaryItemUse = false;
+            }
             if (!AgentPermissions.CanAttack(delegated: true)) { Stop(); return; }
             if (_animationSlot >= 0 && p.itemAnimation > 0 && !p.dead && !Manual.On)
             {
@@ -528,7 +627,7 @@ namespace TerraBlind
             bool placing = PlaceAction.IsRunning || PlaceCoordinator.IsActive || PlaceWalls.IsRunning
                 || p.HeldItem.createTile >= 0 && (primaryItemUse || p.itemTime > 0);
             int closeWeapon = -1;
-            NPC closeThreat = mining && !placing ? FindNearest(p, !IsActive, out closeWeapon, closeOnly: true) : null;
+            NPC closeThreat = mining && !placing ? FindNearest(p, !IsActive, out closeWeapon, out _, closeOnly: true) : null;
             bool miningAction = AgentTools.ControlSession.Active
                 && AgentControlSession.Behavior(AgentTools.ControlSession.Tool) == ControlBehavior.Mining;
             bool itemBusy = placing || mining && !_attackNext && closeThreat == null || !mining && (primaryItemUse || ItemUseCoordinator.IsActive
@@ -552,11 +651,18 @@ namespace TerraBlind
                 return;
             }
             int weaponSlot = closeWeapon;
-            NPC target = closeThreat ?? FindNearest(p, idle, out weaponSlot);
+            bool delegatedBossInRange = false;
+            NPC target = closeThreat ?? FindNearest(p, idle, out weaponSlot, out delegatedBossInRange);
             if (target != null) weaponSlot = CombatLoadout.ReadySlot(p, weaponSlot);
 
             if (target == null || weaponSlot < 0)
             {
+                if (delegatedBossInRange)
+                {
+                    _framesLeft = TimeoutFrames;
+                    _usingItem = _idleDefense = false;
+                    return;
+                }
                 if (!mining) p.controlUseItem = false;
                 else RememberAnimation(p, false);
                 _idleDefense = false;
@@ -581,23 +687,41 @@ namespace TerraBlind
 
             p.selectedItem = weaponSlot;
             p.delayUseItem = p.mouseInterface = false;
-            p.controlUseItem = CanHitTarget(p, p.HeldItem, target.Center, target.width / 2f);
+            p.controlUseItem = CanHitTarget(p, p.HeldItem, target.Center, target.width / 2f)
+                && JevariaCombat.ProjectileAim.WantsUseInput(p, p.HeldItem);
             _usingItem = p.controlUseItem;
             RememberAnimation(p, true);
         }
 
-        private static NPC FindNearest(Player p, bool idle, out int weaponSlot, bool closeOnly = false)
+        static float ContactTime(Player player, NPC enemy, int horizon)
+        {
+            var half = new Vector2((player.width + enemy.width) * .5f, (player.height + enemy.height) * .5f);
+            float time = TerrainInspection.RayEntry(enemy.Center - player.Center, enemy.velocity - player.velocity,
+                -half, half, horizon);
+            if (!float.IsFinite(time) || time == 0 || enemy.noTileCollide) return time;
+            var topLeft = new Vector2(player.position.X, player.position.Y);
+            return Collision.CanHitLine(enemy.position, enemy.width, enemy.height, topLeft, player.width, player.height)
+                ? time : float.PositiveInfinity;
+        }
+
+        private static NPC FindNearest(Player p, bool idle, out int weaponSlot, out bool delegatedBossInRange, bool closeOnly = false)
         {
             weaponSlot = -1;
+            delegatedBossInRange = false;
+            bool delegatingBoss = !idle && !closeOnly && _endWithoutTarget && (_types != null || _actionTarget != null)
+                && Dodge.Enabled && Combat.Enabled && !PvpDuel.Active && !PlayerCombat.Active;
             float pcx = p.position.X + p.width / 2f;
             float pcy = p.position.Y + p.height / 2f;
             float maxDist = (idle ? 20f : _maxDistTiles) * 16f;
             NPC best = null;
             float bestDist = float.MaxValue;
-            bool bestAttacker = false;
+            int bestPriority = -1;
             var damage = AgentTools.LastDamage;
             var attacker = damage?["attacker"];
             bool attackerOnly = ApproachingHellSite;
+            bool defendingTeammate = idle && !attackerOnly && AgentTools.Actions.FollowingTeammate;
+            var leader = defendingTeammate ? AgentTools.DefenseLeader(p) : null;
+            float bestContact = float.PositiveInfinity;
             long age = (long)Main.GameUpdateCount - (damage?["tick"]?.GetValue<long>() ?? -1000);
             for (int i = 0; i < Main.maxNPCs; i++)
             {
@@ -623,14 +747,30 @@ namespace TerraBlind
                 bool recentAttacker = age >= 0 && age <= 300 && attacker?["npc_index"]?.GetValue<int>() == i
                     && attacker?["npc_type"]?.GetValue<int>() == npc.type;
                 if (attackerOnly && !recentAttacker) continue;
+                if (delegatingBoss && npc.boss) delegatedBossInRange = true;
                 int slot = CombatLoadout.Select(p, npc, allowPickaxeFallback: true,
                     allowAlternative: idle && recentAttacker && age <= 60 && attacker?["via"]?.ToString() == "contact");
                 if (slot < 0) continue;
-                if (best == null || recentAttacker && !bestAttacker || recentAttacker == bestAttacker && dist < bestDist)
+                int priority = recentAttacker ? 3 : 0;
+                float contact = float.PositiveInfinity;
+                if (defendingTeammate && CanHitTarget(p, p.inventory[slot], npc.Center, npc.width / 2f))
                 {
+                    if (leader != null)
+                    {
+                        var weapon = p.inventory[slot];
+                        int horizon = CombinedHooks.TotalAnimationTime(weapon.useAnimation, p, weapon);
+                        contact = Math.Min(ContactTime(p, npc, horizon), ContactTime(leader, npc, horizon));
+                    }
+                    if (!recentAttacker)
+                        priority = float.IsFinite(contact) ? 2 : AgentTools.RecentlyHitTeammate(p, npc) ? 1 : 0;
+                }
+                if (priority > bestPriority || priority == bestPriority &&
+                    (contact < bestContact || contact == bestContact && dist < bestDist))
+                {
+                    bestContact = contact;
                     bestDist = dist;
                     best = npc;
-                    bestAttacker = recentAttacker;
+                    bestPriority = priority;
                     weaponSlot = slot;
                 }
             }

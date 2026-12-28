@@ -12,18 +12,34 @@ namespace TerraBlind
 	// already bakes in boots/wings/honey/etc., so predicting with it never goes stale the way a hard-coded distance
 	// would.
 	//
-	// Each frame compare the remaining distance to that predicted slide:
-	//   remaining > slide  → not far enough; keep pushing toward the target
-	//   remaining ≤ slide  → release (or brake), momentum will carry us the rest of the way onto the cell
+	// Each frame, release if coasting ends inside the target interval.
+	// Otherwise press in the direction that brings the predicted stop closer to the interval.
 	// Done when centered within half a tile, ~stopped, on the ground, for a few frames.
 	public static class SettleAt
 	{
-		private static bool _running;
-		private static int _col;
-		private static float _targetPx;          // world-x of the target column's CENTER
-		private static float _tol = HalfTile;
-		private static int _frames, _stableFrames;
-		private static System.Predicate<Player> _acceptedPosition;
+		sealed class ActorState
+		{
+		    public bool _running;
+		    public int _col;
+		    public float _targetPx;
+		    public float _tol = HalfTile;
+		    public int _frames;
+		    public int _stableFrames;
+		    public System.Predicate<Player> _acceptedPosition;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref bool _running => ref BotState._running;
+		private static ref int _col => ref BotState._col;
+		private static ref float _targetPx => ref BotState._targetPx;          // world-x of the target column's CENTER
+		private static ref float _tol => ref BotState._tol;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _stableFrames => ref BotState._stableFrames;
+		private static ref System.Predicate<Player> _acceptedPosition => ref BotState._acceptedPosition;
 
 		private const int MaxFrames = 300;
 		private const int StableNeeded = 5;      // frames centered & ~stopped to call it settled
@@ -31,8 +47,8 @@ namespace TerraBlind
 		public const float VxDead = 0.05f;       // treat |vx| below this as stopped(到达判定共用这一份)
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";   // idle running done timeout
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done timeout
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(int col, out string why) => StartPx(col, col * 16f + 8f, HalfTile, out why);
 
@@ -118,28 +134,9 @@ namespace TerraBlind
 			float slow = System.MathF.Max(p.runSlowdown, 0.01f);
 			float slide = vx * vx / (2f * slow);               // magnitude
 			float slideSigned = System.MathF.Sign(vx) * slide; // along the current motion
-
-			// If letting go now would carry us PAST the target, stop feeding speed, release, or brake if we are
-			// overshooting fast. Otherwise we still need more distance, so push toward the target.
-			bool wouldReachOrPass = System.MathF.Abs(slideSigned) >= System.MathF.Abs(err)
-									 && System.MathF.Sign(slideSigned) == System.MathF.Sign(err);
-
-			if (wouldReachOrPass)
-			{
-				// coasting will land us on (or past) the cell. If we are clearly going to overshoot, brake against
-				// the motion; otherwise release and let friction do the rest.
-				float overshoot = System.MathF.Abs(slideSigned) - System.MathF.Abs(err);
-				if (overshoot > _tol)
-				{
-					if (vx > 0f) p.controlLeft = true; else if (vx < 0f) p.controlRight = true;
-				}
-				// else release, the coast lands within tolerance.
-			}
-			else
-			{
-				// not enough momentum to reach the target → push toward it.
-				if (err > 0f) p.controlRight = true; else p.controlLeft = true;
-			}
+			float errorAtStop = err - slideSigned;
+			if (errorAtStop > _tol) p.controlRight = true;
+			else if (errorAtStop < -_tol) p.controlLeft = true;
 		}
 
 		public static string StatusJson()

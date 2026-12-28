@@ -51,7 +51,7 @@ namespace TerraBlind
         public override void PostDrawTiles()
         {
             if (!PathVisSystem.Enabled) return;   // 总闸,和另一个绘制出口共用
-            if (!RecedingNav.Active) return;
+            if (RecedingNav.DisplayActor is not { } actor) return;
             Dictionary<(int, int), int> field;
             int curCx, curCy, curH; List<StateSpacePlanner.Cand> cands; (int, int)? chosen; float score; int ttl;
             (float x, float y) dS, dM, dL;
@@ -66,16 +66,15 @@ namespace TerraBlind
             // BLUE compass line: gradient downhill from the player to the goal
             if (field != null)
             {
-                var lp = Main.LocalPlayer;
-                var c = (x: (int)(lp.Center.X / 16f), y: (int)((lp.position.Y + lp.height) / 16f) - 1);
+                var c = StateSpacePlanner.StandCell(actor.position.X, actor.position.Y);
                 var seen = new HashSet<(int, int)>();
                 for (int s = 0; s < 4000; s++)
                 {
                     if (!field.TryGetValue(c, out int hc) || c == (_goalWx, _goalWy) || !seen.Add(c)) break;
-                    Tile(sb, c.x, c.y, new Color(60, 140, 255, 70));
+                    Tile(sb, c.cx, c.cy, new Color(60, 140, 255, 70));
                     var bst = c; int bh = hc;
                     foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
-                        if (field.TryGetValue((c.x + dx, c.y + dy), out int hn) && hn < bh) { bh = hn; bst = (c.x + dx, c.y + dy); }
+                        if (field.TryGetValue((c.cx + dx, c.cy + dy), out int hn) && hn < bh) { bh = hn; bst = (c.cx + dx, c.cy + dy); }
                     if (bst == c) break; c = bst;
                 }
             }

@@ -58,6 +58,54 @@ public static class FallSafety
             new Vector2(frames[^1].Px, frames[^1].Py), fallStart) == 0;
     }
 
+    internal static bool LethalWithoutPlacement(Player player, List<PhysicsSimulator.ControlInput> frames)
+    {
+        int firstPlacement = frames.FindIndex(frame => frame.Place);
+        if (firstPlacement < 0) return false;
+        var position = player.position;
+        var velocity = player.velocity;
+        int fallStart = velocity.Y * player.gravDir > 0 ? player.fallStart : (int)(position.Y / 16);
+        for (int i = 0; i < firstPlacement; i++)
+        {
+            var frame = frames[i];
+            position = new Vector2(frame.Px, frame.Py);
+            velocity = new Vector2(frame.Vx, frame.Vy);
+            fallStart = ResetDistance(player, position, fallStart, velocity.Y, i + 1);
+        }
+        return LethalWithoutSupport(player, frames, firstPlacement, position, velocity, fallStart);
+    }
+
+    static bool LethalWithoutSupport(Player player, IReadOnlyList<PhysicsSimulator.ControlInput> frames,
+        int start, Vector2 position, Vector2 velocity, int fallStart)
+    {
+        bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
+        bool honey = Collision.honey, shimmer = Collision.shimmer;
+        try
+        {
+            var state = new PhysicsSimulator.State { Px = position.X, Py = position.Y, Vx = velocity.X, Vy = velocity.Y,
+                Grounded = velocity.Y == 0, WasWet = Collision.WetCollision(position, player.width, player.height) };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            const int landingLookahead = 60;
+            for (int i = start; i < frames.Count + landingLookahead; i++)
+            {
+                state = PhysicsSimulator.Step(state, i < frames.Count ? frames[i] : default, physics);
+                position = new Vector2(state.Px, state.Py);
+                if (state.Grounded)
+                {
+                    if (LandingDamage(player, position, fallStart) >= player.statLife) return true;
+                    if (i >= frames.Count - 1) return false;
+                }
+                fallStart = ResetDistance(player, position, fallStart, state.Vy, i + 1);
+            }
+            return LandingDamage(player, position, fallStart) >= player.statLife;
+        }
+        finally
+        {
+            Collision.up = up; Collision.down = down; Collision.stair = stair; Collision.stairFall = stairFall;
+            Collision.honey = honey; Collision.shimmer = shimmer;
+        }
+    }
+
     static bool Wet(Player player, Vector2 position)
     {
         int width = Math.Min(10, player.width), height = player.height / 2;

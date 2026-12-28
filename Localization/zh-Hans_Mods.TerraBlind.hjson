@@ -1,0 +1,242 @@
+Items: {
+	NavWand: {
+		// DisplayName: Nav Wand
+		// Tooltip: ""
+	}
+
+	MazeWand: {
+		// DisplayName: Maze Wand
+		/* Tooltip:
+			'''
+			Left: maze path to target
+			Right: cost-field heatmap (green near goal, red far)
+			''' */
+	}
+
+	RecordWand: {
+		// DisplayName: Record Wand
+		// Tooltip: Right: toggle recording human input
+	}
+}
+
+Keybinds: {
+	NextBotCamera.DisplayName: 轮切 Bot 和我的视角
+	// ToggleMazeNav.DisplayName: Toggle Maze Nav
+	// ToggleRecedingNav.DisplayName: Toggle Receding Nav
+	// ShowHellLine.DisplayName: Show Hell Bridge Line
+	// PreviewDescent.DisplayName: Preview Descent And Bridge
+	// TestPlatDown.DisplayName: Test Platform Descent
+	// BuildHellBridge.DisplayName: Build Hell Bridge
+	// ShowHouseSite.DisplayName: Show House Site
+	// TestBridge.DisplayName: Test Bridge
+	// TestRoom.DisplayName: Test Room
+	// TestReachWork.DisplayName: Test Reach Work
+	// ShowMinima.DisplayName: Show Minima
+	// ToggleManual.DisplayName: Toggle Manual Control
+}
+
+ConfigText: {
+	Auto: 自动识别
+	DefaultStyle: 默认风格 · 点击编辑
+	DefaultModel: 沿用 Codex 设置
+	SavedKey: 已填写 · 点击编辑
+	Masked: 按住 Alt 查看密钥
+	Empty: 未填写 · 点击编辑
+}
+
+Configs: {
+	Config: {
+		DisplayName: 模组设置
+
+		AiClient: {
+			Label: 让本客户端作为联机 Bot 运行
+			Tooltip: 仅在联机中负责 Bot 的独立客户端上启用。关闭时会停止任务并解除绑定。
+		}
+
+		Headers: {
+			Agent: AI 队友
+			Codex: Codex · 默认无需填写
+			Api: API 配置 · 使用 Codex 时可跳过
+			Multiplayer: 联机 · 独立客户端
+			Assist: 辅助功能
+			Debug: 开发者工具
+			Nav: 战斗与寻路
+		}
+
+		AgentEnabled: {
+			Label: 启用内置 Agent
+			Tooltip: 启用 AI 面板，允许向 Bot 发送指令。
+		}
+
+		AgentUseCodex: {
+			Label: 默认使用本机 Codex
+			Tooltip: 沿用本机 Codex 的登录和设置，通常无需填表。关闭后默认使用 API。可在 Bot 设置中单独切换。
+		}
+
+		AgentCodexPath: {
+			Label: Codex 可执行文件路径
+			Tooltip: 留空自动查找 Codex。找不到时填写 CLI 的完整路径。
+		}
+
+		AgentCodexModel: {
+			Label: Codex 模型名
+			Tooltip: 留空使用本机 Codex 设置的模型。
+		}
+
+		AgentApiKey: {
+			Label: 默认 API 密钥
+			Tooltip: 默认 API 配置的密钥，保存在此客户端的模组配置中。
+		}
+
+		AgentBaseUrl: {
+			Label: 默认 API 地址
+			Tooltip: 默认配置的 API 根地址，例如 https://api.openai.com/v1。也可以填写完整的 /chat/completions 地址。
+		}
+
+		AgentModel: {
+			Label: 默认 API 模型
+			Tooltip: 默认 API 配置的模型 ID。请选择支持 Chat Completions 工具调用的模型。
+		}
+
+		AgentApiProfiles: {
+			Label: 其他 API 配置
+			Tooltip: 保存多套 API 地址、密钥和模型。
+		}
+
+		AgentApiProfileIndex: {
+			Label: API 配置编号（0 为默认）
+			Tooltip: 0 使用默认 API 设置，1 使用列表第一项。下次检查或发送指令时生效。
+		}
+
+		AgentPersona: {
+			Label: Bot 回复风格
+			Tooltip: 描述你希望 Bot 用什么语言、怎样说话。
+		}
+
+		FreezeLavaUnderFeet: {
+			// Label: Freeze lava underfoot
+			// Tooltip: Turns the lava surface you are about to land on into a block, spending one from your inventory. Off by default, since it changes your world without being asked.
+		}
+
+		AlwaysGillsAndShine: {
+			// Label: Always Gills and Shine
+			// Tooltip: Keeps the Gills and Shine buffs refreshed every frame, so the run does not drown or walk blind.
+		}
+
+		ShowOverlay: {
+			// Label: Show debug overlay
+			// Tooltip: Draws the bridge line, house box and treasure markers over the world. Turn it off before recording.
+		}
+
+		EnableDeveloperControls: {
+			Label: 开发者控制
+			Tooltip: 启用旧版演示和开发者快捷键。可在控制设置中分配按键。
+		}
+
+		ShowPlannerTrails: {
+			// Label: Show planner trails
+			// Tooltip: Also draws the A* search dots and jump arcs. Dense enough to hide the terrain underneath.
+		}
+
+		AvoidDanger: {
+			// Label: Avoid danger when picking a step
+			// Tooltip: Prices fall damage and nearby enemies into the choice of the next move, so the route bends around drops and mobs. Off by default, since it changes long-tuned pathfinding.
+		}
+
+		FightBack: {
+			// Label: Fight back
+			// Tooltip: Swings at the nearest enemy that is close and not behind blocks. Shares the use-item control with placing and mining, so it waits rather than interrupting work in progress.
+		}
+
+		DodgeBoss: {
+			// Label: Dodge Boss
+			// Tooltip: ""
+		}
+
+		ShowJevHud: {
+			// Label: Show Jev Hud
+			// Tooltip: ""
+		}
+
+		BossKnowledge: {
+			// Label: Boss Knowledge
+			// Tooltip: ""
+		}
+
+		BossPlaybook: {
+			// Label: Boss playbook overrides
+			/* Tooltip:
+				'''
+				One entry per boss, filled in for you with the text the mod ships. Edit How It Fights to change what Jev is told, without rebuilding the mod.
+				Uncheck Enabled, or clear the text, to fight that one boss with no playbook at all. Deleting an entry just restores the built-in text on the next load.
+				''' */
+		}
+
+		TypeSafeKey: {
+			// Label: TypeSafe API key
+			/* Tooltip:
+				'''
+				Key for the Jev calls that drive boss fighting. Paste it here once and it is copied to the .env file in the mod source folder, which git and the mod build both skip.
+				Then clear this box: whatever stays here is also kept in plain text in ModConfigs/TerraBlind.json, so do not share that file.
+				''' */
+		}
+
+		AimAhead: {
+			// Label: Aim Ahead
+			// Tooltip: ""
+		}
+
+		RandomBrain: {
+			// Label: Random Brain (control group)
+			// Tooltip: Replace Jev's movement intent with a random pick every 300ms. The reflex layer stays the same, so the difference is what Jev is worth.
+		}
+
+		AgentFreezeWhileThinking: {
+			Label: Agent 规划时暂停游戏
+			Tooltip: 某些模型请求期间暂停单人世界，默认关闭。
+		}
+	}
+
+	BossOverride: {
+		// Tooltip: ""
+
+		Boss: {
+			// Label: Boss
+			// Tooltip: ""
+		}
+
+		Enabled: {
+			// Label: Enabled
+			// Tooltip: ""
+		}
+
+		HowItFights: {
+			// Label: How It Fights
+			// Tooltip: ""
+		}
+	}
+
+	AgentApiProfile: {
+		// Tooltip: ""
+
+		Name: {
+			Label: 名称
+			// Tooltip: ""
+		}
+
+		BaseUrl: {
+			Label: Base URL
+			// Tooltip: ""
+		}
+
+		ApiKey: {
+			Label: API Key
+			// Tooltip: ""
+		}
+
+		Model: {
+			Label: 模型名
+			// Tooltip: ""
+		}
+	}
+}

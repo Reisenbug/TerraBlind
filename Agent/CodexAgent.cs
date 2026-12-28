@@ -32,6 +32,8 @@ internal static class AgentImages
             ? "data:image/png;base64," + Convert.ToBase64String(png) : null;
 }
 
+internal sealed class CodexDisconnectedException(string message, Exception cause = null) : IOException(message, cause);
+
 public sealed class CodexConnection : IDisposable
 {
     readonly TextReader _reader;
@@ -52,7 +54,7 @@ public sealed class CodexConnection : IDisposable
 
     async Task Read()
     {
-        Exception error = new IOException("Codex 后台连接已关闭。");
+        Exception error = new CodexDisconnectedException("Codex 后台连接已关闭。");
         try
         {
             while (await _reader.ReadLineAsync(_lifetime.Token) is string line)
@@ -64,6 +66,7 @@ public sealed class CodexConnection : IDisposable
                     && _pending.TryRemove(number, out var result)) result.TrySetResult(message);
             }
         }
+        catch (IOException ex) { error = new CodexDisconnectedException("Codex 后台读取失败。", ex); }
         catch (Exception ex) { if (!_lifetime.IsCancellationRequested) error = new IOException("Codex 协议连接失败。", ex); }
         finally
         {
@@ -78,10 +81,12 @@ public sealed class CodexConnection : IDisposable
         await _write.WaitAsync(token);
         try
         {
-            if (Closed) throw new IOException("Codex 后台连接已关闭。");
+            if (Closed) throw new CodexDisconnectedException("Codex 后台连接已关闭。");
             await _writer.WriteLineAsync(message.ToJsonString().AsMemory(), token);
             await _writer.FlushAsync(token);
         }
+        catch (IOException ex) when (ex is not CodexDisconnectedException)
+        { throw new CodexDisconnectedException("Codex 后台写入失败。", ex); }
         finally { _write.Release(); }
     }
 
@@ -100,7 +105,12 @@ public sealed class CodexConnection : IDisposable
         finally { _pending.TryRemove(id, out _); }
     }
 
-    public ValueTask<JsonObject> Next(CancellationToken token) => _events.Reader.ReadAsync(token);
+    public async ValueTask<JsonObject> Next(CancellationToken token)
+    {
+        try { return await _events.Reader.ReadAsync(token); }
+        catch (ChannelClosedException ex) when (ex.InnerException is CodexDisconnectedException disconnected)
+        { throw disconnected; }
+    }
 
     public void Dispose()
     {
@@ -118,12 +128,12 @@ public sealed class CodexAgent : IDisposable
     CodexConnection _rpc;
     string _thread, _signature;
     internal string SessionDirectory { get; set; }
+    internal int Generation { get; set; }
     volatile string _activeTurn;
     internal bool HasActiveTurn => _activeTurn != null;
     JsonObject _usage;
     JsonObject _goal;
     readonly object _goalGate = new();
-    internal bool HasActiveManagedGoal { get { lock (_goalGate) return _goal?["status"]?.ToString() == "active"; } }
     string _goalRequest;
     string _deliveredGoal;
     int _deliveredGoalRevision = -1;
@@ -150,6 +160,9 @@ public sealed class CodexAgent : IDisposable
     int compactAtInput = ContextTokenLimit;
     bool measureAfterCompaction;
     internal int Compactions { get; private set; }
+    internal volatile bool Compacting;
+    internal volatile string ContextUsage;
+    internal volatile string ContextPercent;
     internal string LastCompactionError { get; private set; }
 
     string GoalNotice()
@@ -168,6 +181,12 @@ public sealed class CodexAgent : IDisposable
     {
         if (usage["total"]?["totalTokens"]?.ToString() != _usage?["total"]?["totalTokens"]?.ToString()) UsageUpdates++;
         _usage = (JsonObject)usage.DeepClone();
+        if (int.TryParse(usage["last"]?["totalTokens"]?.ToString() ?? usage["last"]?["inputTokens"]?.ToString(), out int used))
+        {
+            ContextPercent = int.TryParse(usage["modelContextWindow"]?.ToString(), out int limit) && limit > 0
+                ? $"{used * 100d / limit:F0}%" : null;
+            ContextUsage = ContextPercent == null ? $"{used:N0}" : $"{used:N0}/{limit:N0} ({ContextPercent})";
+        }
         if (measureAfterCompaction && _usage["last"]?["inputTokens"] is JsonValue input)
         {
             compactAtInput = Math.Max(ContextTokenLimit, input.GetValue<int>() + ContextTokenLimit / 2);
@@ -192,6 +211,7 @@ public sealed class CodexAgent : IDisposable
         string turn = null;
         bool observed = false;
         LastCompactionError = null;
+        Compacting = true;
         DiagLog.Write($"[agent_context_compaction] status=started input_tokens={input} threshold={compactAtInput}");
         try
         {
@@ -251,6 +271,7 @@ public sealed class CodexAgent : IDisposable
             DiagLog.Write($"[agent_context_compaction] status=failed elapsed_ms={elapsed.ElapsedMilliseconds} error={error.Message}");
             return false;
         }
+        finally { Compacting = false; }
     }
 
     internal async Task<bool> Steer(string observation, CancellationToken token)
@@ -282,8 +303,11 @@ public sealed class CodexAgent : IDisposable
         {
             using var rpc = _connect(executable, cwd);
             started = true;
-            bool loggedIn = await ReadAccount(rpc, deadline.Token).ConfigureAwait(false);
-            return loggedIn
+            var auth = await ReadAccount(rpc, deadline.Token).ConfigureAwait(false);
+            if (auth == Auth.Provider)
+                return chinese ? "Codex 已启动，当前服务无需 OpenAI 登录。尚未测试模型请求。"
+                    : "Codex started. This provider requires no OpenAI login. Model access has not been tested.";
+            return auth == Auth.SignedIn
                 ? (chinese ? "Codex 启动成功，账号已登录。" : "Codex started. You are signed in.")
                 : (chinese ? "Codex 尚未登录。请运行 codex login。" : "Codex is signed out. Run codex login.");
         }
@@ -298,7 +322,11 @@ public sealed class CodexAgent : IDisposable
         }
     }
 
-    static async Task<bool> ReadAccount(CodexConnection rpc, CancellationToken token)
+    enum Auth { SignedOut, SignedIn, Provider }
+    Auth _auth;
+    static string ServiceTier => Config.I.AgentCodexFast ? "fast" : "default";
+
+    static async Task<Auth> ReadAccount(CodexConnection rpc, CancellationToken token)
     {
         await rpc.Request("initialize", new JsonObject
         {
@@ -307,7 +335,8 @@ public sealed class CodexAgent : IDisposable
         }, token).ConfigureAwait(false);
         await rpc.Send(new JsonObject { ["method"] = "initialized" }, token).ConfigureAwait(false);
         var account = await rpc.Request("account/read", new JsonObject { ["refreshToken"] = false }, token).ConfigureAwait(false);
-        return account["account"] != null;
+        if (account["requiresOpenaiAuth"]?.GetValue<bool>() == false) return Auth.Provider;
+        return account["account"] != null ? Auth.SignedIn : Auth.SignedOut;
     }
 
     public static string ResolveExecutable(string configured)
@@ -386,19 +415,26 @@ public sealed class CodexAgent : IDisposable
         Directory.CreateDirectory(cwd);
         var start = StartInfo(executable, cwd);
         var process = Process.Start(start) ?? throw new IOException("无法启动 Codex。");
+        bool disposed = false;
         _ = process.StandardError.ReadToEndAsync().ContinueWith(errors =>
         {
             if (!errors.IsCompletedSuccessfully) return;
             string message = errors.Result.Trim(), code = "unavailable";
-            try { if (process.HasExited) code = process.ExitCode.ToString(); } catch (InvalidOperationException) { }
+            lock (process)
+                if (!disposed && process.HasExited) code = process.ExitCode.ToString();
             string key = Config.I.AgentApiKey;
             if (!string.IsNullOrEmpty(key)) message = message.Replace(key, "[redacted]");
             DiagLog.Write($"[agent_codex_exit] code={code} stderr={message[..Math.Min(4000, message.Length)]}");
         }, TaskContinuationOptions.ExecuteSynchronously);
         return new CodexConnection(process.StandardOutput, process.StandardInput, () =>
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            process.Dispose();
+            lock (process)
+            {
+                if (disposed) return;
+                disposed = true;
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                process.Dispose();
+            }
         });
     }
 
@@ -440,24 +476,31 @@ public sealed class CodexAgent : IDisposable
 
     async Task Ensure(string executable, string cwd, string model, string system, JsonArray tools, CancellationToken token, bool managedGoal = false)
     {
-        string signature = executable + "\n" + cwd + "\n" + model + "\n" + system + "\n" + tools.ToJsonString() + "\n" + managedGoal;
+        string signature = executable + "\n" + cwd + "\n" + model + "\n" + system + "\n" + tools.ToJsonString() + "\n" + managedGoal + "\n" + Generation;
         if (_rpc?.Closed == false && _thread != null && _signature == signature) return;
-        Dispose();
-        _signature = signature;
-        _usage = null; UsageUpdates = TurnsStarted = ContextRevision = 0;
-        compactAtInput = ContextTokenLimit; measureAfterCompaction = false; Compactions = 0; LastCompactionError = null;
-        lock (_goalGate) { _goal = null; _goalRequest = null; _goalHistory.Clear(); }
-        _deliveredGoal = null; _deliveredGoalRevision = -1;
+        string reconnectThread = _signature == signature ? _thread : null;
+        CloseConnection();
+        if (reconnectThread == null)
+        {
+            _signature = signature;
+            _usage = null; UsageUpdates = TurnsStarted = ContextRevision = 0;
+            ContextUsage = ContextPercent = null;
+            compactAtInput = ContextTokenLimit; measureAfterCompaction = false; Compactions = 0; LastCompactionError = null;
+            lock (_goalGate) { _goal = null; _goalRequest = null; _goalHistory.Clear(); }
+            _deliveredGoal = null; _deliveredGoalRevision = -1;
+        }
+        else ContextRevision++;
         _rpc = _connect(executable, cwd);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            if (!await ReadAccount(_rpc, deadline.Token)) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
+            _auth = await ReadAccount(_rpc, deadline.Token);
+            if (_auth == Auth.SignedOut) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
             var config = await _rpc.Request("config/read", new JsonObject { ["includeLayers"] = false }, deadline.Token);
             var overrides = new JsonObject();
             overrides["features.goals"] = false;
-            overrides["features.fast_mode"] = true;
+            if (_auth == Auth.SignedIn) overrides["features.fast_mode"] = true;
             if (config["config"]?["mcp_servers"] is JsonObject servers)
                 foreach (var server in servers) overrides[$"mcp_servers.{server.Key}.enabled"] = false;
             var dynamicTools = new JsonArray();
@@ -476,16 +519,20 @@ public sealed class CodexAgent : IDisposable
                     ["inputSchema"] = function["parameters"].DeepClone() });
             }
             string checkpoint = SessionDirectory == null ? null : Path.Combine(SessionDirectory, managedGoal ? "goal-thread" : "chat-thread");
-            string saved = checkpoint != null && File.Exists(checkpoint) ? File.ReadAllText(checkpoint).Trim() : null;
+            if (checkpoint != null && Generation != 0) checkpoint += "-" + Generation;
+            string saved = reconnectThread ?? (checkpoint != null && File.Exists(checkpoint) ? File.ReadAllText(checkpoint).Trim() : null);
             var args = new JsonObject
             {
                 ["cwd"] = cwd, ["ephemeral"] = !managedGoal && checkpoint == null, ["environments"] = new JsonArray(),
-                ["approvalPolicy"] = "never", ["sandbox"] = "read-only", ["serviceTier"] = "fast", ["baseInstructions"] = system,
+                ["approvalPolicy"] = "never", ["sandbox"] = "read-only", ["baseInstructions"] = system,
                 ["developerInstructions"] = "这是 Terraria 游戏会话。只用宿主提供的游戏工具完成任务，通过 ask 向玩家提问。允许通过 script_program 编写和修改游戏行为 JavaScript，通过 run_script 执行；遵守宿主提供的脚本接口和当前任务授权。不要修改模组源码、直接读写文件或使用终端。"
                     + "外层Codex exec与游戏run_script是两个执行环境：外层只有注册的tools函数，get_state/game_api/run_script返回JSON字符串。例：const s=JSON.parse(await tools.get_state({})); text(s.player.hp); 不要把字符串当对象。"
                     + "game_api列出的其余函数仅能在run_script代码里用tool(name,args)调用；不能写tools.inspect_terrain等未注册函数。游戏脚本内的tool已经返回解析后的对象，无需JSON.parse。",
                 ["dynamicTools"] = dynamicTools, ["config"] = overrides
             };
+            if (dynamicTools.Count == 0)
+                args["developerInstructions"] = "Use only the supplied game observations. Do not invoke tools, access files, or issue commands.";
+            if (_auth == Auth.SignedIn) args["serviceTier"] = ServiceTier;
             if (!string.IsNullOrWhiteSpace(model)) args["model"] = model;
             if (MeasureGoal)
                 DiagLog.Write("[agent-measure-setup] " + new JsonObject
@@ -523,11 +570,54 @@ public sealed class CodexAgent : IDisposable
     public async Task RunAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
         JsonObject goalOptions = null, Func<Task<string>> refreshContext = null, Func<Task<bool>> canCompact = null,
-        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null)
+        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null, Func<Task<string>> recoverContext = null,
+        Func<CancellationToken, Task> waitForVerifiedGoal = null, Action<string> preview = null, Action retrying = null)
+    {
+        try { await RunTurn(input); }
+        catch (CodexDisconnectedException) when (recoverContext != null && !token.IsCancellationRequested)
+        {
+            DiagLog.Write("[agent_transport] reconnecting");
+            string current = await recoverContext();
+            await RunTurn("模型连接中断，继续当前任务。上条请求附在下方。先核对最新游戏状态、任务进度和动作句柄，保留仍在执行的工作，确认效果后再决定是否重发工具调用。\n"
+                + input + "\n断线后最新状态：" + current);
+            DiagLog.Write("[agent_transport] recovered");
+        }
+
+        Task RunTurn(string prompt) => RunTurnAsync(prompt, executable, cwd, model, system, tools, execute, say, token,
+            goalOptions, refreshContext, canCompact, canStartCompaction, proposalAccepted, waitForVerifiedGoal, preview, retrying);
+    }
+
+    async Task RunTurnAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
+        Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
+        JsonObject goalOptions, Func<Task<string>> refreshContext, Func<Task<bool>> canCompact,
+        Func<Task<bool>> canStartCompaction, Func<bool> proposalAccepted, Func<CancellationToken, Task> waitForVerifiedGoal,
+        Action<string> preview, Action retrying)
     {
         string turn = null;
+        string draftId = null, draft = "", shown = "";
+        void ClearPreview()
+        {
+            draftId = null;
+            draft = "";
+            if (shown.Length == 0) return;
+            shown = "";
+            preview("");
+        }
         var elapsed = Stopwatch.StartNew();
         long lastToolFinished = 0;
+        using var receive = waitForVerifiedGoal == null ? null : CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task verification = null;
+        bool hostVerified = false;
+        async Task ObserveVerification()
+        {
+            try
+            {
+                await waitForVerifiedGoal(receive.Token);
+                hostVerified = true;
+                receive.Cancel();
+            }
+            catch (OperationCanceledException) when (receive.IsCancellationRequested) { }
+        }
         try
         {
             await Ensure(executable, cwd, model, system, tools, token, goalOptions != null);
@@ -558,21 +648,29 @@ public sealed class CodexAgent : IDisposable
                 input += GoalNotice();
             }
             if (MeasureGoal) DiagLog.Write("[agent-measure-input] " + JsonValue.Create(input).ToJsonString());
-            var started = await _rpc.Request("turn/start", new JsonObject
+            var turnArgs = new JsonObject
             {
-                ["threadId"] = _thread, ["effort"] = goalOptions == null ? "low" : "medium",
+                ["threadId"] = _thread,
                 ["input"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = input })
-            }, token);
+            };
+            if (_auth == Auth.SignedIn)
+            {
+                turnArgs["effort"] = goalOptions == null ? "low" : "medium";
+                turnArgs["serviceTier"] = ServiceTier;
+            }
+            var started = await _rpc.Request("turn/start", turnArgs, token);
             turn = started["turn"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex 没有返回执行编号。");
             _activeTurn = turn;
+            if (receive != null) verification = ObserveVerification();
             TurnsStarted++;
             lastToolFinished = elapsed.ElapsedMilliseconds;
             DiagLog.Write($"[agent-timing] phase=turn_started turn={turn} elapsed_ms={lastToolFinished}");
-            int toolCalls = 0;
+            var turnState = new AgentModelOutput.TurnState();
             var delivered = new System.Collections.Generic.HashSet<string>();
+            var streamed = new System.Collections.Generic.HashSet<string>();
             while (true)
             {
-                var message = await _rpc.Next(token);
+                var message = await _rpc.Next(receive?.Token ?? token);
                 string method = message["method"]?.GetValue<string>();
                 var args = message["params"] as JsonObject;
                 if (message["id"] != null)
@@ -581,15 +679,7 @@ public sealed class CodexAgent : IDisposable
                     {
                         long toolStarted = elapsed.ElapsedMilliseconds;
                         DiagLog.Write($"[agent-timing] phase=tool_received turn={turn} tool={args["tool"]} elapsed_ms={toolStarted} response_gap_ms={toolStarted - lastToolFinished}");
-                        if (++toolCalls > 32)
-                        {
-                            if (goalOptions == null) throw new InvalidOperationException("本轮达到32次游戏工具调用上限；进度保留，目标未完成。");
-                            await Tool(message, tools, (_, _, _) => Task.FromResult("{\"error\":\"host_turn_limit\",\"not_executed\":true,\"detail\":\"本轮工具预算已用完；目标保持active，由宿主继续下一轮，不重建计划。\"}"), token);
-                            await Interrupt(turn);
-                            if (_rpc == null) throw new IOException("Codex轮次交接连接已关闭。");
-                            return;
-                        }
-                        await Tool(message, tools, execute, token);
+                        await Tool(message, tools, execute, token, turnState);
                         lastToolFinished = elapsed.ElapsedMilliseconds;
                         DiagLog.Write($"[agent-timing] phase=tool_returned turn={turn} tool={args["tool"]} elapsed_ms={lastToolFinished} tool_ms={lastToolFinished - toolStarted}");
                         if (proposalAccepted?.Invoke() == true) return;
@@ -601,6 +691,7 @@ public sealed class CodexAgent : IDisposable
                 if (args?["threadId"]?.ToString() != _thread) continue;
                 if (method == "item/completed" && args["item"]?["type"]?.ToString() == "contextCompaction")
                 {
+                    turnState = new AgentModelOutput.TurnState();
                     ContextRevision++; Compactions++; measureAfterCompaction = true;
                     if (refreshContext != null && !await Steer("宿主当前工作状态：" + await refreshContext() + GoalNotice(), token)) ContextRevision++;
                 }
@@ -610,6 +701,7 @@ public sealed class CodexAgent : IDisposable
                     RecordUsage(usage);
                     if (_goal?["tokenBudget"] is JsonValue limit && GoalTokens >= limit.GetValue<long>())
                     {
+                        ClearPreview();
                         await Interrupt(turn);
                         await SuspendGoal("budgetLimited", token);
                         throw new GoalBudgetExceededException();
@@ -619,6 +711,7 @@ public sealed class CodexAgent : IDisposable
                         && await (canStartCompaction ?? canCompact)())
                     {
                         DiagLog.Write("[agent_context_compaction] status=handoff background_action=true");
+                        ClearPreview();
                         await Interrupt(turn);
                         if (_rpc == null) throw new IOException("Codex历史交接连接已关闭。");
                         _activeTurn = null;
@@ -627,12 +720,34 @@ public sealed class CodexAgent : IDisposable
                     }
                 }
                 if (method == "error" && args["willRetry"]?.GetValue<bool>() == true)
-                    say("Codex 请求暂时失败，后台正在重试。可用 /tb stop 停止。");
+                {
+                    ClearPreview();
+                    streamed.Clear();
+                    DiagLog.Write("[agent_transport] retrying turn=" + turn);
+                    retrying?.Invoke();
+                }
+                if (preview != null && method == "item/agentMessage/delta" && args["turnId"]?.ToString() == turn
+                    && args["itemId"] is JsonValue itemId && itemId.TryGetValue<string>(out var id) && !string.IsNullOrEmpty(id)
+                    && args["delta"] is JsonValue value && value.TryGetValue<string>(out var delta) && !string.IsNullOrEmpty(delta))
+                {
+                    if (delivered.Contains(id)) continue;
+                    if (draftId != id)
+                    {
+                        if (!streamed.Add(id)) continue;
+                        ClearPreview();
+                        draftId = id;
+                    }
+                    draft += delta;
+                    string visible = AgentConversation.VisiblePreview(draft);
+                    if (visible != shown) preview(shown = visible);
+                }
                 if (method == "item/completed" && args["item"]?["type"]?.ToString() == "agentMessage")
                 {
-                    string id = args["item"]?["id"]?.ToString();
-                    string text = args["item"]?["text"]?.GetValue<string>();
-                    if (id != null && delivered.Add(id) && !string.IsNullOrWhiteSpace(text)) say(AgentConversation.VisibleText(text));
+                    string completed = args["item"]?["id"]?.ToString();
+                    if (completed == null || !delivered.Add(completed)) continue;
+                    if (completed == draftId) ClearPreview();
+                    string text = AgentConversation.VisibleText(args["item"]?["text"]?.GetValue<string>());
+                    if (text.Length > 0) say(text);
                 }
                 if (method == "turn/completed" && args["turn"]?["id"]?.ToString() == turn)
                 {
@@ -642,21 +757,38 @@ public sealed class CodexAgent : IDisposable
                 }
             }
         }
+        catch (OperationCanceledException) when (hostVerified && !token.IsCancellationRequested)
+        {
+            ClearPreview();
+            DiagLog.Write("[agent_goal_verified] ending active model turn=" + turn);
+            await Interrupt(turn);
+        }
         catch (OperationCanceledException)
         {
+            ClearPreview();
             await Interrupt(turn);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             try { await SuspendGoal("paused", deadline.Token); } catch { }
             throw;
         }
         catch (GoalBudgetExceededException) { throw; }
+        catch (CodexDisconnectedException) { CloseConnection(); throw; }
         catch
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             try { await SuspendGoal("blocked", deadline.Token); } catch { }
             Dispose(); throw;
         }
-        finally { if (_activeTurn == turn) _activeTurn = null; }
+        finally
+        {
+            ClearPreview();
+            if (receive != null)
+            {
+                receive.Cancel();
+                if (verification != null) await verification;
+            }
+            if (_activeTurn == turn) _activeTurn = null;
+        }
     }
 
     async Task<JsonObject> ReadGoal(CancellationToken token)
@@ -681,7 +813,7 @@ public sealed class CodexAgent : IDisposable
 
     public Task<JsonObject> SuspendGoal(string status, CancellationToken token)
     {
-        if (_goal == null) return Task.FromResult<JsonObject>(null);
+        if (_goal == null || _rpc?.Closed != false) return Task.FromResult(GoalState);
         if (status is not ("paused" or "blocked" or "budgetLimited")) throw new ArgumentException("无效目标停止状态。");
         if (_goal["status"]?.ToString() is "complete" or "budgetLimited" or "usageLimited") return Task.FromResult(GoalState);
         return MutateGoal(new JsonObject { ["status"] = status, ["origin"] = "automatic" }, token);
@@ -698,7 +830,8 @@ public sealed class CodexAgent : IDisposable
         return new JsonObject { ["verified"] = true, ["evidence"] = evidence, ["goal"] = GoalState };
     }
 
-    async Task Tool(JsonObject request, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute, CancellationToken token)
+    async Task Tool(JsonObject request, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
+        CancellationToken token, AgentModelOutput.TurnState turnState)
     {
         string output;
         string image = null;
@@ -717,7 +850,10 @@ public sealed class CodexAgent : IDisposable
                 var result = JsonNode.Parse(output);
                 success = !AgentTools.Rejected(result as JsonObject);
                 if (success && AgentImages.ReturnsImage(name)) image = AgentImages.Take(result);
-                output = AgentModelOutput.Project(name, result)?.ToJsonString(AgentTools.ModelJson) ?? "null";
+                var projected = AgentModelOutput.Project(name, result, args);
+                if (success && name == "get_state" && turnState != null && projected is JsonObject state)
+                    projected = turnState.Observe(state, args["fields"] as JsonArray);
+                output = projected?.ToJsonString(AgentTools.ModelJson) ?? "null";
             }
             catch (System.Text.Json.JsonException) { }
         }
@@ -749,6 +885,11 @@ public sealed class CodexAgent : IDisposable
             while (true)
             {
                 var message = await _rpc.Next(timeout.Token);
+                if (message["method"]?.ToString() == "thread/tokenUsage/updated"
+                    && message["params"]?["threadId"]?.ToString() == _thread
+                    && message["params"]?["turnId"]?.ToString() == turn
+                    && message["params"]?["tokenUsage"] is JsonObject usage)
+                    RecordUsage(usage);
                 if (message["method"]?.ToString() == "turn/completed" && message["params"]?["turn"]?["id"]?.ToString() == turn) return;
                 if (message["id"] != null) await _rpc.Send(new JsonObject { ["id"] = message["id"].DeepClone(),
                     ["error"] = new JsonObject { ["code"] = -32800, ["message"] = "任务已取消。" } }, timeout.Token);
@@ -759,9 +900,15 @@ public sealed class CodexAgent : IDisposable
         catch { Dispose(); }
     }
 
+    void CloseConnection()
+    {
+        _rpc?.Dispose(); _rpc = null;
+    }
+
     public void Dispose()
     {
-        _rpc?.Dispose(); _rpc = null; _thread = null; _signature = null;
+        CloseConnection();
+        _thread = null; _signature = null;
     }
 }
 

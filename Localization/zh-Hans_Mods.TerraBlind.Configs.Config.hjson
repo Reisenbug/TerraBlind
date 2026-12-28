@@ -1,0 +1,51 @@
+AgentCodexFast: {
+	Label: Codex 快速模式
+	Tooltip: 仅用于已登录的 Codex。关闭后从下一轮起使用标准速度。快速模式可能消耗更多额度。
+}
+
+AgentDecisionEnabled: {
+	Label: 启用 Decision 快速决策
+	Tooltip: TerraBlind 高度依赖 Decision 分配聊天、判断拾取、选择装备和战斗。高频调用可能在 Codex 之外单独计费。关闭会限制所有 Bot 的临场反应，主 Agent 仍可用，各 Bot 的设置会保留。
+}
+
+BossDecisionEnabled: {
+	Label: Boss 走位决策
+	Tooltip: 启用 Decision 后，Bot 能在 Boss 战中听取走位指令，选择动作和技能。关闭此项后保留本地避险，停止这些模型请求。开荒和聊天不受影响。
+}
+
+OpenAiDecisionKey: {
+	Label: OpenAI Decisions API 密钥
+	Tooltip: 填入有 Decisions 权限的密钥，优先于自动选择，仅影响默认或指定 OpenAI 的 Bot。留空沿用环境变量、密钥文件或 TypeSafe。密钥会以明文保存在 ModConfigs。
+}
+
+Headers.Speech: 语音与对话气泡
+
+VoiceMicrophone: {
+	Label: 麦克风
+	Tooltip: 点击查看输入设备。选择「关闭」可停用按键说话。语音片段和 Bot 名称会发送给 OpenAI 转写。
+}
+
+BotBubbles: {
+	Label: 显示 Bot 的对话气泡
+	Tooltip: 回复保留在 AI 面板里。看不到 Bot 时，回复也会出现在游戏聊天里。
+}
+
+PlayerBubbles: {
+	Label: 显示我的对话气泡
+	Tooltip: 从 AI 面板或游戏聊天发出的消息会出现在你的角色头顶。
+}
+
+MirrorBotChat: {
+	Label: 始终在游戏聊天里显示回复
+	Tooltip: 即使能看见 Bot 的气泡，也把回复发到游戏聊天里。
+}
+
+BubbleTextSize: {
+	Label: 气泡文字大小（%）
+	Tooltip: 同时调整你和 Bot 的气泡文字大小。
+}
+
+BubbleOpacity: {
+	Label: 气泡背景不透明度（%）
+	Tooltip: 调低后背景更透明，文字亮度不变。
+}

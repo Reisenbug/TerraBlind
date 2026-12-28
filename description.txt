@@ -1,6 +1,8 @@
 带一个 AI 队友一起玩泰拉瑞亚。你可以用自己的话告诉它跟上、采集资源或搭把手，也可以切换到 Bot 的视角和背包。
 
-单人模式下，在模组配置里选择本机 Codex 或支持工具调用的 API。进游戏后点右下角 AI，选择 Add Bot，再在面板底部发消息。用 Camera 看 Bot、Control 接管、Stop 停止当前任务。保存并退出后，Bot 随世界保存。
+TerraBlind 高度依赖 Decision 模型。请在模组配置里分别设置主模型（已登录的本机 Codex 或支持工具调用的 API）和 Decision（OpenAI Decisions 或 TypeSafe）。前者负责对话和规划，后者频繁判断指令、拾取、装备和战斗，可能单独计费。只配主模型时，临场反应会受限。
+
+单人模式下，打开背包，点装备栏左侧的 + 创建或载入角色。点头像发消息，试试「跟我走」。在角色设置里查看 Decision 请求次数，悬停查看统计范围。
 
 这是测试版。建议先在新世界试用，开始前留一份存档备份。模型用量计入你配置的服务账户。复杂任务的表现会随地形、装备和使用的模型变化。
 
@@ -8,7 +10,9 @@
 
 Bring an AI teammate into Terraria. Ask it to follow you, gather supplies or lend a hand. You can switch to its view, check its inventory or take control.
 
-For single-player, choose local Codex or a tool-calling API in the mod config. In a world, open AI at the bottom right, choose Add Bot and send a message. Use Camera to watch the bot, Control to take over, and Stop to end its current task. Save & Exit saves the bot with the world.
+TerraBlind relies heavily on a Decision model. Configure both services in Mod Config. Local Codex or a tool-calling API handles conversation and planning. OpenAI Decisions or TypeSafe handles frequent judgments about instructions, loot, equipment and combat. These calls may be billed separately. With only the main model configured, bots have limited real-time reactions.
+
+In single-player, open your inventory and click + next to the equipment slots. Create or load a character, click their portrait and try “Follow me.” Bot settings show the Decision request count. Hover for details.
 
 This is a preview build. Try it in a fresh world and keep a backup of your saves. Model usage goes to the service account you configure. Longer tasks depend on terrain, equipment and the model you use.
 

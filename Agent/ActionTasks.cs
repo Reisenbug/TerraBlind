@@ -19,6 +19,7 @@ public sealed class ActionTasks
         public Entry ReplacedAction;
         public bool YieldWhenReplaced;
         public bool ParkedByReplacement;
+        public bool InputsReleased;
         public JsonObject ResumeArgs;
         public JsonNode Result;
         public int Attempt;
@@ -73,6 +74,71 @@ public sealed class ActionTasks
     public string ActiveHandle { get { lock (gate) return active?.Id ?? attack?.Id; } }
     internal string PrimaryHandle { get { lock (gate) return active?.Id; } }
     internal string PrimaryTool { get { lock (gate) return active?.Tool; } }
+    internal bool PersistentlyFollowing
+    {
+        get
+        {
+            lock (gate) return active is { Tool: "nav_to", Status: "running", Requested: null } entry
+                && entry.Args["persistent_follow"]?.GetValue<bool>() == true;
+        }
+    }
+    internal bool HelpMining
+    {
+        get { lock (gate) return PersistentlyFollowing && active.Args["assist_mining"]?.GetValue<bool>() == true; }
+    }
+
+    internal JsonObject SetMiningHelp(bool enabled)
+    {
+        lock (gate)
+        {
+            if (!PersistentlyFollowing) return new JsonObject { ["error"] = "follow_not_running" };
+            active.Args["assist_mining"] = enabled;
+            return new JsonObject { ["handle"] = active.Id, ["assist_mining"] = enabled, ["status"] = "following" };
+        }
+    }
+
+    Entry yieldingFollow;
+    internal bool FollowYielding { get { lock (gate) return yieldingFollow != null; } }
+
+    internal async Task<string> DuringFollow(Func<Task<string>> work, CancellationToken token, string tool = null)
+    {
+        Entry follow;
+        lock (gate)
+        {
+            if (yieldingFollow != null || !PersistentlyFollowing || caller.Value == active.Id) return null;
+            if (!string.IsNullOrEmpty(NodeContext.Value) && (active.Node != NodeContext.Value
+                || tool is not ("craft_into_inventory" or "craft_recipe" or "craft_to_slot"))) return null;
+            yieldingFollow = follow = active;
+        }
+        try
+        {
+            await Control(follow.Id, "pause", null, CancellationToken.None);
+            token.ThrowIfCancellationRequested();
+            lock (gate)
+                if (follow.TaskSerial != taskSerial || follow.Status != "paused" || follow.Root.IsCancellationRequested)
+                    return null;
+            return await work();
+        }
+        finally
+        {
+            lock (gate)
+            {
+                yieldingFollow = null;
+                if (follow.TaskSerial == taskSerial && follow.Status == "paused" && !follow.Root.IsCancellationRequested
+                    && !handingOff && active == null)
+                    Launch(follow, follow.Root);
+            }
+        }
+    }
+    internal bool FollowingTeammate
+    {
+        get
+        {
+            lock (gate) return active is { Tool: "nav_to", Status: "running", Requested: null } entry
+                && (entry.Args["persistent_follow"]?.GetValue<bool>() == true
+                    || entry.Args["follow_teammate"]?.GetValue<bool>() == true);
+        }
+    }
     internal string ActiveNode { get { lock (gate) return active?.Node; } }
     internal string ActiveAttempt { get { lock (gate) { var entry = active ?? attack; return entry == null ? null : entry.Id + ":" + entry.Attempt; } } }
     internal bool RunningScript { get { lock (gate) return active?.Tool == "run_script" && caller.Value == active.Id; } }
@@ -138,8 +204,18 @@ public sealed class ActionTasks
             if (entry?.Status != "failed") return null;
             if (entry.Tool is "nav_to" or "gather") return Snapshot(entry);
             if (entry.Tool != "run_script" || entry.Result is not JsonObject receipt || receipt["failure"] is not JsonObject failure
-                || failure["tool"]?.ToString() != "nav_to" || failure["args"] is not JsonObject args
+                || failure["args"] is not JsonObject args
                 || failure["evidence"] is not JsonObject evidence || evidence["executed"]?.ToString() == "false") return null;
+            if (failure["tool"]?.ToString() == "gather")
+            {
+                if (evidence["outcome"]?.ToString() != "navigation_no_progress"
+                    || evidence["last_result"]?["result"]?["navigation"] is not JsonObject route
+                    || route["executed"]?.ToString() == "false"
+                    || route["arrival"]?["target"] is not JsonObject stand) return null;
+                args = stand;
+                evidence = route;
+            }
+            else if (failure["tool"]?.ToString() != "nav_to") return null;
             var approach = Snapshot(entry);
             approach["tool"] = "nav_to";
             approach["args"] = args.DeepClone();
@@ -321,14 +397,14 @@ public sealed class ActionTasks
             entry.ExecutionEnded = System.Diagnostics.Stopwatch.GetTimestamp();
             try { result = JsonNode.Parse(output); }
             catch (System.Text.Json.JsonException) { result = JsonValue.Create(output); }
-            status = result is JsonObject value && (value["error"] != null || value["ok"]?.ToString() == "false"
+            status = result is JsonObject value && (ScriptProgress.Rejected(value)
                 || entry.Tool == "run_script" && value["value"] is JsonObject returned
                     && ((returned["status"]?.ToString() == "yield"
                             && value["verified_yield"]?.GetValue<bool>() != true
                             && (value["resume_saved_node"] is not JsonValue continuation
                                 || !continuation.TryGetValue<bool>(out bool resume) || !resume))
                         || returned["status"]?.ToString() is "needs_review" or "failed" or "stopped_short"
-                        || returned["wake"] != null || returned["error"] != null || returned["ok"]?.ToString() == "false"
+                        || returned["wake"] != null || ScriptProgress.Rejected(returned)
                         || returned["done"]?.ToString() == "false"
                         || FailedOutcome(returned))
                 || entry.Tool == "nav_to" && value["done"]?.ToString() == "false"
@@ -347,8 +423,9 @@ public sealed class ActionTasks
                         && script["input_effects"] is JsonValue flag && flag.TryGetValue<bool>(out bool effects) && !effects;
                     if (!observation)
                     {
-                        if (stopTool != null) await stopTool(entry.Tool, () => Owns(entry, attempt));
-                        else await stop(() => Owns(entry, attempt));
+                        bool OwnsInputs() => Owns(entry, attempt) && !entry.InputsReleased;
+                        if (stopTool != null) await stopTool(entry.Tool, OwnsInputs);
+                        else await stop(OwnsInputs);
                     }
                     if (!entry.Cancel.IsCancellationRequested) observed = await observe(entry.Cancel.Token);
                     string ending;
@@ -431,12 +508,22 @@ public sealed class ActionTasks
 
     Entry Find(string id) => entries.TryGetValue(id, out var entry) ? entry : throw new ArgumentException("未知动作句柄。");
 
-    public async Task<JsonObject> Query(string id, int waitMs, CancellationToken token)
+    public async Task<JsonObject> Query(string id, int waitMs, CancellationToken token, Func<bool> reviewPending = null)
     {
         Task running;
         lock (gate) running = Find(id).Running;
         if (waitMs > 0 && !running.IsCompleted)
-            await Task.WhenAny(running, Task.Delay(Math.Clamp(waitMs, 0, 1000), token)).WaitAsync(token);
+        {
+            long until = Environment.TickCount64 + Math.Min(waitMs, 15000);
+            while (!running.IsCompleted && reviewPending?.Invoke() != true)
+            {
+                long left = until - Environment.TickCount64;
+                if (left <= 0) break;
+                int delay = (int)(reviewPending == null ? left : Math.Min(left, 100));
+                await Task.WhenAny(running, Task.Delay(delay, token)).WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+            }
+        }
         var current = await observe(token);
         lock (gate)
         {
@@ -534,6 +621,9 @@ public sealed class ActionTasks
         lock (gate)
         {
             CancelQueued();
+            // AgentTools.Stop releases inputs synchronously. Late cleanup must not stop the next owner.
+            if (active != null) active.InputsReleased = true;
+            if (attack != null) attack.InputsReleased = true;
             if (active != null) { active.Requested = "cancelled"; active.Cancel.Cancel(); }
             if (attack != null) { attack.Requested = "cancelled"; attack.Cancel.Cancel(); }
             foreach (var entry in entries.Values.Where(entry => entry.Status == "paused").ToArray())
@@ -553,8 +643,8 @@ public sealed class ActionTasks
             token.ThrowIfCancellationRequested();
             if (handingOff) throw new InvalidOperationException("已有控制交接正在进行。");
             handingOff = true; generation = ++handoffGeneration;
-            previous = active;
-            previousAttack = attack;
+            previous = active?.Id == caller.Value ? null : active;
+            previousAttack = attack?.Id == caller.Value ? null : attack;
             if (previous != null) { previous.Requested = "paused"; previous.Cancel.Cancel(); }
             if (previousAttack != null) { previousAttack.Requested = "paused"; previousAttack.Cancel.Cancel(); }
         }

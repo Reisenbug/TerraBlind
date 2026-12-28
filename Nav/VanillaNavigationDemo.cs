@@ -20,7 +20,7 @@ public sealed class VanillaNavigationDemo : ModSystem
         bool Terminal, Vector2 Goal, Vector2 PlanGoal, Vector2 Anchor);
     public ControlFrame LastControl { get; private set; }
     public static VanillaNavigationDemo Instance => ModContent.GetInstance<VanillaNavigationDemo>();
-    public static bool Active => Instance.running;
+    public static bool Active => Instance?.running == true;
     public string Status { get; private set; } = "未启动";
     public bool Reached { get; private set; }
     public bool NavigationOwned { get; private set; }
@@ -150,11 +150,16 @@ public sealed class VanillaNavigationDemo : ModSystem
         DiagLog.Write("[engine-worker-start] prewarm=" + !running);
     }
 
-    internal async Task<JsonObject> Observe(JsonObject request, CancellationToken token)
+    internal bool WorkerReadyForLookahead => WorkerReady && worker.ReadyForOptionalRequest;
+
+    internal Task<JsonObject> Observe(JsonObject request, CancellationToken token, bool waitForSlot = true)
+        => SubmitObservation(() => request, token, waitForSlot);
+
+    internal async Task<JsonObject> SubmitObservation(Func<JsonObject> prepare, CancellationToken token, bool waitForSlot)
     {
         EnsureWorker();
         var connection = worker?.Alive == true ? worker : await startup.WaitAsync(token);
-        return await Task.Run(() => connection.Send(request, token), token);
+        return await Task.Run(() => connection.Send(prepare(), token, waitForSlot), token);
     }
 
     void WarmWorker()
@@ -162,6 +167,13 @@ public sealed class VanillaNavigationDemo : ModSystem
         try
         {
             var player = Main.LocalPlayer;
+            if (player.mount.Active || player.grapCount > 0 || player.grappling[0] >= 0 ||
+                (player.itemAnimation > 0 || player.itemTime > 0) && player.HeldItem.pick <= 0 && player.HeldItem.createTile < 0)
+            {
+                workerWarmed = true;
+                DiagLog.Write("[engine-worker-warmup-skipped] active player input");
+                return;
+            }
             int x = (int)(player.Center.X / 16), y = (int)(player.Center.Y / 16);
             var area = Rectangle.Intersect(new Rectangle(x - 10, y - 10, 21, 21),
                 new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));

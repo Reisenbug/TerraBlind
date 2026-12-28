@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace TerraBlind;
@@ -11,8 +12,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "build_combat_enclosure", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "verify_boss_arena", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision", "review_goal_progress", "learned_follow_travel" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -25,6 +26,352 @@ public sealed class ScriptLibrary
 
     public static JsonObject Example(string name)
     {
+        if (name == "verify_boss_arena") return Template(name,
+            "实走验证所选战斗路线并登记战斗边界。input.region为世界格{x,y,width,height}，route为至少两个已观察的stand落脚点{x,y}，当前须在范围内。沿原路往返，发现身体出界或碰液体即返回实证。可传tactics说明打法。仅ready后在同一脚本继续召唤；需要试跳或额外入场路线时由脚本另行验证。",
+            """
+            const {region,route,tactics}=input;
+            const integer = Number.isInteger;
+            if(!region||!['x','y','width','height'].every(k=>integer(region[k]))||region.x<0||region.y<0||region.width<1||region.height<1
+                ||!Array.isArray(route)||route.length<2||route.some(p=>!p||!integer(p.x)||!integer(p.y)))
+              throw new Error('verify_boss_arena needs a region and two or more stand points');
+            if(!route.some(p=>p.x!==route[0].x||p.y!==route[0].y)) throw new Error('Arena route needs distinct stand points');
+            if(route.some(p=>p.x<region.x||p.y<region.y||p.x>=region.x+region.width||p.y>=region.y+region.height))
+              throw new Error('Arena stand points must be inside the proposed region');
+            const match=rule=>rule.kind==='confine'&&rule.scope==='task'&&rule.behaviors.length===1&&rule.behaviors[0]==='dodge'
+              &&['x','y','width','height'].every(k=>rule.region?.[k]===region[k]);
+            const rules=tool('control',{operation:'status'}).overrides?.rules??[];
+            const conflicts=rules.filter(r=>r.kind==='confine'&&r.behaviors.includes('dodge')&&!match(r));
+            if(conflicts.length)return {status:'needs_preparation',reason:'existing_dodge_region',rules:conflicts.map(r=>r.id)};
+            const verified=[];
+            let unsafe=null;
+            const check=()=>{
+              const p=tool('get_state',{fields:['player']}).player;
+              if(!p||p.dead) unsafe={reason:'player_unavailable'};
+              else if(p.in_liquid) unsafe={reason:'entered_liquid',pos:p.pos};
+              else if(p.pos.x<region.x*16||p.pos.y<region.y*16||p.pos.x+p.width>(region.x+region.width)*16
+                  ||p.pos.y+p.height>(region.y+region.height)*16) unsafe={reason:'outside_region',pos:p.pos};
+              return unsafe!==null;
+            };
+            for(const point of [...route,...route.slice(0,-1).reverse()]){
+              const result=navigate_until({...point,mode:'stand',open_only:true},check);
+              if(unsafe||!result.done||!result.arrival?.at_requested_stand)
+                return {status:'needs_preparation',point,verified,...(unsafe??{reason:result.error??result.reason??'stance_not_reached'}),
+                  arrival:result.arrival};
+              if(check())return {status:'needs_preparation',point,verified,...unsafe};
+              verified.push(result.arrival.target);
+            }
+            if(tactics){
+              const receipt=tool('set_combat',{boss_tactics:tactics});
+              if(receipt.error)return {status:'needs_preparation',reason:receipt.error,verified};
+            }
+            const existing=rules.find(match);
+            const receipt=existing?null:tool('control',{operation:'confine',behaviors:['dodge'],scope:'task',region,reason:'Verified boss movement route'});
+            const rule=existing??receipt?.overrides?.rules?.find(r=>r.id===receipt.id&&match(r));
+            return rule?{status:'ready',region,verified,rule:rule.id}
+              :{status:'needs_preparation',reason:receipt?.error??'dodge_region_unconfirmed',verified};
+            """);
+        if (name == "learned_follow_travel") return Template(name,
+            "Consider a saved movement skill during follow navigation and keep following while the decision is pending.",
+            """
+            const {skills,instruction}=input;
+            const moves=skills.filter(s=>s.effect==='motion').map(s=>{
+              const {demonstration,...latest}=s.motion;
+              return demonstration?{...s,motion:demonstration,latest}:s;
+            });
+            const trackSkill=skills.find(s=>s.effect==='rail_boost');
+            let lastMove=null,reviewed=null,walking=null,lastApplied=null,pending=null;
+            const dismiss=outcome=>{
+              if(!pending)return;
+              print({decision:'follow_motion',request:pending.decision.request_id,applied:false,outcome,until:pending.until});
+              pending=null;
+            };
+            const readiness=p=>[p.on_ground?1:0,p.dash?.active?-1:p.dash?.cooldown_ticks>0?1:0].join(':');
+            const memory=args=>input.remember?tool('__follow_experience',args):{};
+            const outcomes={};
+            const observedReach={};
+            const gap=t=>Math.hypot(t.dx,t.dy??0);
+            const estimate=(t,vx,m)=>{
+              const project=x=>{
+                const move=Math.round(x-m.dx),remaining=x-vx*m.frames;
+                const follow=remaining*t.dx<=0?0:Math.round(remaining);
+                return {move,follow,gain:Math.abs(follow)-Math.abs(move)};
+              };
+              const braking=t.vy===0&&t.input_x===0&&t.vx!==0;
+              const coasting=project(t.dx+t.vx*m.frames);
+              const release=ticks=>{
+                const stop=t.observed_braking;
+                const fraction=stop?.ticks>0?Math.min(1,(m.frames-ticks)/stop.ticks):0;
+                const slide=fraction?Math.round(stop.dx*fraction*(2-fraction)):0;
+                return {...project(t.dx+t.vx*ticks+slide),slide_px:slide||undefined};
+              };
+              const stopped=release(0);
+              const run=t.horizontal_run;
+              const remaining=run?.past?.map(r=>r[1]-run.held_ticks).filter(n=>n>=0).sort((a,b)=>a-b);
+              if(remaining?.length&&t.vx*t.input_x>0){
+                const mid=Math.floor(remaining.length/2);
+                const ticks=remaining.length%2?remaining[mid]:Math.round((remaining[mid-1]+remaining[mid])/2);
+                if(ticks<m.frames)return {frames:m.frames,now:coasting,if_stops:stopped,
+                  if_repeat_hold:{ticks,samples:remaining.length,...release(ticks)}};
+              }
+              return braking?{frames:m.frames,now:stopped,if_coasts:coasting}
+                :{frames:m.frames,now:coasting,if_stops:t.vx?stopped:undefined};
+            };
+            const launchOptions=(motion,launch)=>{
+              if(!launch?.same_profile)return {demonstration:motion};
+              const trip=launch?.trip;
+              const full=Number.isFinite(trip?.travel_px?.dx)&&trip.total_ticks>0
+                ?{...trip.travel_px,frames:trip.total_ticks}:null;
+              return {full_trip:full,closest_launch:launch.motion?.frames>0?launch.motion:null,
+                demonstration:full?null:motion};
+            };
+            const measure=(start,end,dx,dy,frames)=>({
+              frames,travel_px:{dx:Math.round(dx),dy:Math.round(dy)},
+              gap_before_px:Math.round(gap(start)),gap_after_px:end?.id===start.id?Math.round(gap(end)):null,
+              progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy))
+            });
+            const considerMove=(teammate,direction)=>{
+              const criteria={follow:'Stay on the current route.'}, options={};
+              for(const [i,m] of moves.entries()){
+                if(!m||Math.sign(m.motion.dx)!==direction)continue;
+                const id='move_'+i;
+                options[id]=m;
+                criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
+              }
+              if(!Object.keys(options).length){walking=null;return;}
+              const radius=8;
+              const extent=observedReach[direction]??={x:radius,y:radius};
+              const include=m=>{
+                if(!m)return;
+                extent.x=Math.max(extent.x,Math.ceil(Math.abs(m.dx)/16)+1);
+                extent.y=Math.max(extent.y,Math.ceil(Math.abs(m.dy??0)/16)+2);
+              };
+              for(const m of Object.values(options)){include(m.motion);include(m.latest);}
+              const scene=tool('combat_assess',{radius,terrain_radius:Math.min(12,extent.y),terrain_reach_x:direction*extent.x,movement_loadout:true});
+              if('teammate' in scene){
+                if(scene.teammate?.id!==teammate.id||scene.teammate.within_follow_range||Math.sign(scene.teammate.dx)!==direction){
+                  dismiss(scene.teammate?.within_follow_range?'arrived':'leader_changed');
+                  walking=null;return;
+                }
+                teammate=scene.teammate;
+              }
+              const context=[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':');
+              if(pending&&pending.context!==context)dismiss('leader_changed');
+              const {near_body_tiles,...terrain}=scene.terrain;
+              const hazards=[scene.targets.length,scene.projectiles.length,scene.player.hp,
+                terrain.trap_tiles.length,terrain.contact_damage_tiles.length,terrain.unstable_tiles.length].join(':');
+              const risk=hazards+':'+readiness(scene.player);
+              if(pending&&terrain.tick>pending.until)dismiss('expired');
+              if(pending&&hazards!==pending.hazards)dismiss('hazards_changed');
+              if(pending&&readiness(scene.player)===pending.guard)return;
+              if(reviewed?.context===context&&reviewed.risk===risk
+                &&Math.abs(terrain.origin.x-reviewed.x)<radius&&Math.abs(terrain.origin.y-reviewed.y)<radius
+                &&terrain.tick-reviewed.tick<60)return;
+              const {player}=scene;
+              const aheadOf=map=>{
+                const foot=map.player_bounds;
+                return foot?map.rows.slice(foot.bottom-map.origin.y-2,foot.bottom-map.origin.y+4)
+                  .map(row=>(direction>0?row.slice(foot.right-map.origin.x+1):row.slice(0,foot.left-map.origin.x).split('').reverse().join('')).slice(0,radius)):[];
+              };
+              const ahead=aheadOf(terrain);
+              const describe=(p,t,v)=>({ahead,direction,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
+                leader_vx:t.vx*direction,leader_input:t.input_x*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
+              const finish=(start,end,dx)=>({
+                gap_forward_px:Math.round(end.dx*direction),gap_down_px:Math.round(end.dy??0),
+                leader_forward_px:Math.round((dx+end.dx-start.dx)*direction),
+                leader_input:end.input_x*direction
+              });
+              const entry=describe(player,teammate,player.velocity);
+              const samples=[];
+              let currentRoute=null;
+              if(walking&&(walking.context!==context||walking.leader.trace_revision!==teammate.trace_revision||!player.pos))walking=null;
+              if(walking){
+                const frames=terrain.tick-walking.tick;
+                if(frames>0){
+                  const trip={entry:walking.entry,
+                    ...measure(walking.leader,teammate,player.pos.x-walking.pos.x,player.pos.y-walking.pos.y,frames),
+                    hp_change:player.hp-walking.hp};
+                  currentRoute={frames,approach:Math.round(100*trip.progress_px/frames)/100,
+                    closing:Math.round(100*(trip.gap_before_px-trip.gap_after_px)/frames)/100};
+                  if(frames>=walking.window){
+                    samples.push(trip);
+                    walking=null;
+                  }
+                }
+              }
+              if(!walking&&player.pos){
+                const durations=Object.values(options).map(m=>m.motion.frames).filter(n=>n>0).sort((a,b)=>a-b);
+                walking={context,tick:terrain.tick,leader:teammate,entry,pos:player.pos,hp:player.hp,
+                  window:durations[Math.floor(durations.length/2)]??1};
+              }
+              const variant=m=>[m.hash,m.motion.args];
+              const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
+              const pace=experience.follow?.forward_px_per_tick??experience.follow?.estimated_forward_px_per_tick;
+              const baseline=Number.isFinite(experience.follow?.forward_px_per_tick)?'measured follow':
+                Number.isFinite(pace)?'similar trips, different terrain; check obstacles':'instantaneous velocity';
+              const followVx=p=>Number.isFinite(pace)&&p.on_ground===entry.ground?direction*pace:(p.vel??p.velocity).x;
+              const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
+                Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
+                const compare=m=>{
+                  include(m);
+                  const x=player.pos.x+m.dx,y=player.pos.y+(m.dy??0);
+                  return {...estimate(teammate,followVx(player),m),
+                    beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16
+                      ||y<terrain.origin.y*16||y+player.size_pixels.height>(terrain.origin.y+terrain.rows.length)*16};
+                };
+                const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
+                const after_landing=experience[id]?.after_landing?.map(r=>{
+                  const measured=r.travel_px?{...r.travel_px,frames:r.total_ticks}:{dx:r.dx,dy:r.dy,frames:r.move_ticks};
+                  return measured.frames>0&&Number.isFinite(measured.dx)
+                    ?{...compare(measured),includes_handoff:!!r.travel_px}:null;
+                });
+                return [id,{...Object.fromEntries(Object.entries(launch).filter(([,v])=>v).map(([k,v])=>[k,compare(v)])),after_landing}];
+              }));
+              const retry=pending;
+              pending=null;
+              const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
+                state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
+                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release without input, otherwise keeps velocity. if_stops means release now. Release estimates use slide_px from the last ground stop with uniform deceleration, less reliable in air. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Weigh gains against prior_dx_error_px for the corresponding forecast source; never apply demonstration error to a measured trip. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
+                  threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
+                questions:{movement:{type:'choice',criteria,
+                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. if_repeat_hold projects stopping after the median remaining ticks of past holds lasting at least this long. Weigh repeated patterns, not a fixed schedule. Closing measures actual gap reduction. Negative approach can still be good if the leader moved. In finish, negative gap_forward_px means the bot ended ahead along the original chase axis. Compare leader_forward_px and final input to distinguish a turn from overshooting a stationary leader. Prefer comparable full trips over demonstrations. same_profile matches terrain transitions, not obstacle distances. Check whether past obstacles exist here before transferring results. A climb can help despite little horizontal gain. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+              if(decision.in_flight)reviewed=null;
+              if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
+              lastMove=decision.request_id;
+              const choice=decision.result?.answers?.movement?.choice;
+              const m=options[choice];
+              const settled=decision.in_flight?null:{context,risk,...terrain.origin,tick:terrain.tick};
+              if(!m){reviewed=settled;return;}
+              reviewed=null;
+              const before=retry&&scene.teammate?{snapshot_tick:terrain.tick,teammate:scene.teammate,
+                player:{...player,vel:player.velocity}}:tool('get_state',{fields:['teammate','player']});
+              if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
+                  ||before.teammate.input_x!==teammate.input_x||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
+              const forecasts=launchOptions(m.motion,experience[choice]?.closest_launch_terrain);
+              if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
+                const checks=Object.values(forecasts).filter(a=>a?.frames>0).map(a=>estimate(before.teammate,followVx(before.player),a));
+                const stationary=before.teammate.input_x===0&&before.teammate.vx===0&&before.teammate.vy===0;
+                if(checks.every(c=>direction*c.now.move<0&&(stationary||c.now.gain<0))){
+                  print({decision:'follow_motion',request:lastMove,skill:m.name,applied:false,outcome:'overshoot',checks});
+                  return;
+                }
+              }
+              walking=null;
+              const {act,value,entry:guard,notStarted}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
+              if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
+                pending={decision,guard:readiness(guard),context,hazards,airborne:guard.on_ground===false,
+                  window:m.motion.frames,until:(guard.tick??terrain.tick)+m.motion.frames};
+              const dx=act?.motion_delta?.dx??0;
+              const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
+              const completed=act?.outcome==='done'&&Math.sign(dx)===direction&&!value?.error;
+              const checkFailed=completed&&(value?.ok===false||value?.done===false);
+              const applied=completed&&!checkFailed;
+              const interrupted=act?.outcome==='follow_interrupted';
+              let measured=null;
+              if(!act||notStarted||(interrupted&&!act.motion_delta))
+                reviewed=pending?null:settled;
+              else if(!completed&&!timedOut&&!interrupted)moves[moves.indexOf(m)]=null;
+              else {
+                lastApplied=lastMove;
+                const after=tool('get_state',{fields:['teammate','player']});
+                const start=before.teammate,dy=act.motion_delta.dy;
+                measured={dx,dy,frames:act.frames,skill_check_failed:checkFailed||undefined,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
+                  leader_at_launch:act.motion_delta.leader_at_launch,
+                  exit_velocity:act.player?.vel,apex:act.observation?.apex,
+                  ...measure(start,after.teammate,dx,dy,act.frames),
+                  hp_change:after.player.hp-before.player.hp};
+                if(after.teammate?.id===start.id&&after.teammate.trace_revision===start.trace_revision&&!after.player.dead
+                    &&after.snapshot_tick>before.snapshot_tick){
+                  const elapsed=after.snapshot_tick-before.snapshot_tick;
+                  const travelX=after.player.pos.x-before.player.pos.x;
+                  const result=measure(start,after.teammate,travelX,after.player.pos.y-before.player.pos.y,elapsed);
+                  result.finish=finish(start,after.teammate,travelX);
+                  if(!interrupted)result.launch_prediction=Object.fromEntries(Object.entries(forecasts)
+                    .filter(([,f])=>f?.frames>0&&Number.isFinite(f.dx))
+                    .map(([source,f])=>[source,{dx:f.dx,frames:f.frames,
+                      abs_error_px:Math.round(Math.abs((source==='full_trip'?travelX:dx)-f.dx))}]));
+                  memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
+                    launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
+                    actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
+                      leader_at_launch:act.motion_delta.leader_at_launch,
+                      skill_check_failed:checkFailed||undefined,interrupted:interrupted||undefined,timeout:timedOut||undefined,unmet:act.unmet_condition},
+                    ...result,hp_change:measured.hp_change}]});
+                  measured.trip=result;
+                  include(result.travel_px);
+                }
+                if(!interrupted)outcomes[choice]=measured;
+              }
+              print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
+                deferred:!!pending,rechecked:!!retry,guard:act?undefined:guard,
+                measured,
+                outcome:act?.outcome??act?.error??value?.error??'not_started'});
+            };
+            let lastRun=null,tried=null,lastRequest=null;
+            const sameRun=(a,b)=>a?.y===b.y&&a?.direction===b.direction
+              &&a?.run_start_x===b.run_start_x&&a?.run_end_x===b.run_end_x;
+            on('tick',event=>{
+              const destination=event.execution?.args;
+              const keepFollowing={handled:true};
+              if(event.execution?.tool!=='nav_to'||!destination?.follow_teammate){
+                dismiss('follow_ended');
+                lastRun=tried=walking=null;
+                return keepFollowing;
+              }
+              const movement=trackSkill?tool('combat_assess',{radius:8,fields:['follow_travel']}).follow_travel:null;
+              const teammate=trackSkill?movement?.teammate:event.motion_leader??tool('get_state',{fields:['teammate']}).teammate;
+              if(!teammate||teammate.within_follow_range){
+                dismiss(teammate?'arrived':'leader_changed');
+                lastRun=tried=reviewed=walking=null;return keepFollowing;
+              }
+              const direction=Math.sign(teammate.dx);
+              if(pending&&event.motion_revised){
+                dismiss('movement_choice_revised');
+                return keepFollowing;
+              }
+              if(!trackSkill&&pending&&event.motion_unchanged_tick<=pending.until
+                  &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':')){
+                if(pending.airborne)pending.until=Math.max(pending.until,event.motion_unchanged_tick+pending.window);
+                return {handled:true,await_motion_change:pending.guard,motion_until:pending.until};
+              }
+              if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard,motion_until:pending?.until};}
+              const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
+              const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];
+              const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
+              lastRun=rail??null;
+              if(!rail){tried=null;considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard,motion_until:pending?.until};}
+              dismiss('rail_available');
+              walking=null;
+              const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');
+              if(context===tried)return keepFollowing;
+              const {x,y}=rail;
+              const ride=movement.rail_routes?.find(r=>r.direction===direction&&r.y===y
+                &&r.x>=rail.run_start_x&&r.x<=rail.run_end_x&&r.ride_tiles*16<Math.abs(teammate.dx));
+              const single=r=>r&&r.run_start_x===r.x&&r.run_end_x===r.x;
+              const intent=single(rail)?[teammate.id,direction,trackSkill.name,trackSkill.revision,
+                !!movement.targets?.length,!!movement.projectiles?.length,!!movement.fall_forecast?.lethal].join(':'):context;
+              const decision=tool('jev_judge',{channel:'learned_follow',context:intent,interval_ms:500,max_age_ms:1500,
+                state:{instruction,teammate,destination,player:movement.player,running:movement.running,rail,ride:ride??null,measured_boost:trackSkill.measured_boost,
+                  recent_arrivals:movement.recent_arrivals,
+                  fall_forecast:movement.fall_forecast,targets:movement.targets,projectiles:movement.projectiles},
+                questions:{movement:{type:'choice',
+                  instructions:'Minimize time to stop within interaction range (x,y tiles, 16 pixels per tile). The bot keeps running during this decision. Compare closing time using teammate velocity, run acceleration and speed limits versus measured launch speed in pixels per tick (boost magnitude applies in either direction). Compare recent stop_ticks only for similar gaps and leader movement in pixels. Allow for braking, overshooting and hazards. A ride requires mounting, accelerating and dismounting. Respect explicit practice requests when safe.',
+                  criteria:{follow:'Walk if the requested maneuver is unsafe, or if walking is preferable and no maneuver was requested.',ride:'Only if ride is present, ride its short stretch then dismount.',skill:'Preferred when the teammate asks for boosts. Accelerate in the current direction using the live reachable anchor ahead, then continue following.'}}}});
+              const previous=decision.input_state?.rail;
+              const equivalent=single(rail)&&single(previous)&&previous.direction===direction
+                &&decision.input_state.teammate?.id===teammate.id;
+              if(decision.status!=='ready'||decision.request_id===lastRequest
+                  ||!(sameRun(previous,rail)||equivalent))return keepFollowing;
+              lastRequest=decision.request_id;
+              const choice=decision.result?.answers?.movement?.choice;
+              print({decision:'learned_follow',skill:trackSkill.name,choice,anchor:{x,y},gap_tiles:teammate.dx/16});
+              if(choice!=='skill'&&!(choice==='ride'&&ride&&decision.input_state.ride))return keepFollowing;
+              tried=context;
+              const receipt=choice==='ride'?skill('minecart_travel',0,ride):skill(trackSkill.name,trackSkill.revision,{x,y});
+              print({decision:'learned_follow',skill:trackSkill.name,receipt});
+              return {...keepFollowing,outcome:receipt?.outcome??receipt?.error};
+            },{append:true});
+            return {};
+            """);
         if (name == "climb_existing_rope") return Template(name,
             "从相邻列抓住已存在的绳索并爬升，按实际抓绳和位移验收。传入x和tiles，可指定tile_name。Align with an existing rope, verify the latch and climb.",
             """
@@ -611,31 +958,53 @@ public sealed class ScriptLibrary
         if (name == "passing_chest") return Template(name,
             "Inspect a short chest detour and verify loot before continuing the route.",
             """
-            const choices=[];
-            const distance=chest=>input.player?.pos
-              ?Math.hypot((chest.x+1)*16-input.player.pos.x,(chest.y+1)*16-input.player.pos.y):null;
+            const choices=[],skipped=[];
             for(const chest of input.chests){
               const key=chest.x+':'+chest.y;
-              const tried=input.tried?.[key], pixels=distance(chest);
-              if(chest.in_reach||input.attempted?.includes(key)
-                ||tried!==undefined&&(pixels==null||pixels+(input.player?.size_pixels?.width??16)>=tried))continue;
+              if((chest.in_reach&&!input.context)||input.attempted?.includes(key)||Object.hasOwn(input.tried??{},key))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
-              if(!route.ok||!route.route_relation
-                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)))continue;
+              if(!route.ok||!route.route_relation)continue;
+              const unsafe=!chest.in_reach&&(route.direct_corridor_needs_air===true
+                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)));
+              if(unsafe&&!input.context){
+                skipped.push(chest);
+                continue;
+              }
               const extra=route.route_relation.extra_direct_distance;
-              choices.push({chest,key,extra,distance:route.approach_direct_distance});
+              choices.push({chest,key,extra,distance:route.approach_direct_distance,unsafe,route});
             }
-            choices.sort((a,b)=>a.extra-b.extra||a.distance-b.distance);
+            choices.sort((a,b)=>(a.chest.route_cost??Infinity)-(b.chest.route_cost??Infinity)||a.extra-b.extra||a.distance-b.distance);
             const choice=choices[0];
+            for(const chest of skipped.slice(0,3))
+              print({decision:'chest',x:chest.x,y:chest.y,choice:'pass',reason:'unsafe_approach'});
             if(!choice)return {key:null};
-            const {chest,key}=choice;
+            const {chest,key,route,unsafe}=choice;
+            let reason='passing_detour';
+            if(input.context){
+              const {player,targets,projectiles,fall_forecast,boss_present}=tool('combat_assess',{radius:15});
+              const r=skill('opportunity_decision',0,{scene:{instruction:input.goal,destination:input.destination,
+                combat:{player,fall_forecast,boss_present,
+                  targets:targets?.map(({name,distance_tiles,contact_damage,attackable})=>({name,distance_tiles,contact_damage,attackable})),
+                  projectiles:projectiles?.map(({type,damage,distance_tiles,velocity})=>({type,damage,distance_tiles,velocity}))}},
+                opportunity:{chest:true,point:chest},assessment:route,config:{},context:input.context+':'+key,primary:'nav_to'});
+              if(r.take==null&&!r.unavailable)return {key:null};
+              const unsafeFallback=unsafe||boss_present===true||projectiles?.length>0
+                ||targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)||(fall_forecast?.damage??0)>0;
+              if(r.take===false)return {key,attempt:true};
+              if(r.unavailable&&unsafeFallback){
+                print({decision:'chest',x:chest.x,y:chest.y,choice:'pass',reason:'unsafe_approach'});
+                return {key,attempt:null};
+              }
+              if(r.take===true)reason='model_choice';
+            }
+            if(reason!=='model_choice')print({decision:'chest',x:chest.x,y:chest.y,choice:'take',reason});
             const result=tool('collect_treasure',{x:chest.x,y:chest.y,passing:true});
             const outcome=result.error??result.outcome;
             print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
               outcome});
             const retryable=['survival_escape_reobserve','navigation_contact_escape','interrupted_by_death'].includes(outcome);
             const verified=result.new_chest_loot_verified===true;
-            return {key,verified,retryable,attempt:retryable?null:verified?0:distance(chest)};
+            return {key,verified,retryable,attempt:retryable?null:true};
             """);
         if (name == "passing_plant") return Template(name, "Gather a nearby usable plant variant needed by the current plan.",
             """
@@ -660,8 +1029,8 @@ public sealed class ScriptLibrary
         if (name == "safety_reactions") return Template(name,
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。安全时用原版配方补足已用尽的弹药。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
             """
-            let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
-            let recalledAfterDamage=null, recallCompletedAt=null, recallLanding=null;
+            let survivalRequest=null,movementRequest=null,movementIntent=null,idleDestination=null,loadoutRequest=null;
+            let judgedDamage=null, recallCompletedAt=null, recallLanding=null;
             let lastRailAttempt=0;
             let lastLootScan=0,lootPending=false,ammo;
             const recentLoot=new Map();
@@ -671,31 +1040,61 @@ public sealed class ScriptLibrary
             const useMinecart=options.use_minecart!==false,allowRecall=options.allow_recall!==false;
             const feedbackIdle=options.feedback_idle===true,feedbackNavigation=options.feedback_navigation===true;
             let movementProgramName=null;
-            let progressRequest=null,progressPollAt=0,progressPending=false,lastProgressReview=null;
+            let progressPollAt=0,progress={};
             const movementContext='survival-combat:'+Date.now();
             on('ammo_low',e=>({handled:!!(ammo=e.evidence)}));
             on('tick',event=>{
               const action=event.execution, currentTool=action?.tool, traveling=currentTool==='nav_to';
-              const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
+              const c=tool('combat_assess',{radius:15,...(traveling&&!event.exploration_opportunities?{passing_chests:true}:{})}),p=c.player;
+              const objective=()=>event.goal?.objective??tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
-              if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
+              if(options.allow_detours!==false&&!p.fishing&&['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
-                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
+                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(event.opportunity_ready||lootPending||Date.now()-lastLootScan>=1000)){
                 lootPending=false;
                 lastLootScan=Date.now();
                 if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
-                if(traveling&&c.passing_chests?.length){
-                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:action.args});
-                  if(result.key){
-                    if(result.attempt!=null)attemptedChests[result.key]=result.attempt;
-                    return handled();
+                const ambient=event.exploration_opportunities?tool('__exploration_opportunity',{}):{};
+                if(ambient.id){
+                  let result={error:'opportunity_execution_interrupted'};
+                  try{
+                    if(ambient.on_route){
+                      result=ambient.kind==='chest'?tool('collect_treasure',{x:ambient.x,y:ambient.y,passing:true})
+                        :tool('mine',{dir:ambient.mine_dir,target_x:ambient.x,target_y:ambient.y});
+                      return handled();
+                    }
+                    if(ambient.kind==='chest'){
+                      result=tool('nav_to',{x:ambient.x,y:ambient.y,mode:'interact',avoid_pressure_plates:true});
+                      if(!result.done)return handled();
+                    }else if(ambient.approach&&(ambient.reachability==='excavation_route_estimate'
+                        ||ambient.reachability==='open_route_estimate'&&ambient.kind!=='drop')){
+                      result=tool('nav_to',{x:ambient.approach[0],y:ambient.approach[1],mode:'stand',avoid_pressure_plates:true,
+                        ...(ambient.tile_type!=null?{collect_target:{x:ambient.x,y:ambient.y,type:ambient.tile_type}}:{})});
+                      if(!result.done&&!result.condition_met)return handled();
+                    }
+                    if(ambient.kind==='chest') result=tool('collect_treasure',{x:ambient.x,y:ambient.y,passing:true});
+                    else if(ambient.item_type!=null){
+                      const target={item_type:ambient.item_type,count:ambient.count_before+1};
+                      if(ambient.tile_name) target.tile_names=[ambient.tile_name];
+                      result=tool('gather',{targets:[target],source_area:{x:ambient.x-1,y:ambient.y-1,width:3,height:3},seconds:12});
+                    }else result=tool('mine',{dir:ambient.mine_dir,target_x:ambient.x,target_y:ambient.y});
+                  }finally{
+                    tool('__exploration_opportunity',{id:ambient.id,result:{outcome:result.outcome,error:result.error,
+                      new_chest_loot_verified:result.new_chest_loot_verified}});
                   }
+                  return handled();
                 }
-                const drops=(tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
+                if(!ambient.active&&traveling&&c.passing_chests?.length){
+                  const r=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,
+                    destination:action.args,goal:event.goal,context:movementContext});
+                  if(r.attempt)attemptedChests[r.key]=true;
+                  if(r.verified||r.retryable)return handled();
+                }
+                const drops=(ambient.active?[]:tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
                   &&!(d.liquid_type===1&&d.liquid_amount>0));
-                const s=traveling||drops.length?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
+                const s=!ambient.active&&(traveling||drops.length)?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
                 const needs=s&&Object.hasOwn(s,'task_loot_needs')?s.task_loot_needs:null;
                 if(traveling&&needs?.[331]){
                   const {key}=skill('passing_plant',0,{state:s,attempted:plants});
@@ -774,13 +1173,12 @@ public sealed class ScriptLibrary
               }
               if(!c.boss_present&&c.targets?.some(n=>n.attackable&&n.contact_damage>0
                   &&n.weapons?.some(w=>w.slot>=10&&w.has_ammo&&w.mana_available))){
-                loadoutProgram??=tool('script_program',{operation:'get',name:'combat_loadout'});
-                const objective=tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
-                const loadout=skill('combat_loadout',loadoutProgram.revision,{combat:c,instruction:objective,last_request:loadoutRequest});
+                const loadout=skill('combat_loadout',programs.combat_loadout.revision,{combat:c,instruction:objective(),last_request:loadoutRequest});
                 loadoutRequest=loadout.request_id??loadoutRequest;
               }
               let destination=traveling?action.args:null;
-              if(useMinecart&&destination&&(destination.mode==null||destination.mode==='travel')
+              if(useMinecart&&destination&&!(destination.follow_teammate&&options.defer_follow_ride)
+                  &&(destination.mode==null||destination.mode==='travel')
                   &&c.rail_routes?.length&&!c.boss_present&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<5)
                   &&!c.projectiles?.length&&Date.now()-lastRailAttempt>=5000){
                 const rail=c.rail_routes.find(r=>Math.abs(r.y-destination.y)<=8&&(destination.x-r.x)*r.direction>=r.ride_tiles+4);
@@ -812,54 +1210,31 @@ public sealed class ScriptLibrary
                   &&(c.targets?.some(n=>n.contact_damage>0)||c.projectiles?.length);
                 const selectedProgram=useFeedback?'feedback_combat':'joint_combat';
                 if(movementProgramName!==selectedProgram){
-                  movementProgram=tool('script_program',{operation:'get',name:selectedProgram});
                   movementProgramName=selectedProgram;movementRequest=null;movementIntent=null;
                 }
-                const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
-                const intent=skill(selectedProgram,movementProgram.revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
+                const intent=skill(selectedProgram,programs[selectedProgram].revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
                   destination,execution:action,allow_cover:!construction,allow_navigation:feedbackNavigation,
-                  instruction:goal?.native?.objective??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
+                  recover_in_shelter:true,
+                  instruction:objective()??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
                 movementRequest=intent.request_id??movementRequest;
                 movementIntent=intent.intent??null;
                 agentReview=intent.agent_review??null;
               }
-              if(!c.boss_present&&event.goal?.status==='active'&&(progressPending||Date.now()-progressPollAt>=1000)){
-                progressPending=false;
+              if(!c.boss_present&&event.goal?.status==='active'&&(progress.pending||Date.now()-progressPollAt>=1000)){
                 progressPollAt=Date.now();
-                const s=tool('get_state',{fields:['task_plan','inventory_slots','equipment_slots']}),plan=s.task_plan;
-                if(plan?.status==='active'){
-                  const facts={objective:event.goal.objective,elapsed_seconds:event.goal.elapsed_seconds,previous_review_request:lastProgressReview,
-                    coordinates:'Player pos uses world pixels. Position conditions and navigation x/y use world tiles (16 pixels). x increases right and y down.',
-                    plan_revision:plan.revision,current_step:plan.current_step,player:p,execution:action,
-                    steps:plan.steps.map(({id,description,status,conditions,best_actual})=>({id,description,status,conditions,best_actual})),
-                    inventory:s.inventory_slots.filter(i=>i.type>0).map(({type,name,stack})=>({type,name,stack})),
-                    equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
-                  const r=tool('jev_judge',{channel:'task_progress',context:'task-progress',interval_ms:10000,max_age_ms:30000,
-                    state:facts,questions:{response:{type:'choice',instructions:
-                      'Should the Agent revise the plan? Weigh actual progress, gear, remaining requirements, elapsed time and changes since the last review. A new review costs a slow reasoning step while execution continues.',
-                      criteria:{continue:'Continue execution or the existing review.',review:'New evidence warrants a change in preparation or recovery.'}}}});
-                  progressPending=r.in_flight??(r.status==='pending');
-                  if(r.status==='ready'&&r.request_id!==progressRequest){
-                    progressRequest=r.request_id;
-                    const choice=r.result.answers.response.choice;
-                    print({decision:'task_progress',request:r.request_id,choice,elapsed_seconds:r.input_state.elapsed_seconds,model_ms:r.result.elapsed_ms});
-                    if(choice==='review'&&r.input_state.plan_revision===plan.revision&&r.input_state.current_step===plan.current_step){
-                      lastProgressReview={elapsed_seconds:event.goal.elapsed_seconds,current_step:plan.current_step,plan_revision:plan.revision};
-                      agentReview={key:'task-progress:'+plan.current_step+':'+plan.revision,
-                        reason:'Reassess current preparation against the original objective and elapsed time',evidence:r.input_state};
-                    }
-                  }
-                }
+                progress=skill('review_goal_progress',0,{goal:event.goal,player:p,prior:{id:progress.id,last:progress.last},
+                  execution:{tool:currentTool,phase:action?.phase,x:action?.args?.x,y:action?.args?.y}});
+                agentReview=progress.review??agentReview;
               }
               const damageTick=c.recent_damage?.tick;
-              if(!allowRecall||c.boss_present||p.near_recall_destination||p.hp>p.max_hp*.30
+              if(!allowRecall||p.allow_recall===false||c.boss_present||p.near_recall_destination||p.hp>p.max_hp*.30
                   ||recallLanding&&Math.hypot(p.pos.x/16-recallLanding.x,p.pos.y/16-recallLanding.y)<=16
-                  ||damageTick==null||c.tick-damageTick>120||damageTick===recalledAfterDamage
+                  ||damageTick==null||c.tick-damageTick>120||damageTick===judgedDamage
                   ||recallCompletedAt!=null&&damageTick<=recallCompletedAt) return handled();
               const s=tool('get_state',{fields:['player','inventory_slots','healing_items','codex_goal']});
               const recall=s.inventory_slots.find(i=>[50,2350,3199].includes(i.type)&&i.stack>0);
               if(!recall||s.player.hp>s.player.max_hp*.30) return handled();
-              const r=tool('jev_judge',{channel:'survival',context:'task-survival:'+recallCompletedAt,interval_ms:500,max_age_ms:1000,
+              const r=tool('jev_judge',{channel:'survival',context:'task-survival:'+damageTick,interval_ms:1000,max_age_ms:1000,
                 state:{objective:s.codex_goal?.native?.objective,elapsed_seconds:s.codex_goal?.host_wall_elapsed_seconds,
                   combat:c,player:s.player,healing_items:s.healing_items,terrain:tool('inspect_terrain',{radius:8}),recall,
                   coordinates:'Player positions are world pixels; enemy x/y and terrain cells are world tiles (16 pixels). Terrain rows start at terrain.origin; x right, y down.'},questions:{response:{type:'choice',
@@ -868,9 +1243,9 @@ public sealed class ScriptLibrary
               if(r.status!=='ready'||r.request_id===survivalRequest) return handled();
               survivalRequest=r.request_id;
               if(r.input_state?.combat?.recent_damage?.tick!==damageTick) return handled();
+              judgedDamage=damageTick;
               print({decision:'survival',request:r.request_id,choice:r.result.answers.response.choice,model_ms:r.result.elapsed_ms});
               if(r.result.answers.response.choice==='recall'){
-                recalledAfterDamage=c.recent_damage.tick;
                 const x=Math.floor(s.player.pos.x/16),y=Math.floor(s.player.pos.y/16);
                 const used=tool('use_item',{slot:recall.slot,x,y,duration_ticks:120});
                 const after=used.state?.pos;
@@ -882,11 +1257,8 @@ public sealed class ScriptLibrary
               return handled();
             });
             on('action_failed',event=>{
-              const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
-              if(!['navigation_near_trap','navigation_contact_escape'].includes(nav.error)) return {retry:false};
-              const program=tool('script_program',{operation:'get',name:'recover_navigation'});
-              return skill('recover_navigation',program.revision,{error:nav.error,tile:nav.contact_escape?.predicted_tile,
-                traps:nav.trap_tiles,allow_trigger_removal:true});
+              const failure=navigation_failure(event);
+              return failure?skill('recover_navigation',programs.recover_navigation.revision,{...failure,allow_trigger_removal:true}):{retry:false};
             });
             return {registered:true};
             """);
@@ -909,7 +1281,7 @@ public sealed class ScriptLibrary
             return false;
             """);
         if (name == "recover_navigation") return Template(name,
-            "内置局部恢复技能，可直接调用revision=0。input含error、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。需要同名自定义实现时，用script_program get读取其revision。",
+            "内置局部恢复技能，可直接调用revision=0。input含error、destination（实际路线终点）、tool（原动作）、navigation（路线回执）、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。可保存同名实现来处理其他导航失败，调用task_policy reload让运行中的策略加载修订。",
             """
             const contact=input.error==='navigation_contact_escape';
             const targets=contact?(input.tile?[input.tile]:[]):input.traps??[];
@@ -1178,12 +1550,36 @@ public sealed class ScriptLibrary
             return {registered:true};
             """);
         if (name == "joint_combat") return Template(name,
-            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev联合选择移动、武器或掩护（侧墙、头顶挡块）；移动后台推演，掩护给出材料、格子、耗时及能截住的威胁，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
+            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev结合状态返回threat和priority_threat，并联合选择移动、武器或掩护。移动后台推演，掩护给出材料、格子和耗时，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
             """
             const c=tool('combat_assess',{radius:25,terrain_radius:8,forecast:true,context:input.context,destination:input.destination});
+            const p=c.player;
+            const recentHit=c.recent_damage?.kind==='hurt'&&c.tick-c.recent_damage.tick<=120
+              ?c.recent_damage.damage??0:0;
+            const nearbyHit=Math.max(0,...(c.targets??[]).filter(n=>n.distance_tiles<=4).map(n=>n.estimated_contact_damage??n.contact_damage??0));
+            const immediateHit=Math.max(recentHit,nearbyHit,c.fall_forecast?.damage??0);
+            if(p&&!p.dead&&!c.boss_present&&immediateHit>0&&p.hp<=2*immediateHit){
+              const s=tool('get_state',{fields:['player','healing_items']});
+              if(s.player.potion_delay_ticks===0&&s.healing_items?.length){
+                const healed=tool('game_input',{action:'quick_heal'});
+                if(healed.health_delta>0){
+                  print({survival:'quick_heal',hp_before:p.hp,healed:healed.health_delta,immediate_hit:immediateHit});
+                  return {status:'healed',applied:true};
+                }
+              }
+            }
+            const intercept=input.allow_cover===false||c.boss_present?null:c.cover_candidates?.find(cover=>
+              cover.cost===1&&cover.action&&cover.cover_geometry?.incoming_shots?.length);
+            if(intercept){
+              const built=tool('place_at',intercept.action);
+              const cell=built.cells?.[0];
+              if(built.ok&&cell?.verified&&cell.world?.[0]===intercept.action.x&&cell.world?.[1]===intercept.action.y)
+                return {status:'projectile_cover',applied:true,choice:intercept.id,cover:intercept.id};
+            }
             const f=c.forecast;
             const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
             const baseline=movements.find(m=>m.id==='follow_route');
+            const coastFallback=f.prefix_source==='released_input_fallback';
             const terrainTargets=new Set(c.targets.filter(n=>n.contact_damage>0&&!n.ignores_tiles).map(n=>n.who));
             const coverChange=m=>{
               const gained=[],lost=[];
@@ -1198,69 +1594,133 @@ public sealed class ScriptLibrary
             const overlap=m=>(m.linear_threat_overlap?.npc_object_frames??0)+(m.linear_threat_overlap?.projectile_object_frames??0);
             const usefulMove=movement=>{
               const m=movements.find(candidate=>candidate.id===movement);
-              if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.damage>baseline.damage
+              if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.lethal_contact||m.damage>baseline.damage
                 ||m.hurt_events.length>baseline.hurt_events.length)return false;
+              if(coastFallback||baseline.lethal_contact)return true;
               const cover=coverChange(m);
               return m.damage<baseline.damage||m.hurt_events.length<baseline.hurt_events.length||overlap(baseline)-overlap(m)>=2
                 ||cover.gained.length>cover.lost.length
                 ||f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
             };
             const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
-            const covers=input.allow_cover===false?[]:c.cover_candidates??[];
-            const baselineAction=f.prefix_source==='idle_inputs'
-              ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
-              :'Keep the movement input observed in the sampled baseline.';
-            if(c.boss_present||plans.length+covers.length<1) return {status:f.status,reason:f.reason};
-            if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
+            const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
+              context:input.context,forecast_id:forecast,plan_id:plan.id}});
+            const recheck=error=>['combat_candidate_changed','combat_candidate_expired','combat_handoff_window_closed'].includes(error);
+            if(!c.boss_present&&!coastFallback&&baseline?.comparison_complete&&(baseline.damage>=c.player.hp||baseline.lethal_contact)){
+              const escape=plans.filter(p=>p.movement!=='follow_route').map(p=>({plan:p,
+                damage:movements.find(m=>m.id===p.movement).damage}))
+                .filter(p=>p.damage<c.player.hp)
+                .sort((a,b)=>a.damage-b.damage||Number(b.plan.weapon_type>0)-Number(a.plan.weapon_type>0))[0];
+              if(escape){
+                const applied=move(escape.plan,f.id);
+                print({survival:'avoid_lethal_route',choice:escape.plan.id,hp:c.player.hp,
+                  route_damage:baseline.damage,lethal_contact:baseline.lethal_contact,escape_damage:escape.damage,
+                  result:applied.error??applied.outcome??applied.status});
+                if(!applied.error)return {status:applied.status,applied:applied.status!=='combat_preparing',intent:null};
+              }
+            }
+            const coverOptions=input.allow_cover===false?[]:c.cover_candidates??[];
+            const threatsPassThroughCover=c.targets.some(n=>n.ignores_tiles&&n.contact_damage>0)
+              &&!c.targets.some(n=>!n.ignores_tiles&&n.contact_damage>0||n.ranged_attack)
+              &&!c.projectiles.some(shot=>shot.tile_collision!==false);
+            const recovery=input.recover_in_shelter&&coverOptions.some(cover=>cover.kind==='shelter')
+              ?tool('get_state',{fields:['healing_items']}).healing_items??[]:null;
+            const pick=recovery?.length&&p.potion_delay_ticks===0&&p.hp<p.max_hp
+              ?tool('inventory_review').inventory.find(item=>item.pick>0):null;
+            const prior=input.intent&&input.intent.context===input.context&&Date.now()<input.intent.expires?input.intent:null;
+            const liveTrap=t=>!threatsPassThroughCover&&coverOptions.find(p=>p.kind==='trap'&&p.target===t.target
+              &&p.target_type===t.target_type&&p.item===t.item);
+            const build=cover=>skill('build_combat_enclosure',0,{cover,scene:{player:c.player,targets:c.targets.map(({weapons,...n})=>n)},
+              destination:input.destination,pick,recover_in_shelter:input.recover_in_shelter},cover.id);
+            const covers=coverOptions.filter(cover=>!input.recover_in_shelter||cover.kind!=='shelter'||pick&&cover.exits?.length)
+              .slice(0,Math.max(0,63-plans.length));
+            const baselineAction=coastFallback
+              ?'Simulate known inputs followed by release; actual navigation is unknown.'
+              :f.prefix_source==='idle_inputs'
+              ?'No movement input; keep or change weapon.'
+              :'Keep sampled movement.';
+            if(c.boss_present) return {status:'boss_control'};
+            if(plans.length+covers.length<1)return {status:f.status,reason:f.reason,intent:prior?.trap?prior:null};
+            if(!c.targets.length&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
             const criteria={...(plans.length+covers.length<2||!plans.length?{keep_current:baselineAction}:{}),
               ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type,
                 terrain_cover:coverChange(movements.find(m=>m.id===p.movement)),
                 ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
-              ...Object.fromEntries(covers.map(p=>[p.id,{build:p.action,side:p.side,cost:p.cost,item:p.item_name}]))};
+              ...Object.fromEntries(covers.map(p=>[p.id,p.kind==='shelter'?'Close a shelter around the player.':
+                p.kind==='trap'?'Enclose the indicated grounded enemy.':'Build the barrier listed in state.covers.']))};
             const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(
               ({line_or_reach_passed,estimated_damage_after_defense,estimated_damage_per_second,...w})=>[w.type,w])).values()];
-            const r=tool('jev_judge',{channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
+            const threats={none:'No enemy is a material threat right now.',
+              ...Object.fromEntries(c.targets.filter(n=>n.who!=null).map(n=>['npc_'+n.who,n.name??'Observed hostile NPC']))};
+            if(c.projectiles.length)threats.projectiles='Incoming shots are the most urgent threat; their source may be unknown.';
+            const request={channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
               max_age_ms:input.max_age_ms??2000,state:{instruction:input.instruction??'',destination:input.destination,execution:input.execution,
                 current_tick:c.tick,current_player_pixels:c.player,targets:c.targets.map(({weapons,...n})=>n),projectiles:c.projectiles,
-                sample_targets:f.sample_targets,sample_projectiles:f.sample_projectiles,
                 weapons,recent_damage:c.recent_damage,terrain:c.terrain,fall_forecast:c.fall_forecast,
                 forecast_id:f.id,sample_tick:f.sample_tick,age_frames:f.age_frames,sample_player_pixels:f.sample_player,
                 comparison_frames:f.comparison_frames,
                 scope:f.scope,known_route_frames:f.known_route_frames,prefix_source:f.prefix_source,walk_intent:f.walk_intent,
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
-                movements,plans,covers},
+                movements:movements.map(({path_samples_pixels,target_distances_tiles,exposure,linear_threat_overlap,...m})=>({
+                  ...m,overlap_frames:overlap({linear_threat_overlap}),
+                  end_distance_tiles:Object.fromEntries((exposure?.targets??[]).map(t=>[t.who,t.end_distance_tiles]))})),
+                plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Compare estimated_player_damage and recent_damage with current HP. Check whether a weapon can hit the recent attacker before exposing the player again. Each weapon plan lists reachable targets by who and estimated damage per hit and per second after that target\'s defense and the weapon\'s armor penetration. Weapon type 0 continues movement with automatic combat selection. Prefer existing terrain cover when incoming hits would be costly. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh that exposure alongside movement and landing outcomes, usable attacks and progress. Check which threats a new wall would actually block and how long it takes. Mobile enemies can go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                'Advance safely. Compare HP, recovery, weapon reach and terrain. Movement damage excludes enemies; lethal_contact uses hitboxes and velocity. Compare cover readiness, wall_contact_ticks and gaps. Wall-passing foes ignore cover. Trap only contained foes. Targets use who; weapon 0 is automatic.',criteria},
+                threat:{type:'choice',instructions:
+                  'Rate danger if current inputs continue. Consider healing, exposure, time to kill, estimated contact/projectile damage, attacks before firing, repeated hits and poison.',
+                  criteria:{low:'Little health or time at risk.',elevated:'Meaningful damage or disruption.',
+                    high:'Major HP loss or progress impeded.',critical:'Likely lethal before recovery.'}},
+                ...(Object.keys(threats).length>1?{priority_threat:{type:'choice',
+                  instructions:'Pick the main threat using cover, repeat hits, mobility and time to kill.',criteria:threats}}:{}),
                 attention:{type:'choice',instructions:
-                  'Do the available controls suffice to make useful progress, or should the Agent revise equipment or terrain preparation? Current actions continue during review. Consider the task, incoming damage, weapon reach, ammo and the measured candidate outcomes.',
-                  criteria:{continue:'Continue with current preparation and control.',
-                    ranged_weapon:'Ask the Agent to obtain a practical ranged attack with usable ammunition for enemies beyond melee reach.',
-                    equipment:'Ask the Agent to improve or equip the available loadout, armor or supplies.',
-                    terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}});
-            const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
-              context:input.context,forecast_id:forecast,plan_id:plan.id}});
+                  'Can current gear and controls advance? Review runs in parallel.',
+                  criteria:{continue:'Keep current approach.',
+                    ranged_weapon:'Obtain a usable ranged weapon and ammo.',
+                    equipment:'Improve or equip gear or supplies.',
+                    terrain:'Change terrain or approach.'}}}};
+            const payloadLength=value=>__gameJsonLength(JSON.stringify(value));
+            const payload={model:'jev-latest',state:request.state,questions:request.questions};
+            let length=payloadLength(payload);
+            while(covers.length&&length>23000){
+              const removed=covers.pop();
+              length-=payloadLength(removed)+payloadLength({[removed.id]:criteria[removed.id]});
+              delete criteria[removed.id];
+            }
+            if(Object.keys(criteria).length<2)return {status:'no_available_combat_choice',intent:prior?.trap?prior:null};
+            const r=tool('jev_judge',request);
             const failed=r.status==='failed';
             if(failed&&r.request_id!==input.last_request)
               print({decision:'combat',request:r.request_id,error:r.result.error,model_ms:r.result.elapsed_ms});
             if(failed||r.status==='pending'||r.status==='ready'&&r.request_id===input.last_request){
               const request=failed?r.request_id:input.last_request;
-              const prior=input.intent;
-              const continued=prior?.context===input.context&&Date.now()<prior.expires
-                ?plans.find(p=>p.id===prior.choice&&p.movement!=='follow_route'&&p.movement_available):null;
+              if(prior?.trap&&c.targets.some(n=>n.who===prior.trap.target&&n.type===prior.trap.target_type)){
+                const cover=liveTrap(prior.trap);
+                const a=cover?build(cover):{error:'enclosure_occupant_moved'};
+                if(cover)print({decision:'combat',request,choice:cover.id,retained:true,action:a.error??a.outcome});
+                return {...a,request_id:request,choice:prior.choice,cover:cover?.id,cover_kind:cover?.kind,
+                  applied:!a.error,intent:a.error==='enclosure_occupant_moved'?prior:null};
+              }
+              const continued=prior?plans.find(p=>p.id===prior.choice&&p.movement!=='follow_route'&&p.movement_available):null;
               if(!continued)return {status:r.status,intent:null,...(failed?{request_id:request,error:r.result.error}:{})};
               const applied=move(continued,f.id);
               if(applied.status==='combat_preparing')return {status:applied.status,request_id:request,intent:prior,applied:false};
               print({decision:'combat',request,choice:continued.id,retained:true,status:r.status,
                 action:applied.error??applied.outcome,execution_forecast_id:applied.execution_forecast_id});
               return {status:r.status,request_id:request,choice:continued.id,retained:true,
-                applied:!applied.error,error:applied.error??null,intent:applied.error?null:prior};
+                applied:!applied.error,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:prior};
             }
-            const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms};
+            const threat=r.result.answers.threat?.choice;
+            const priorityThreat=r.result.answers.priority_threat?.choice;
+            const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms,threat,priority_threat:priorityThreat};
             const choice=r.result.answers.response.choice;
-            const cover=r.input_state.covers?.find(p=>p.id===choice);
+            const chosenCover=r.input_state.covers?.find(p=>p.id===choice);
+            const trap=chosenCover?.kind==='trap'?chosenCover:null;
+            const cover=trap?liveTrap(trap):chosenCover&&coverOptions.find(p=>p.id===choice);
             const plan=r.input_state.plans.find(p=>p.id===choice);
-            const intent=plan?.movement_available&&plan.movement!=='follow_route'?{
-              context:input.context,choice,expires:Date.now()+Math.max(0,(input.max_age_ms??2000)-(r.request_age_ms??0))}:null;
+            const intent=trap||plan?.movement_available&&plan.movement!=='follow_route'?{
+              context:input.context,choice,trap:trap&&{target:trap.target,target_type:trap.target_type,item:trap.item},
+              expires:Date.now()+Math.max(0,(input.max_age_ms??2000)-(r.request_age_ms??0))}:null;
             const attention=r.result.answers.attention?.choice;
             const agentReview=attention&&attention!=='continue'?{
               key:attention+':'+(attention!=='terrain'?weapons.map(w=>w.type+':'+w.has_ammo).sort().join(',')
@@ -1272,18 +1732,17 @@ public sealed class ScriptLibrary
                 terrain:c.terrain?{origin:c.terrain.origin,rows:c.terrain.rows,legend:c.terrain.legend,player_bounds:c.terrain.player_bounds}:null,
                 selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
-            if(cover){
-              const fresh=tool('combat_assess',{radius:25,fields:['cover_candidates']}).cover_candidates?.find(p=>p.id===cover.id);
-              if(!fresh) applied={error:'cover_candidate_changed'};
-              else{
-                const built=tool('place_at',fresh.action);
-                const verified=built.ok===true&&built.placed===fresh.cost&&built.cells?.length===fresh.cost
-                  &&built.cells.every((cell,i)=>cell.verified===true&&cell.world?.[0]===fresh.action.x
-                    &&cell.world?.[1]===fresh.action.y+i*fresh.action.step_y);
-                applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
-                  :{error:built.error??'cover_not_verified',reason:built.outcome};
-              }
+            if(cover&&threatsPassThroughCover) applied={error:'current_threats_pass_through_cover'};
+            else if(cover?.cells) applied=build(cover);
+            else if(cover){
+              const built=tool('place_at',cover.action);
+              const verified=built.ok===true&&built.placed===cover.cost&&built.cells?.length===cover.cost
+                &&built.cells.every((cell,i)=>cell.verified===true&&cell.world?.[0]===cover.action.x
+                  &&cell.world?.[1]===cover.action.y+i*cover.action.step_y);
+              applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
+                :{error:built.error??'cover_not_verified',reason:built.outcome};
             }
+            else if(chosenCover) applied={error:trap?'enclosure_occupant_moved':'cover_candidate_changed'};
             else if(choice==='keep_current') applied={};
             else if(!plan?.movement_available) applied={error:'landing_unresolved'};
             else if(!plans.some(p=>p.id===choice&&p.movement_available)) applied={error:'combat_candidate_changed'};
@@ -1293,9 +1752,112 @@ public sealed class ScriptLibrary
             if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};
             print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
-            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,
-              weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error?null:intent,
-              agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
+            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,cover_kind:cover?.kind,
+              placed:applied.placed,opened:applied.opened,healed:applied.healed,outcome:applied.outcome,threat,priority_threat:priorityThreat,
+              weapon_type:plan?.weapon_type,error:applied.error??null,intent:trap
+                ?applied.error==='enclosure_occupant_moved'?intent:null:applied.error&&!recheck(applied.error)?null:intent,
+              agent_review:attention==='terrain'&&(applied.outcome==='cover_built'||chosenCover?.kind==='trap'
+                &&['enclosure_occupant_moved','enclosure_occupant_escaped'].includes(applied.error))?null:agentReview};
+            """);
+        if (name == "build_combat_enclosure") return Template(name,
+            "Execute a sampled enclosure, verify its occupant and placed cells, and optionally heal and open its reserved exit. Call with cover, scene, destination and an optional pick slot for recovery.",
+            """
+            const {cover,scene:c,pick}=input;
+            if(!cover?.cells||!cover.bounds||!c?.player)return {error:"missing_enclosure_plan"};
+            let applied;
+            const autoRecovery=input.recover_in_shelter&&cover.kind==='shelter';
+            const exit=autoRecovery&&(cover.exits?.find(e=>e.direction===Math.sign(input.destination?.x-(c.player.pos.x/16)))??cover.exits?.[0]);
+            const inside=scene=>{
+              const [left,top,right,bottom]=cover.bounds;
+              const enemy=cover.kind==='trap'?scene.targets.find(n=>n.who===cover.target&&n.type===cover.target_type):null;
+              const player=scene.player;
+              const actor=cover.kind==='trap'?enemy&&{x:enemy.x-enemy.width_tiles/2,y:enemy.y-enemy.height_tiles/2,
+                w:enemy.width_tiles,h:enemy.height_tiles}:player&&{x:player.pos.x/16,y:player.pos.y/16,
+                w:player.size_pixels.width/16,h:player.size_pixels.height/16};
+              return actor&&actor.x>=left+1&&actor.x+actor.w<=right&&actor.y>=top+1&&actor.y+actor.h<=bottom;
+            };
+            if(autoRecovery&&(!pick||!exit)) applied={error:'shelter_recovery_unavailable'};
+            else if(!inside(c)) applied={error:'enclosure_occupant_moved'};
+            else{
+              const placed=[];
+              for(const [x,y] of cover.cells){
+                const opening=exit?.cells.some(([ex,ey])=>ex===x&&ey===y);
+                const built=tool('place_at',{item:cover.item,x,y,n:1,preserve_for_action:!opening,local:true,combat_cover:true});
+                const cell=built.cells?.[0];
+                if(!built.ok||built.placed!==1||!cell?.verified||cell.world?.[0]!==x||cell.world?.[1]!==y){
+                  applied={error:built.error??'cover_not_verified',reason:built.outcome};
+                  break;
+                }
+                placed.push([x,y]);
+              }
+              if(!applied)applied=inside(tool('combat_assess',{radius:25}))
+                ?{outcome:'cover_built'}:{error:'enclosure_occupant_escaped'};
+              if(autoRecovery){
+                if(applied.outcome==='cover_built') applied.healed=tool('game_input',{action:'quick_heal'}).health_delta??0;
+                const opened=[];
+                for(const [x,y] of exit.cells.filter(([ex,ey])=>placed.some(([px,py])=>px===ex&&py===ey))){
+                  const read=()=>tool('block_region',{x,y,width:1,height:1});
+                  const before=read();
+                  if(!before.ok||before.cells?.[0]&&before.cells[0].type!==cover.tile_type){
+                    applied.error='shelter_exit_changed';break;
+                  }
+                  if(!before.cells?.length)continue;
+                  const used=tool('use_item',{slot:pick.slot,x,y,strict:true,duration_ticks:30});
+                  const after=read();
+                  if(!after.ok||after.cells?.length) {applied.error=used.error??'shelter_exit_blocked';break;}
+                  opened.push([x,y]);
+                }
+                applied.opened=opened;
+              }
+              applied.placed=placed;
+            }
+            return applied;
+            """);
+        if (name == "review_goal_progress") return Template(name,
+            "Compare the active approach with alternatives using measured goal progress and failures.",
+            """
+            const {goal,player,prior,execution}=input;
+            const s=tool('get_state',{fields:['task_plan','inventory_slots','equipment_slots','recovery','execution_continuity']});
+            const plan=s.task_plan;
+            const next={id:prior.id,last:prior.last,pending:false};
+            if(plan?.status!=='active')return next;
+            const continuity=s.execution_continuity;
+            const stalled=execution.tool==='idle'&&continuity?.reason==='no_executable_action'&&continuity.before_first_action===false;
+            const ready=(plan.ready_steps??[]).filter(id=>id!==plan.current_step);
+            const failures=s.recovery?.failure_history?.slice(-3)??[];
+            const criteria={
+              switch_approach:'Revise the current step to use a different entry, source, foothold or equipment plan.',
+              review:'The current evidence needs a strategic decision before selecting a successor.'};
+            if(!stalled)criteria.continue='Continue the executable action if its measured progress justifies the remaining time and risk.';
+            if(ready.length)criteria.advance_ready_step='Advance one of the listed ready steps while this approach is blocked.';
+            const facts={objective:goal.objective,elapsed_seconds:goal.elapsed_seconds,previous_review_request:prior.last,
+              coordinates:'Player pos uses world pixels. Position conditions and navigation x/y use world tiles (16 pixels). x increases right and y down.',
+              plan_revision:plan.revision,progress_revision:plan.progress_revision,current_step:plan.current_step,
+              player,execution,continuity,ready_steps:ready,failures,latest_failure:s.recovery?.latest,
+              steps:plan.steps.map(({id,description,status,conditions,best_actual})=>({id,description,status,conditions,best_actual})),
+              inventory:s.inventory_slots.filter(i=>i.type>0).map(({type,name,stack})=>({type,name,stack})),
+              equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
+            const r=tool('jev_judge',{channel:'task_progress',context:'task-progress',interval_ms:10000,max_age_ms:30000,
+              state:facts,questions:{response:{type:'choice',instructions:
+                'Compare time and risk remaining to finish the objective. Arrival, motion and tool completion are only progress when they improve the observed goal, position, access or inventory. Avoid retrying the same failed approach without changed conditions.',
+                criteria}}});
+            next.pending=r.in_flight??(r.status==='pending');
+            if(r.status!=='ready'||r.request_id===prior.id)return next;
+            next.id=r.request_id;
+            const choice=r.result.answers.response.choice, sample=r.input_state;
+            print({decision:'task_progress',request:r.request_id,choice,elapsed_seconds:sample.elapsed_seconds,model_ms:r.result.elapsed_ms});
+            if(choice==='continue'||!Object.hasOwn(criteria,choice)||sample.plan_revision!==plan.revision
+              ||sample.progress_revision!==plan.progress_revision||sample.current_step!==plan.current_step
+              ||sample.continuity?.started_tick!==continuity?.started_tick)return next;
+            next.last={elapsed_seconds:goal.elapsed_seconds,current_step:plan.current_step,plan_revision:plan.revision};
+            const evidence={choice,...sample};
+            if(JSON.stringify(evidence).length>7200){delete evidence.inventory;delete evidence.equipment;}
+            if(JSON.stringify(evidence).length>7200){delete evidence.failures;delete evidence.steps;}
+            const position=sample.latest_failure?.evidence?.candidate??sample.latest_failure?.evidence?.survey_origin;
+            const key=['task-progress',plan.current_step,plan.revision,plan.progress_revision,choice,continuity?.started_tick,
+              sample.latest_failure?.tool,position?.x,position?.y].join(':');
+            next.review={key,reason:'Reassess the approach using observed progress, alternatives and remaining risk.',evidence};
+            return next;
             """);
         if (name == "opportunity_decision") return Template(name,
             "Evaluate a detected travel opportunity in the background. Task drops trade travel time and survivable damage for progress, and can be retained while threats pass.",
@@ -1310,6 +1872,15 @@ public sealed class ScriptLibrary
             const choice={type:'choice',instructions:'Is this opportunity worth collecting on this journey, given the resource goals, route and threats?',
               criteria:{take:'Collect this opportunity within the approach budget, then resume.',pass:'Continue the journey and release this opportunity.'}};
             const questions={response:choice};
+            if(opportunity.chest){
+              choice.instructions='Open an unopened chest by default when it is safe and on the route or a quick detour. Unknown contents can materially accelerate early progression, especially with weak gear. Compare the observed route cost, extra travel, danger, inventory room and urgency of the current objective. Skip when the time or risk outweighs the likely gain.';
+              choice.criteria={
+                take_low_cost:'Open it. Very little extra travel or work.',
+                take_useful_loot:'Open it. Potential loot can accelerate the current progression.',
+                pass_detour_cost:'Skip it. Extra travel, obstacles or current urgency outweigh the likely gain.',
+                pass_unsafe_approach:'Skip it. The available approach is dangerous.',
+                pass_low_value:'Skip it. The likely benefit is low for the current loadout or bag.'};
+            }
             if(loot){
               const facts=tool('get_state',{fields:['player','buffs','healing_items']});
               const enemies=targets.map(({weapons,...enemy})=>({...enemy,weapons:weapons.filter(w=>w.has_ammo&&w.mana_available)
@@ -1324,26 +1895,36 @@ public sealed class ScriptLibrary
               choice.criteria.pass='Keep executing the primary action if active. Otherwise stay available for other work.';
               questions.lethal_now={type:'noul',instructions:'Would collecting now expose this player to a credible lethal hit or sequence before they could retreat or heal? Consider health, mitigation, observed threats and terrain.'};
               questions.worth_returning={type:'noul',instructions:'Should the player keep this needed item as a pending pickup if they continue the primary action now? Evaluate its value and return effort after current shots pass or health improves. A temporary danger alone does not make the item disposable.'};
-            } else decisionState={...scene,opportunity,assessment,resources:config.resources,
-              collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
-              inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts};
+            } else {
+              const bag=opportunity.chest?tool('inventory_review',{}):null;
+              decisionState={...scene,opportunity,assessment,resources:config.resources,
+                collection_budget:config.max_detour_tiles==null?undefined:
+                  {approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
+                inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts,
+                ...(bag?{free_slots:bag.empty_slots?.length,equipment:tool('equipment_list',{})}:{})};
+            }
             const r=tool('jev_judge',{channel:'opportunity',context,state:decisionState,questions,
               interval_ms:config.decision_interval_ms??750,max_age_ms:config.decision_max_age_ms??2000});
             if(r.status==='pending'||r.request_id===last) return {};
             if(r.status==='failed'){
               print({decision:'opportunity',request:r.request_id,error:r.result.error});
-              return {request:r.request_id};
+              return {request:r.request_id,unavailable:true};
             }
-            const action=r.result.answers.response.choice,lethal=r.result.answers.lethal_now?.noul;
+            const response=r.result.answers.response.choice;
+            const [action,...reason]=response.split('_');
+            const lethal=r.result.answers.lethal_now?.noul;
             const worthReturning=r.result.answers.worth_returning?.noul;
             const sampledRisk=r.input_state?.risk_revision;
             if(loot&&sampledRisk!=null&&sampledRisk!==threat){
               print({decision:'opportunity',request:r.request_id,choice:action,worth_returning:worthReturning,action:'refresh_risk'});
               return {request:r.request_id,deferred:worthReturning>.5?sampledRisk:undefined};
             }
-            const readyToReturn=loot&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
+            const readyToReturn=loot===true&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
             const take=(action==='take'||readyToReturn)&&!(lethal>.5);
             const defer=!take&&worthReturning>.5;
+            if(opportunity.chest&&(!take||config.max_detour_tiles==null||assessment.approach_direct_distance<=config.max_detour_tiles))
+              print({decision:'chest',x:opportunity.point.x,y:opportunity.point.y,choice:take?'take':'pass',
+                reason:reason.join('_')||'model_choice'});
             print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
               action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
             if(loot&&take&&opportunity.point.generation!=null){
@@ -1356,7 +1937,7 @@ public sealed class ScriptLibrary
         if (name is "reactive_travel" or "task_reactions" or "decision_travel" or "decision_reactions" or "joint_reactions") return Template(name,
             "task_reactions和decision_reactions注册整趟任务策略，目的地从event.execution的实际导航读取；travel版本另需destination并执行单段导航。input包含resources（item_type/count/tile_type/tile_name及可选frame_x/frame_y）、weapon_order、trash_types/drop_types、max_detour_tiles、health_reserve、contact_pass_types、allow_trigger_removal。decision版本默认启用weapon/movement/opportunity三维后台判断，decisions数组可单独启停作对照；instruction给当前意图，decision_interval_ms、decision_max_age_ms和decision_max_displacement_tiles调整更新及应用条件。判断期间原动作继续，只有执行具体干预才暂停并恢复。print记录每次采用的request_id、选择、耗时和动作结果。资源来源提前查证，策略源码可随现场修改。",
             "const policyOnly=" + (name is "task_reactions" or "decision_reactions" or "joint_reactions" ? "true" : "false") + ";\n"
-            + (name == "task_reactions" ? "const safety=tool('script_program',{operation:'get',name:'safety_reactions'});skill('safety_reactions',safety.revision);\n" : "")
+            + (name == "task_reactions" ? "skill('safety_reactions',programs.safety_reactions.revision);\n" : "")
             + "const defaultDecisions=" + (name == "joint_reactions" ? "['combat','opportunity']" : name.StartsWith("decision_") ? "['weapon','movement','opportunity']" : "[]") + ";\n" + """
             const config=typeof input==='undefined'?null:input;
             if(!config||!policyOnly&&!config.destination||!Array.isArray(config.resources)||!Array.isArray(config.weapon_order)
@@ -1390,8 +1971,7 @@ public sealed class ScriptLibrary
             const count=type=>state(['inventory_counts']).inventory_counts[type]??0;
             const protectedTypes=new Set([...config.resources.map(r=>r.item_type),...config.weapon_order,...(config.protected_types??[])]);
             const makeSpace=()=>{
-              const program=tool('script_program',{operation:'get',name:'inventory_space'});
-              return skill('inventory_space',program.revision,{protected_types:[...protectedTypes],
+              return skill('inventory_space',programs.inventory_space.revision,{protected_types:[...protectedTypes],
                 trash_types:config.trash_types,drop_types:config.drop_types});
             };
             const worthwhile=(point,event,overrideBudget=false)=>{
@@ -1449,11 +2029,8 @@ public sealed class ScriptLibrary
             on('inventory_full',()=>({handled:makeSpace()}));
             on('action_failed',event=>{
               if(event.result.outcome==='inventory_full') return {retry:makeSpace()};
-              const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
-              if(!['navigation_contact_escape','navigation_near_trap'].includes(nav.error)) return {retry:false};
-              const program=tool('script_program',{operation:'get',name:'recover_navigation'});
-              return skill('recover_navigation',program.revision,{error:nav.error,tile:nav.contact_escape?.predicted_tile,
-                traps:nav.trap_tiles,allow_trigger_removal:config.allow_trigger_removal});
+              const failure=navigation_failure(event);
+              return failure?skill('recover_navigation',programs.recover_navigation.revision,{...failure,allow_trigger_removal:config.allow_trigger_removal}):{retry:false};
             });
             let combatChoice='',decisionWeapon=originalCombat.combat_weapon_type,jointChosen=false;
             on('tick',event=>{
@@ -1795,21 +2372,128 @@ public sealed class ScriptLibrary
             return {status:'collected_route_resumed',collection:result.result,route:resumed};
             """);
         if (name == "use_life_crystals") return Template(name,
-            "内置生命水晶技能，可直接调用revision=0，通过skill(name,revision,{target_health,gather_args},key)传入目标与可选采集配置。入参采用当前世界已查证的来源和区域。所属DAG后台节点连续采集、使用生命水晶并核对永久生命；每颗使用后继续下一颗，采集需要审阅时返回证据。仅使用背包水晶时提供target_health即可。",
+            "采集并吃生命水晶时用skill(name,0,{target_health,route_biome:'auto'},key)，按估计行走和挖掘代价选择附近天然洞穴。明确要求群系时可填forest、snow或jungle。route_biome不能和固定source_area并用。采集默认使用原版普通生命水晶方块Heart。只吃背包水晶时仅填target_health。 To find and consume crystals, pass route_biome:'auto' or a required biome. Pass only target_health to consume crystals already carried.",
             """
             const config = typeof input==='undefined'?null:input;
             if(!config||!Number.isInteger(config.target_health)||config.target_health<100||config.target_health>400)
               throw new Error('Pass input.target_health between 100 and 400');
-            const observe=()=>tool('get_state',{fields:['player','inventory_slots','permanent_max_health']});
+            const observe=()=>tool('get_state',{fields:['player','inventory_slots','permanent_max_health','depth']});
+            const routeBiome=config.route_biome;
+            let biome=routeBiome==='auto'?null:routeBiome;
+            if(routeBiome&&!['auto','forest','snow','jungle'].includes(routeBiome))
+              throw new Error('Pass route_biome: auto, forest, snow or jungle');
+            if(routeBiome&&config.gather_args?.source_area)
+              throw new Error('route_biome cannot use a fixed source_area');
+            const gatherArgs=routeBiome||config.gather_args?{...config.gather_args,
+              targets:(config.gather_args?.targets??[{item_type:29,count:1}]).map(target=>{
+                if(target.item_type!==29)return target;
+                return {...target,tile_names:(target.tile_names??['Heart']).map(name=>
+                  name.toLowerCase().replaceAll(' ','')==='lifecrystal'?'Heart':name)};
+              })}:null;
+            let cave=null,line=[],cursor=0,loaded=false,nextOffset=null,prefetched=false;
+            const localAttempts=new Set();
+            const visitedStands=[];
+            const rememberStand=travel=>{
+              const feet=travel.arrival?.feet;
+              if(!travel.done||travel.state?.on_ground!==true||!feet)return travel;
+              if(!visitedStands.some(p=>p.x===feet.x&&p.y===feet.y)){
+                visitedStands.push({x:feet.x,y:feet.y});
+                if(visitedStands.length>12)visitedStands.shift();
+              }
+              return travel;
+            };
+            let localSurvey=null;
+            const localAdvance=(searchFarther=false)=>{
+              const nearby=tool('early_descent',{local_only:true,survey_alternatives:searchFarther});
+              if(searchFarther)localSurvey={origin:nearby.origin,reason:nearby.reason,alternatives:nearby.alternatives};
+              const targets=[nearby.target,...(nearby.alternatives?.dry??[])];
+              const target=targets.find(p=>p&&!p.falling_terrain?.dense_falling_terrain&&!localAttempts.has(p.x+','+p.y));
+              if(!target)return null;
+              const {x,y}=target;
+              localAttempts.add(x+','+y);
+              return rememberStand(tool('nav_to',{x,y,mode:'stand',open_only:true,avoid_pressure_plates:true}));
+            };
+            const advance=player=>{
+              const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
+              const navigate=(gx,gy)=>rememberStand(tool('nav_to',{x:gx,y:gy,mode:'travel',avoid_pressure_plates:true}));
+              if(cave===null){
+                if(biome&&!prefetched){tool('descent_route',{name:biome,dry:true,prefetch:true});prefetched=true;}
+                const local=localAdvance();
+                if(local?.done===true)return local;
+                const survey=tool('early_descent',biome?{biome}:{});
+                const selected=biome?survey.route:(survey.candidates??[])
+                  .filter(r=>r.reason==null&&r.waypoints?.length)
+                  .sort((a,b)=>a.score-b.score)[0];
+                if(!biome&&!selected)return {error:'natural_route_unavailable',
+                  candidates:survey.candidates?.map(({biome,reason,obstruction})=>({biome,reason,obstruction}))};
+                if(!biome){
+                  biome=selected.biome;
+                  tool('descent_route',{name:biome,dry:true,prefetch:true});
+                  prefetched=true;
+                }
+                cave=selected?.waypoints??[];
+              }
+              while(cave.length){
+                const point=cave.shift();
+                if(point.y<Math.floor(y)||Math.abs(point.x-x)+Math.abs(point.y-y)<2)continue;
+                return navigate(point.x,point.y);
+              }
+              let previous=loaded?cursor:null;
+              if(!loaded){
+                const route=tool('descent_route',{name:biome,dry:true,limit:512});
+                if(!route.found||!route.line?.length)return {error:'natural_route_unavailable',biome};
+                loaded=true;
+                line=route.line;
+                nextOffset=route.next_offset;
+                if(route.resume?.from?.below_surface){
+                  const join=route.resume.local_join;
+                  if(!join)return {error:'no_open_descent_join',biome,resume:route.resume};
+                  const start=join.offset-(route.line_offset??0);
+                  if(!line[start])return {error:'natural_route_page_unavailable',biome,resume:route.resume};
+                  cursor=start;
+                  if(Math.abs(join.x-x)+Math.abs(join.y-y)>=2)return navigate(join.x,join.y);
+                }
+              }
+              let best=Infinity;
+              for(let i=cursor;i<line.length;i++){
+                const delta=Math.abs(line[i][0]-x)+Math.abs(line[i][1]-y);
+                if(delta<=best){best=delta;cursor=i;}
+              }
+              if(cursor>=line.length-1){
+                if(nextOffset==null)return {error:'natural_route_exhausted',biome};
+                const page=tool('descent_route',{name:biome,dry:true,limit:512,offset:nextOffset});
+                if(!page.line?.length||page.line_offset!==nextOffset)return {error:'natural_route_page_unavailable',biome};
+                nextOffset=page.next_offset;
+                line=page.line;
+                cursor=0;
+                previous=null;
+              }
+              cursor=Math.min(Math.max((previous??cursor)+28,cursor),line.length-1);
+              const [goalX,goalY]=line[cursor];
+              return navigate(goalX,goalY);
+            };
             let state=observe();
             while(state.permanent_max_health<config.target_health){
               let crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
               if(!crystal){
-                if(!config.gather_args) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
-                const collection=tool('gather',config.gather_args);
+                if(!gatherArgs) return {status:'missing_crystals',permanent_health:state.permanent_max_health,
+                  target:config.target_health,next:'Pass route_biome:auto to find and collect crystals as well as consume them.'};
+                const below=state.depth?.underground||state.depth?.cavern||state.depth?.underworld;
+                const natural=gatherArgs.natural_crystal_routes??!below;
+                const collection=tool('gather',{...gatherArgs,...(routeBiome?{natural_crystal_routes:natural}:{}),
+                  crystal_route_count:Math.ceil((config.target_health-state.permanent_max_health)/20)});
                 state=observe();
                 if(state.permanent_max_health>=config.target_health) break;
                 crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
+                if(!crystal&&routeBiome&&gatherArgs.natural_crystal_routes!==false&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
+                  const travel=advance(state.player);
+                  if(travel.done===true){state=observe();continue;}
+                  const local=localAdvance(true);
+                  if(local?.done===true){state=observe();continue;}
+                  const origin=localSurvey?.origin;
+                  const recent_stands=visitedStands.filter(p=>p.x!==origin?.x||p.y!==origin?.y).slice(-5).reverse();
+                  return {status:'needs_review',travel,local_survey:localSurvey,recent_stands,collection,permanent_health:state.permanent_max_health};
+                }
                 if(!crystal&&collection.outcome!=='enough') return {status:'needs_review',collection,permanent_health:state.permanent_max_health};
                 if(!crystal) return {status:'needs_review',reason:'collection_inventory_changed',collection};
               }
@@ -1874,12 +2558,300 @@ public sealed class ScriptLibrary
                 """ };
     }
 
+    static bool ValidProgramName(string name) => !string.IsNullOrEmpty(name) && name.Length <= 80
+        && name.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '-');
+
     string FilePath(string name)
     {
-        if (string.IsNullOrEmpty(name) || name.Length > 80
-            || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-'))
-            throw new ArgumentException("program名称只允许1..80个英文字母、数字、下划线或短横线。");
+        if (!ValidProgramName(name))
+            throw new ArgumentException("技能名限1到80个汉字、字母、数字、下划线或短横线。Skill names allow 1–80 letters, digits, underscores or hyphens.");
         return Path.Combine(directory, name + ".json");
+    }
+
+    internal sealed record WeaponMove(string Program, int Revision, string Weapon, bool Secondary, int Hold,
+        int Cooldown, float AimX, float AimY, float Dx, float Dy, int Damage, string Effect, string Observation,
+        string Source = "weapon", string Key = null, int[] Hits = null, bool Travel = false,
+        int[] UnattributedTargetStrikes = null, JsonObject Ballistics = null)
+    {
+        internal string DamageEvidence()
+        {
+            var evidence = new JsonObject
+            {
+                ["attributed_only"] = Damage,
+                ["hit_tick_damage_pairs"] = JsonSerializer.SerializeToNode(Hits ?? Array.Empty<int>()),
+                ["reported_effect"] = Effect
+            };
+            if (Ballistics?["observed_immunity"] is JsonArray { Count: > 0 } windows)
+            {
+                evidence["observed_immunity"] = windows.DeepClone();
+                evidence["immunity_note"] = "Sampled from press without HP loss. Cause and repeatability unverified.";
+            }
+            if (UnattributedTargetStrikes is { Length: > 0 } other)
+            {
+                evidence["unattributed_tick_npc_damage"] = JsonSerializer.SerializeToNode(other);
+                evidence["possible_extra_if_related"] = other.Where((_, i) => i % 3 == 2).Sum(v => (long)v);
+            }
+            return "Trial evidence: " + evidence.ToJsonString() +
+                ". Estimate the full effect including reported delayed hits. Attributed damage alone is not a cap. Unattributed strikes may be unrelated or overlap the report.";
+        }
+    }
+
+    internal static volatile int CombatVersion;
+
+    string ProfilePath => Path.Combine(directory, "..", "weapon_profiles.json");
+
+    internal JsonObject WeaponNotes()
+    {
+        lock (gate)
+            return File.Exists(ProfilePath) ? JsonNode.Parse(File.ReadAllText(ProfilePath)).AsObject() : new();
+    }
+
+    internal JsonObject WeaponProfile(string weapon, JsonObject args)
+    {
+        if (string.IsNullOrWhiteSpace(weapon) || weapon.Length > 160 || !weapon.Contains('/') || weapon == "Terraria/0")
+            return new JsonObject { ["error"] = "identify_weapon_by_internal_key" };
+        JsonObject profile;
+        lock (gate)
+        {
+            var all = WeaponNotes();
+            profile = (all[weapon] ??= new JsonObject { ["weapon"] = weapon, ["revision"] = 0, ["claims"] = new JsonObject() }).AsObject();
+            if (args["trait"] != null || args["usage"] != null)
+            {
+                string mode = args["mode"]?.ToString(), source = args["provenance"]?.ToString();
+                string trait = args["trait"]?.ToString().Trim(), value = args["usage"]?.ToString().Trim();
+                if (mode is not ("primary" or "secondary" or "both") || source is not ("player" or "wiki" or "inference")
+                    || string.IsNullOrEmpty(trait) || trait.Length > 96 || value == null || value.Length > 160)
+                    return new JsonObject { ["error"] = "provide mode, provenance, trait and usage" };
+                int revision = profile["revision"].GetValue<int>();
+                if (args["expected_revision"]?.GetValue<int>() != revision)
+                    return new JsonObject { ["error"] = "reread_weapon_profile", ["revision"] = revision };
+                var claims = profile["claims"].AsObject();
+                string key = mode + "/" + source + "/" + trait;
+                if (value.Length == 0) claims.Remove(key);
+                else claims[key] = value;
+                profile["revision"] = revision + 1;
+                Directory.CreateDirectory(directory);
+                WriteProgram(ProfilePath, all);
+            }
+            profile = profile.DeepClone().AsObject();
+        }
+        profile["trials"] = new JsonArray(CombatMoves(weapon).Where(m => m.Source == "weapon")
+            .Select(m => (JsonNode)new JsonObject { ["mode"] = m.Secondary ? "secondary" : "primary",
+                ["id"] = m.Observation, ["hold_ticks"] = m.Hold, ["reported_cooldown_ticks"] = m.Cooldown,
+                ["effect"] = m.Effect, ["observed"] = m.Ballistics?.DeepClone(), ["hits_tick_damage"] = JsonSerializer.SerializeToNode(m.Hits),
+                ["unattributed_tick_npc_damage"] = JsonSerializer.SerializeToNode(m.UnattributedTargetStrikes) }).ToArray());
+        return profile;
+    }
+
+    internal static JsonArray ImmunityWindows(JsonArray frames, bool immuneBefore, int hpBefore)
+    {
+        var windows = new JsonArray();
+        JsonObject current = null;
+        foreach (var frame in frames)
+        {
+            int hp = frame["hp"].GetValue<int>();
+            if (frame["immune"].GetValue<bool>())
+            {
+                if (current == null)
+                {
+                    current = new JsonObject { ["start"] = frame["frame"].DeepClone(), ["ticks"] = 0 };
+                    if (immuneBefore) current["preexisting"] = true;
+                    windows.Add(current);
+                }
+                current["ticks"] = current["ticks"].GetValue<int>() + 1;
+                if (hp < hpBefore) current["hp_loss"] = true;
+            }
+            else current = null;
+            immuneBefore = false;
+            hpBefore = hp;
+        }
+        if (current != null) current["still_active_at_last_sample"] = true;
+        return windows;
+    }
+
+    static bool TrialShot(JsonNode shot, int start) => shot["preexisting"]?.GetValue<bool>() != true
+        && (shot["source"] == null || shot["source"].ToString() == "weapon") && shot["first_frame"].GetValue<int>() >= start;
+
+    static JsonObject Ballistics(JsonNode trace, int start)
+    {
+        var shots = new JsonArray();
+        var contacts = new JsonArray();
+        foreach (var hit in trace["hits"].AsArray().Where(h => h["target_edge_tiles"] != null && h["frame"].GetValue<int>() >= start))
+        {
+            var contact = hit.DeepClone().AsObject();
+            contact.Remove("hp_after");
+            contacts.Add(contact);
+        }
+        if (trace["projectiles"] is JsonArray list)
+        foreach (var shot in list)
+        {
+            if (!TrialShot(shot, start) || shot["path"] is not JsonArray { Count: > 0 } path) continue;
+            double Distance(JsonNode point) => Math.Sqrt(Math.Pow(point["x"].GetValue<double>() - path[0]["x"].GetValue<double>(), 2)
+                + Math.Pow(point["y"].GetValue<double>() - path[0]["y"].GetValue<double>(), 2));
+            var row = new JsonObject { ["projectile"] = shot["projectile"]?.ToString() ?? "trial_type/" + shot["type"],
+                ["observed_displacement_tiles"] = Math.Round((shot["max_displacement_px"]?.GetValue<double>() ?? path.Max(Distance)) / 16, 2),
+                ["observed_owner_distance_tiles"] = Math.Round((shot["max_distance_pixels"]?.GetValue<double>() ?? 0) / 16, 2),
+                ["observed_ticks"] = shot["last_frame"].GetValue<int>() - shot["first_frame"].GetValue<int>() + 1,
+                ["hit_damage"] = new JsonArray(trace["hits"].AsArray().Where(h => shot["shot_id"] != null
+                    ? JsonNode.DeepEquals(h["shot_id"], shot["shot_id"])
+                    : h["projectile_identity"] != null && h["projectile_identity"].ToString() == shot["identity"].ToString())
+                    .Select(h => h["damage"].DeepClone()).ToArray()) };
+            foreach (string field in new[] { "initial_velocity", "last_velocity", "initial_tile_collision", "tile_collision_changed", "initial_penetrate", "extra_updates", "initial_time_left" })
+                if (shot[field] != null) row[field] = shot[field].DeepClone();
+            shots.Add(row);
+        }
+        var observed = new JsonObject { ["stats"] = trace["weapon_stats"]?.DeepClone(), ["observed_projectiles"] = shots, ["contacts"] = contacts };
+        if (trace["observed_immunity"] is JsonArray windows)
+        {
+            var clean = new JsonArray();
+            foreach (var window in windows)
+            {
+                int offset = window["start"].GetValue<int>() - start;
+                if (offset < 0 || window["preexisting"] != null || window["hp_loss"] != null) continue;
+                var relative = window.DeepClone();
+                relative["start"] = offset;
+                clean.Add(relative);
+            }
+            if (clean.Count > 0) observed["observed_immunity"] = clean;
+        }
+        return observed;
+    }
+
+    internal JsonObject BindCombat(string name, int revision, string observation, int cooldown, string effect, bool travel = false)
+    {
+        if (!Guid.TryParseExact(observation, "N", out _) || cooldown < 0 || string.IsNullOrWhiteSpace(effect) || effect.Length > 160)
+            return new JsonObject { ["error"] = "provide observation_id, cooldown_ticks and usage (1-160 characters)" };
+        string path = Path.Combine(directory, "..", "experiments", observation + ".json");
+        if (!File.Exists(path)) return new JsonObject { ["error"] = "observation_not_found" };
+        var trace = JsonNode.Parse(File.ReadAllText(path));
+        var inputs = trace["inputs"].AsArray();
+        static bool Held(JsonNode input) => input["use"].GetValue<bool>() || input["use_tile"].GetValue<bool>();
+        var press = inputs.FirstOrDefault(Held);
+        if (press?["weapon"] == null || press["rel_x"] == null)
+            return new JsonObject { ["error"] = "repeat one weapon attack with act observe:true to capture weapon identity" };
+        int start = press["frame"].GetValue<int>();
+        bool secondary = press["use_tile"].GetValue<bool>();
+        var release = inputs.SkipWhile(i => i != press).FirstOrDefault(i => !Held(i));
+        int end = release?["frame"].GetValue<int>() ?? trace["ticks"].GetValue<int>() + 1;
+        if (inputs.Any(i => i["weapon"]?.ToString() != press["weapon"].ToString() ||
+                Held(i) && (i["use_tile"].GetValue<bool>() != secondary || i["use"].GetValue<bool>() == secondary ||
+                i["frame"].GetValue<int>() >= end)) || end <= start || end - start > trace["sample_limit"].GetValue<int>())
+            return new JsonObject { ["error"] = "observe a single continuous primary or secondary press" };
+        var frames = trace["frames"].AsArray();
+        var first = frames.FirstOrDefault(f => f["frame"].GetValue<int>() >= start);
+        if (first == null || frames[^1]["frame"].GetValue<int>() < end - 1)
+            return new JsonObject { ["error"] = "incomplete_observation" };
+        float Delta(string axis) => frames[^1][axis].GetValue<float>() - first[axis].GetValue<float>();
+        int damage = trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start).Sum(h => h["damage"].GetValue<int>());
+        if (damage == 0 && !trace["projectiles"].AsArray().Any(p => TrialShot(p, start))
+            && Math.Abs(Delta("x")) + Math.Abs(Delta("y")) < 1)
+            return new JsonObject { ["error"] = "no_observed_effect" };
+        var move = new WeaponMove(name, revision, press["weapon"].ToString(), secondary, end - start, cooldown,
+            press["rel_x"].GetValue<float>(), press["rel_y"].GetValue<float>(), Delta("x"), Delta("y"), damage, effect, observation,
+            Hits: trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start)
+                .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["damage"].GetValue<int>() }).ToArray());
+        var other = trace["unattributed_target_strikes"]?.AsArray()
+            .Where(h => h["frame"].GetValue<int>() >= start)
+            .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["npc"].GetValue<int>(), h["damage"].GetValue<int>() })
+            .ToArray();
+        return RegisterMove(move with { Travel = travel, UnattributedTargetStrikes = other, Ballistics = Ballistics(trace, start) });
+    }
+
+    internal static string Set(JsonArray gear) => string.Join("|", gear.Take(3).Select(n => n?.ToString()));
+
+    internal JsonObject BindEquipment(JsonObject args, (JsonArray Gear, JsonObject Trial, string SavePath) live)
+    {
+        string id = args["observation_id"]?.ToString(), source = args["source"].ToString(), effect = args["usage"]?.ToString();
+        int slot = args["equipment_slot"]?.GetValue<int>() ?? -1;
+        int cooldown = args["cooldown_ticks"]?.GetValue<int>() ?? -1;
+        if (string.IsNullOrWhiteSpace(effect) || effect.Length > 160 || id != "passive" && cooldown < 0)
+            return new JsonObject { ["error"] = "need usage and active cooldown_ticks" };
+        string Required(JsonArray gear) => source == "armor_set" ? Set(gear) : slot is >= 3 and <= 9 ? gear[slot]?.ToString() : null;
+        string item = Required(live.Gear);
+        if (string.IsNullOrEmpty(item) || item == "||") return new JsonObject { ["error"] = "equipment_missing" };
+        string key = "passive";
+        int hold = 0;
+        if (id != "passive")
+        {
+            if (!Guid.TryParseExact(id, "N", out _)) return new JsonObject { ["error"] = "need_observation_id" };
+            JsonObject trial = live.Trial;
+            if (trial?["observation_id"]?.ToString() == id)
+            {
+                key = trial["key"].ToString();
+                hold = trial["frames"].GetValue<int>();
+            }
+            else
+            {
+                string path = Path.Combine(live.SavePath, "TerraBlindAgent", "experiments", id + ".json");
+                if (!File.Exists(path)) return new JsonObject { ["error"] = "repeat_equipment_trial" };
+                trial = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+                var inputs = trial["inputs"].AsArray();
+                var taps = inputs.Select(i => i["up"]?.GetValue<bool>() == true ? "up" :
+                    i["down"]?.GetValue<bool>() == true ? "down" : "").ToArray();
+                var edges = Enumerable.Range(0, taps.Length).Where(i => taps[i] != "" && (i == 0 || taps[i-1] == "")).ToArray();
+                if (edges.Length != 2 || taps[edges[0]] != taps[edges[1]]) return new JsonObject { ["error"] = "need_double_tap" };
+                key = taps[edges[0]];
+                hold = inputs[edges[1]]["frame"].GetValue<int>() - inputs[edges[0]]["frame"].GetValue<int>();
+                if (hold is < 2 or > 15) return new JsonObject { ["error"] = "invalid_double_tap_interval" };
+            }
+            if (trial["equipment"] is not JsonArray gear || Required(gear) != item)
+                return new JsonObject { ["error"] = "equipment_changed" };
+        }
+        return RegisterMove(new WeaponMove(args["name"]?.ToString(), args["expected_revision"]?.GetValue<int>() ?? -1,
+            item, false, hold, Math.Max(0, cooldown), 0, 0, 0, 0, 0, effect, id, source, key,
+            Travel: args["travel"]?.GetValue<bool>() == true));
+    }
+
+    internal JsonObject RegisterMove(WeaponMove move)
+    {
+        lock (gate)
+        {
+            string name = move.Program;
+            int revision = move.Revision;
+            if (!ValidProgramName(name) || revision <= 0)
+                return new JsonObject { ["error"] = "program_revision_conflict",
+                    ["recovery"] = "Save a named program first. Bind with its exact name and positive expected_revision from save or get." };
+            var entry = Get(name, false);
+            if (entry["revision"].GetValue<int>() != revision)
+                return new JsonObject { ["error"] = "program_revision_conflict" };
+            var moves = (entry["combat"] ??= new JsonObject()).AsObject();
+            string key = move.Source == "weapon" ? move.Secondary ? "secondary" : "primary" : move.Source + "/" + move.Key;
+            moves[key] = JsonSerializer.SerializeToNode(move);
+            WriteProgram(FilePath(name), entry);
+            return new JsonObject { ["registered"] = moves[key].DeepClone() };
+        }
+    }
+
+    internal WeaponMove[] CombatMoves(string weapon = null)
+    {
+        lock (gate)
+        {
+            if (!Directory.Exists(directory)) return Array.Empty<WeaponMove>();
+            var result = new System.Collections.Generic.List<WeaponMove>();
+            foreach (string file in Directory.EnumerateFiles(directory, "*.json"))
+            {
+                var entry = Get(Path.GetFileNameWithoutExtension(file), false);
+                if (entry["combat"] is not JsonObject moves) continue;
+                foreach (var pair in moves)
+                    if (pair.Value.Deserialize<WeaponMove>() is { } move && move.Revision == entry["revision"].GetValue<int>()
+                        && (weapon == null || move.Weapon == weapon))
+                    {
+                        if (move.Source == "weapon" && move.Ballistics == null && Guid.TryParseExact(move.Observation, "N", out _))
+                        {
+                            string path = Path.Combine(directory, "..", "experiments", move.Observation + ".json");
+                            if (File.Exists(path))
+                            {
+                                var trace = JsonNode.Parse(File.ReadAllText(path));
+                                var press = trace["inputs"].AsArray().FirstOrDefault(i => i["weapon"]?.ToString() == move.Weapon &&
+                                    i[move.Secondary ? "use_tile" : "use"]?.GetValue<bool>() == true);
+                                if (press != null) move = move with { Ballistics = Ballistics(trace, press["frame"].GetValue<int>()) };
+                            }
+                        }
+                        result.Add(move);
+                    }
+            }
+            return result.ToArray();
+        }
     }
 
     public JsonObject Get(string name, bool includeRuntime = true)
@@ -1895,7 +2867,7 @@ public sealed class ScriptLibrary
                 if (includeRuntime && File.Exists(runtime)) entry["runtime"] = JsonNode.Parse(File.ReadAllText(runtime));
                 return entry;
             }
-            if (Templates.Contains(name))
+            if (Templates.Contains(name) || BuiltIns.Contains(name))
             {
                 var example = Example(name);
                 example["found"] = true; example["revision"] = 0; example["template"] = true;
@@ -1906,19 +2878,61 @@ public sealed class ScriptLibrary
         }
     }
 
+    public JsonObject GetRevision(string name, int revision)
+    {
+        if (revision < 0) throw new ArgumentOutOfRangeException(nameof(revision));
+        lock (gate)
+        {
+            var current = Get(name);
+            if (current["found"].GetValue<bool>() && current["revision"].GetValue<int>() == revision) return current;
+            if (revision == 0 && (Templates.Contains(name) || BuiltIns.Contains(name))) return Example(name);
+            string path = RevisionPath(name, revision);
+            if (!File.Exists(path)) return new JsonObject { ["name"] = name, ["found"] = false, ["revision"] = revision };
+            var entry = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+            entry["archived"] = true;
+            entry["callable"] = false;
+            if (current["runtime"] is JsonArray runtime)
+                entry["runtime"] = runtime.FirstOrDefault(version => version["revision"].GetValue<int>() == revision)?.DeepClone();
+            return entry;
+        }
+    }
+
+    string RevisionPath(string name, int revision) => Path.Combine(directory, "revisions", name, revision + ".json");
+
+    public JsonObject Restore(string name, int revision, int expectedRevision)
+    {
+        if (revision < 1) throw new ArgumentOutOfRangeException(nameof(revision));
+        lock (gate)
+        {
+            var source = GetRevision(name, revision);
+            if (source["found"]?.GetValue<bool>() != true)
+                return new JsonObject { ["error"] = "program_revision_not_found", ["name"] = name, ["revision"] = revision };
+            var result = Save(name, source["code"].GetValue<string>(), expectedRevision, revision, source["usage"]?.ToString());
+            result.Remove("code");
+            return result;
+        }
+    }
+
     public JsonArray List()
     {
         lock (gate)
         {
             var saved = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.json").Select(Path.GetFileNameWithoutExtension) : Enumerable.Empty<string>();
-            return new JsonArray(Templates.Concat(saved).Distinct().OrderBy(name => name)
+            return new JsonArray(Templates.Concat(BuiltIns).Concat(saved).Distinct().OrderBy(name => name)
                 .Select(name =>
                 {
                     var entry = Get(name); entry.Remove("code");
+                    string history = Path.GetDirectoryName(RevisionPath(name, 0));
+                    if (Directory.Exists(history))
+                        entry["archived_revisions"] = new JsonArray(Directory.EnumerateFiles(history, "*.json")
+                            .Select(path => int.TryParse(Path.GetFileNameWithoutExtension(path), out int revision) ? revision : 0)
+                            .Where(revision => revision > 0).OrderDescending()
+                            .Select(revision => (JsonNode)JsonValue.Create(revision)).ToArray());
                     if (entry["runtime"] is JsonArray versions)
                     {
                         entry["runtime"] = versions.LastOrDefault(v => v["revision"]?.ToString() == entry["revision"]?.ToString())?.DeepClone();
                         entry["runtime"]?.AsObject().Remove("recent");
+                        entry["runtime"]?.AsObject().Remove("motions");
                     }
                     return (JsonNode)entry;
                 }).ToArray());
@@ -1939,6 +2953,311 @@ public sealed class ScriptLibrary
                     return (JsonNode)program;
                 }).ToArray());
     }
+
+    internal static bool MovementOnly(string tool, JsonObject args) => tool == "get_state"
+        || tool == "act" && args.All(p => p.Key is "steps" or "timeout_frames" or "observe")
+        && args["steps"] is JsonArray { Count: > 0 } steps && steps.All(s => s is JsonObject step
+            && step.All(p => p.Key is "keys" or "until" or "when" or "invariant")
+            && (step["keys"] == null || step["keys"] is JsonArray keys
+                && keys.All(k => k?.ToString() is "left" or "right" or "up" or "down" or "jump")));
+
+    internal static JsonObject MeasuredMotion(JsonObject result, JsonNode input)
+    {
+        if (result?["outcome"]?.ToString() != "done" || result["motion_delta"] is not JsonObject delta) return null;
+        double dx = delta["dx"].Deserialize<double>(), dy = delta["dy"].Deserialize<double>();
+        if (dx == 0 && dy == 0) return null;
+        var motion = delta.DeepClone().AsObject();
+        motion["args"] = input?.DeepClone() ?? new JsonObject();
+        if (result["frames"] is JsonValue count && count.TryGetValue<int>(out var frames) && frames > 0)
+        {
+            motion["frames"] = frames;
+            motion["avg_px_per_frame"] = new JsonArray(Math.Round(dx / frames, 2), Math.Round(dy / frames, 2));
+        }
+        if (result["player"]?["vel"] is JsonArray velocity) motion["exit_velocity"] = velocity.DeepClone();
+        if (result["observation"]?["apex"] is JsonObject apex) motion["apex"] = apex.DeepClone();
+        return motion;
+    }
+
+    internal JsonArray SavedIndex(bool includeMoves = false)
+    {
+        var index = new JsonArray();
+        lock (gate)
+        {
+            if (!Directory.Exists(directory)) return index;
+            foreach (string file in Directory.EnumerateFiles(directory, "*.json").OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var entry = Get(Path.GetFileNameWithoutExtension(file));
+                var row = new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone() };
+                if (entry["combat"] is JsonObject combat)
+                {
+                    var summary = combat.DeepClone().AsObject();
+                    foreach (var move in summary) move.Value.AsObject().Remove("Ballistics");
+                    row["combat"] = summary;
+                }
+                if (entry["usage"] != null) row["usage"] = entry["usage"].DeepClone();
+                if (entry["runtime"] is JsonArray history)
+                {
+                    string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(entry["code"].ToString())));
+                    var stats = history.FirstOrDefault(v => JsonNode.DeepEquals(v["revision"], entry["revision"])
+                        && v["source_sha256"]?.ToString() == hash);
+                    if (stats != null)
+                    {
+                        row["calls"] = stats["calls"]?.DeepClone();
+                        row["tool_failures"] = stats["calls_with_tool_failure"]?.DeepClone();
+                        if (stats["recent"] is JsonArray { Count: > 0 } recent)
+                        {
+                            var last = recent[^1];
+                            if (includeMoves && (stats["motions"] is JsonArray { Count: > 0 } || last["motion"] != null))
+                            {
+                                row["motions"] = stats["motions"]?.DeepClone() ?? RecentMotions(recent);
+                                row["hash"] = hash;
+                            }
+                            row["last"] = last["status"]?.DeepClone();
+                            if (last["result"] is JsonObject result)
+                                foreach (string field in new[] { "ok", "status", "outcome", "error" })
+                                    if (result[field] != null) row["last_" + field] = result[field].DeepClone();
+                        }
+                    }
+                }
+                index.Add(row);
+            }
+        }
+        return index;
+    }
+
+    internal JsonObject FollowExperience(JsonObject travel)
+    {
+        static string Key(JsonNode variant) => variant == null ? "follow" :
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
+        static double Number(JsonNode n) => n?.GetValue<double>() ?? 0;
+        var entry = travel["entry"];
+        static string[] Rows(JsonNode rows) => rows.AsArray().Select(r => r.ToString().Replace('*', '.')).ToArray();
+        static string[] Tiles(JsonNode scene) => Rows(scene["ahead"]);
+        static string Profile(string[] rows) => string.Join("/", rows.Select(row =>
+            new string(row.Where((c, i) => i == 0 || c != row[i - 1]).ToArray())));
+        var tiles = entry == null ? Array.Empty<string>() : Tiles(entry);
+        var profile = Profile(tiles);
+        int Differences(string[] other)
+        {
+            int mismatch = 0;
+            for (int y = 0; y < Math.Max(tiles.Length, other.Length); y++)
+            {
+                var a = y < tiles.Length ? tiles[y] : "";
+                var b = y < other.Length ? other[y] : "";
+                mismatch += Math.Abs(a.Length - b.Length);
+                for (int x = 0; x < Math.Min(a.Length, b.Length); x++)
+                    if (a[x] != b[x]) mismatch++;
+            }
+            return mismatch;
+        }
+        int cells = Math.Max(1, tiles.Sum(row => row.Length));
+        double Distance(JsonNode sample)
+        {
+            var prior = sample["entry"];
+            var other = Tiles(prior);
+            return Math.Abs(Number(entry["vx"]) - Number(prior["vx"]))
+                + Math.Abs(Number(entry["vy"]) - Number(prior["vy"]))
+                + Math.Abs(Number(entry["leader_vx"]) - Number(prior["leader_vx"]))
+                + (Math.Abs(Number(entry["leader_dy"]) - Number(prior["leader_dy"]))
+                    + Math.Abs(Number(entry["gap_px"]) - Number(prior["gap_px"]))) / Number(sample["frames"])
+                + Differences(other) / (double)cells;
+        }
+        var path = Path.Combine(directory, "experience", "follow.json");
+        lock (gate)
+        {
+            var history = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)).AsArray() : new JsonArray();
+            var samples = travel["samples"].AsArray();
+            foreach (var sample in samples)
+            {
+                var key = Key(sample["variant"]);
+                var row = new JsonObject { ["key"] = key };
+                foreach (string field in new[] { "entry", "frames", "travel_px", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead", "finish" })
+                    row[field] = sample[field]?.DeepClone();
+                if (sample["launch_prediction"] != null) row["launch_prediction"] = sample["launch_prediction"].DeepClone();
+                history.Add(row);
+                var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
+                if (oldest != null) history.Remove(oldest);
+                if (history.Count > 256) history.RemoveAt(0);
+            }
+            if (samples.Count > 0)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path + ".tmp", history.ToJsonString());
+                File.Move(path + ".tmp", path, true);
+            }
+            var experience = new JsonObject();
+            if (travel["variants"] is not JsonObject variants) return experience;
+            variants["follow"] = null;
+            foreach (var (id, variant) in variants)
+            {
+                var key = Key(variant);
+                var records = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
+                    && r["entry"]?["gap_px"] != null).ToArray();
+                static bool Interrupted(JsonNode r) => r["actual_move"]?["interrupted"]?.GetValue<bool>() == true;
+                var trips = records.Where(r => !Interrupted(r)).ToArray();
+                var stopped = records.FirstOrDefault(Interrupted);
+                var partialMove = stopped == null ? null : new JsonObject
+                {
+                    ["motion_until_release"] = stopped["actual_move"].DeepClone(),
+                    ["finish"] = stopped["finish"]?.DeepClone(),
+                    ["hp_change"] = stopped["hp_change"]?.DeepClone()
+                };
+                var matches = trips.Where(r => JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])).ToArray();
+                var last = variant == null ? null : trips.FirstOrDefault(r => r["finish"] != null && r["travel_px"]?["dx"] != null);
+                var lastTrip = last == null ? null : new JsonObject
+                {
+                    ["frames"] = last["frames"].DeepClone(), ["travel_px"] = last["travel_px"].DeepClone(),
+                    ["gap_before_px"] = last["gap_before_px"]?.DeepClone(), ["gap_after_px"] = last["gap_after_px"]?.DeepClone(),
+                    ["finish"] = last["finish"].DeepClone(), ["started_grounded"] = last["entry"]["ground"]?.DeepClone(),
+                    ["same_profile"] = Profile(Tiles(last["entry"])) == profile,
+                    ["hp_change"] = last["hp_change"]?.DeepClone(), ["timeout"] = last["actual_move"]?["timeout"]?.DeepClone()
+                };
+                JsonArray afterLanding = null;
+                if (variant != null && entry["ground"]?.GetValue<bool>() == false)
+                {
+                    var grounded = trips.Where(r => r["entry"]["ground"]?.GetValue<bool>() == true
+                        && r["actual_move"] != null && r["gap_before_px"] != null && r["gap_after_px"] != null
+                        && Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
+                        .OrderBy(Distance).Take(3).ToArray();
+                    if (grounded.Length > 0)
+                    {
+                        afterLanding = new JsonArray();
+                        foreach (var r in grounded)
+                            afterLanding.Add(new JsonObject {
+                                ["ahead"] = (r["launch_ahead"] ?? r["entry"]["ahead"]).DeepClone(),
+                                ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["dy"] = r["actual_move"]["dy"]?.DeepClone(),
+                                ["move_ticks"] = r["actual_move"]["frames"]?.DeepClone(),
+                                ["travel_px"] = r["travel_px"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
+                                ["finish"] = r["finish"]?.DeepClone(),
+                                ["timeout"] = r["actual_move"]["timeout"]?.DeepClone(), ["unmet"] = r["actual_move"]["unmet"]?.DeepClone(),
+                                ["gap_before_px"] = r["gap_before_px"].DeepClone(), ["gap_after_px"] = r["gap_after_px"].DeepClone(),
+                                ["hp_change"] = r["hp_change"]?.DeepClone()
+                            });
+                    }
+                }
+                var group = matches.Where(r => Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
+                    .GroupBy(r => Profile(Tiles(r["entry"])))
+                    .OrderByDescending(g => g.Key == profile).ThenBy(g => g.Min(Distance)).FirstOrDefault();
+                var closest = matches.Where(r => r["actual_move"] != null && r["launch_ahead"] != null)
+                    .OrderByDescending(r => Profile(Rows(r["launch_ahead"])) == profile)
+                    .ThenBy(r => Differences(Rows(r["launch_ahead"]))).ThenBy(Distance).FirstOrDefault();
+                var terrainExample = closest == null ? null : new JsonObject
+                {
+                    ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone(),
+                    ["same_profile"] = Profile(Rows(closest["launch_ahead"])) == profile,
+                    ["trip"] = closest["progress_px"] == null ? null : new JsonObject
+                    {
+                        ["total_ticks"] = closest["frames"].DeepClone(),
+                        ["travel_px"] = closest["travel_px"]?.DeepClone(),
+                        ["finish"] = closest["finish"]?.DeepClone(),
+                        ["approach"] = Math.Round(Number(closest["progress_px"]) / Number(closest["frames"]), 2),
+                        ["gap_before_px"] = closest["gap_before_px"]?.DeepClone(),
+                        ["gap_after_px"] = closest["gap_after_px"]?.DeepClone()
+                    }
+                };
+                if (terrainExample != null)
+                {
+                    var bySource = new JsonObject();
+                    foreach (string source in new[] { "demonstration", "closest_launch", "full_trip" })
+                    {
+                        var errors = matches.Select(r => r["launch_prediction"]?[source]?["abs_error_px"])
+                            .Where(e => e != null).Select(Number).ToArray();
+                        if (errors.Length > 0)
+                            bySource[source] = new JsonObject { ["samples"] = errors.Length,
+                                ["mean_abs"] = Math.Round(errors.Average(), 1), ["max_abs"] = errors.Max() };
+                    }
+                    if (bySource.Count > 0) terrainExample["prior_dx_error_px"] = bySource;
+                }
+                if (group == null)
+                {
+                    if (terrainExample != null || afterLanding != null || lastTrip != null || partialMove != null)
+                        experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample, ["after_landing"] = afterLanding,
+                            ["last_recorded_trip"] = lastTrip, ["last_leader_stop"] = partialMove };
+                    continue;
+                }
+                var near = group.OrderBy(Distance).Take(3).ToArray();
+                double ticks = near.Sum(r => Number(r["frames"]));
+                double Closed(JsonNode r) => Number(r["gap_before_px"]) - Number(r["gap_after_px"]);
+                double closing = near.Sum(Closed) / ticks;
+                experience[id] = new JsonObject
+                {
+                    ["same_profile"] = group.Key == profile,
+                    ["after_landing"] = afterLanding,
+                    ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
+                    ["timeouts"] = near.Count(r => r["actual_move"]?["timeout"]?.GetValue<bool>() == true),
+                    ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
+                    ["nearest_finish"] = near[0]["finish"]?.DeepClone(),
+                    ["last_recorded_trip"] = lastTrip,
+                    ["last_leader_stop"] = partialMove,
+                    ["closest_launch_terrain"] = terrainExample,
+                    ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
+                    ["closing"] = Math.Round(closing, 2),
+                    ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))
+                };
+                if (variant == null)
+                {
+                    bool same = group.Key == profile;
+                    var pool = same ? group.AsEnumerable() : matches.Where(r => entry["leader_input"] != null
+                        && JsonNode.DeepEquals(entry["leader_input"], r["entry"]["leader_input"]));
+                    var measured = pool.Where(r => r["travel_px"]?["dx"] != null && Math.Abs(Number(r["entry"]["direction"])) == 1)
+                        .OrderBy(Distance).Take(3).ToArray();
+                    if (measured.Length > 0)
+                        experience[id][same ? "forward_px_per_tick" : "estimated_forward_px_per_tick"] = measured.Sum(r => Number(r["travel_px"]["dx"]) * Number(r["entry"]["direction"]))
+                            / measured.Sum(r => Number(r["frames"]));
+                }
+            }
+            return experience;
+        }
+    }
+
+    internal JsonArray LearnedFollowSkills()
+    {
+        lock (gate)
+        {
+            var skills = new JsonArray();
+            if (!Directory.Exists(directory)) return skills;
+            foreach (string file in Directory.EnumerateFiles(directory, "*.json").OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var entry = Get(Path.GetFileNameWithoutExtension(file));
+                if (entry["runtime"] is not JsonArray versions) continue;
+                string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(entry["code"].ToString())));
+                var verified = versions.FirstOrDefault(version => version["revision"]?.ToString() == entry["revision"].ToString()
+                    && version["source_sha256"]?.ToString() == hash);
+                if (entry["usage"] != null && verified?["recent"] is JsonArray recent)
+                    foreach (var motion in verified["motions"]?.AsArray() ?? RecentMotions(recent))
+                        skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
+                            ["effect"] = "motion", ["usage"] = entry["usage"].DeepClone(), ["hash"] = hash, ["motion"] = motion.DeepClone() });
+                if (verified?["accepts_rail_anchor"]?.GetValue<bool>() != true || verified["rail_boost_evidence"] is not JsonObject evidence) continue;
+                skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
+                    ["effect"] = "rail_boost", ["measured_boost"] = new JsonObject
+                    {
+                        ["vx_before"] = evidence["vx_before"]?.DeepClone(),
+                        ["vx_after"] = evidence["vx_after"]?.DeepClone()
+                    } });
+            }
+            return skills;
+        }
+    }
+
+    static JsonArray RecentMotions(JsonArray recent)
+    {
+        var moves = new JsonArray();
+        foreach (var sample in recent.Reverse())
+        {
+            if (sample["motion"] is not JsonObject motion) break;
+            if (!moves.Any(m => JsonNode.DeepEquals(m["args"], motion["args"])))
+                moves.Add(motion.DeepClone());
+        }
+        return moves;
+    }
+
+    internal static bool SuccessfulCall(JsonObject call) => call["status"]?.ToString() == "returned"
+        && call["last_failure"] == null && call["result"]?["error"] == null
+        && call["result"]?["ok"]?.GetValue<bool>() != false && call["result"]?["done"]?.GetValue<bool>() != false
+        && call["result"]?["status"]?.ToString() is not ("failed" or "needs_review");
 
     public void RecordCalls(JsonArray calls, string world)
     {
@@ -1964,6 +3283,14 @@ public sealed class ScriptLibrary
                     version["calls"] = version["calls"].GetValue<int>() + 1;
                     string status = call["status"].ToString();
                     if (status is "returned" or "interrupted") version[status] = version[status].GetValue<int>() + 1;
+                    if (status == "returned" && call["rail_boost_evidence"] is JsonObject evidence)
+                    {
+                        version["rail_boost_evidence"] = evidence.DeepClone();
+                        if (call["input"] is JsonObject input && input.Count == 2
+                            && input["x"] != null && input["y"] != null
+                            && JsonNode.DeepEquals(input["x"], evidence["x"]) && JsonNode.DeepEquals(input["y"], evidence["y"]))
+                            version["accepts_rail_anchor"] = true;
+                    }
                     if (call["result"]?["status"]?.ToString() == "needs_review")
                         version["review_returns"] = version["review_returns"].GetValue<int>() + 1;
                     if (call["last_failure"] != null)
@@ -1972,7 +3299,43 @@ public sealed class ScriptLibrary
                     var sample = new JsonObject { ["utc"] = DateTime.UtcNow.ToString("O"), ["world"] = world };
                     foreach (string field in new[] { "status", "elapsed_ms", "tool_calls", "result", "last_failure" })
                         if (call[field] != null) sample[field] = call[field].DeepClone();
-                    var recent = version["recent"].AsArray(); recent.Add(sample);
+                    var recent = version["recent"].AsArray();
+                    bool replay = call["motion_replay"] != null;
+                    bool success = SuccessfulCall(call.AsObject());
+                    bool skipped = replay && status == "returned" && call["motion"] == null
+                        && (call["motion_not_started"]?.GetValue<bool>() == true
+                            || call["motion_attempted"]?.GetValue<bool>() != true && call["last_failure"] == null && call["result"]?["error"] == null);
+                    if (skipped) sample["motion_skipped"] = true;
+                    if (version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
+                        version["motions"] = RecentMotions(recent);
+                    if (call["motion_interrupted"] != null) sample["motion_interrupted"] = true;
+                    else if (call["motion_timeout"] != null) sample["motion_timeout"] = true;
+                    else if (!skipped && (call["motion"] != null || replay || !success))
+                    {
+                        var moves = version["motions"]?.AsArray() ?? new JsonArray();
+                        var args = call["motion"]?["args"] ?? call["input"];
+                        var previous = moves.FirstOrDefault(m => JsonNode.DeepEquals(m["args"], args));
+                        if (args == null && !success) moves.Clear();
+                        static int Direction(JsonNode m) => Math.Sign(m["dx"].Deserialize<double>());
+                        if (replay && previous != null && call["motion"] is JsonObject measured
+                            && Direction(previous) == Direction(measured) && status == "returned"
+                            && call["last_failure"] == null && call["result"]?["error"] == null
+                            && (call["result"]?["ok"]?.GetValue<bool>() == false || call["result"]?["done"]?.GetValue<bool>() == false))
+                            sample["failed_motion_check"] = measured.DeepClone();
+                        else if (previous != null) moves.Remove(previous);
+                        if (success && call["motion"] is JsonObject motion
+                            && (!replay || previous != null && Direction(previous) == Direction(motion)))
+                        {
+                            sample["motion"] = motion.DeepClone();
+                            var saved = motion.DeepClone();
+                            if (replay) saved["demonstration"] = (previous["demonstration"] ?? previous).DeepClone();
+                            moves.Insert(0, saved);
+                            if (moves.Count > 4) moves.RemoveAt(4);
+                        }
+                        if (moves.Count > 0) version["motions"] = moves;
+                        else version.Remove("motions");
+                    }
+                    recent.Add(sample);
                     while (recent.Count > 4) recent.RemoveAt(0);
                 }
                 while (versions.Count > 6) versions.RemoveAt(0);
@@ -1983,8 +3346,9 @@ public sealed class ScriptLibrary
         }
     }
 
-    public JsonObject Save(string name, string code, int expectedRevision)
+    public JsonObject Save(string name, string code, int expectedRevision, int? restoredFromRevision = null, string usage = null)
     {
+        if (usage?.Length > 160) throw new ArgumentException("usage must be at most 160 characters.");
         if (string.IsNullOrWhiteSpace(code) || code.Length > 16000)
             throw new ArgumentException("code必须是1..16000字符的JavaScript函数体。");
         lock (gate)
@@ -1996,6 +3360,12 @@ public sealed class ScriptLibrary
                     ["expected_revision"] = expectedRevision, ["revision"] = revision };
             if (previous["template"]?.GetValue<bool>() != true && previous["code"]?.ToString() == code)
             {
+                if (usage != null && usage != previous["usage"]?.ToString())
+                {
+                    if (string.IsNullOrWhiteSpace(usage)) previous.Remove("usage");
+                    else previous["usage"] = usage;
+                    WriteProgram(FilePath(name), previous);
+                }
                 previous["unchanged"] = true;
                 return previous;
             }
@@ -2005,11 +3375,13 @@ public sealed class ScriptLibrary
                 Jint.Engine.PrepareScript(wrapped);
                 var script = new Acornima.Parser().ParseScript(wrapped);
                 var function = (Acornima.Ast.FunctionExpression)((Acornima.Ast.ExpressionStatement)script.Body[0]).Expression;
-                if (function.Body.Body.Any(node => node is Acornima.Ast.FunctionDeclaration)
-                    && function.Body.Body.All(node => node is Acornima.Ast.FunctionDeclaration or Acornima.Ast.EmptyStatement))
+                static bool Uncalled(Acornima.Ast.Node node) => node is Acornima.Ast.FunctionDeclaration
+                    or Acornima.Ast.ExpressionStatement { Expression: Acornima.Ast.ArrowFunctionExpression or Acornima.Ast.FunctionExpression };
+                if (function.Body.Body.Any(Uncalled)
+                    && function.Body.Body.All(node => Uncalled(node) || node is Acornima.Ast.EmptyStatement))
                     return new JsonObject { ["error"] = "program_missing_invocation", ["name"] = name, ["revision"] = revision,
                         ["detail"] = "源码仅声明函数，没有执行它们。宿主执行的是函数体，不会自动调用main。",
-                        ["hint"] = "在末尾显式调用入口，例如return main();，或直接编写执行语句。原版本未修改。" };
+                        ["hint"] = "直接提交函数体，去掉外层 (input)=>{...} 包装，input 已提供。命名函数需显式调用，例如 return main(input);。原版本未修改。" };
             }
             catch (Jint.ScriptPreparationException failure) when (failure.InnerException is Acornima.ParseErrorException)
             {
@@ -2019,15 +3391,33 @@ public sealed class ScriptLibrary
                     ["detail"] = error.Message, ["hint"] = "使用同步JavaScript函数体和tool()；不支持顶层await。原版本未修改。" };
             }
             var saved = new JsonObject { ["name"] = name, ["found"] = true, ["revision"] = revision + 1, ["code"] = code };
+            if (!string.IsNullOrWhiteSpace(usage)) saved["usage"] = usage;
+            if (restoredFromRevision is int restored) saved["restored_from_revision"] = restored;
             Directory.CreateDirectory(directory);
-            string path = FilePath(name), temporary = path + ".tmp";
-            File.WriteAllText(temporary, saved.ToJsonString());
-            File.Move(temporary, path, true);
+            string path = FilePath(name);
+            if (File.Exists(path))
+            {
+                string archive = RevisionPath(name, revision);
+                Directory.CreateDirectory(Path.GetDirectoryName(archive));
+                if (!File.Exists(archive))
+                {
+                    File.Copy(path, archive + ".tmp", overwrite: true);
+                    File.Move(archive + ".tmp", archive);
+                }
+            }
+            WriteProgram(path, saved);
             return saved;
         }
     }
 
-    public JsonObject Patch(string name, string oldText, string newText, int expectedRevision)
+    static void WriteProgram(string path, JsonObject program)
+    {
+        File.WriteAllText(path + ".tmp", program.ToJsonString());
+        File.Move(path + ".tmp", path, true);
+        CombatVersion++;
+    }
+
+    public JsonObject Patch(string name, string oldText, string newText, int expectedRevision, string usage = null)
     {
         if (string.IsNullOrEmpty(oldText) || newText == null) throw new ArgumentException("patch需要非空old_text和new_text。");
         lock (gate)
@@ -2040,7 +3430,7 @@ public sealed class ScriptLibrary
             int start = code?.IndexOf(oldText, StringComparison.Ordinal) ?? -1;
             if (start < 0 || code.IndexOf(oldText, start + 1, StringComparison.Ordinal) >= 0)
                 return new JsonObject { ["error"] = "program_patch_not_unique", ["name"] = name, ["revision"] = revision };
-            return Save(name, code[..start] + newText + code[(start + oldText.Length)..], expectedRevision);
+            return Save(name, code[..start] + newText + code[(start + oldText.Length)..], expectedRevision, usage: usage);
         }
     }
 }

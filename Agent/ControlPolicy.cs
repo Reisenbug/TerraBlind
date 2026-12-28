@@ -20,21 +20,38 @@ public sealed class AgentControlPolicy
         public ControlBehavior[] Behaviors;
         public bool Ready;
         public bool Outside;
+        public bool RouteTerrainOnly;
+        public bool PressurePlateHandoff;
         public (int X, int Y, int Width, int Height)? Region;
     }
 
     readonly Dictionary<string, Rule> rules = new();
+    readonly Func<(int Left, int Top, int Right, int Bottom)[]> sharedHousing;
     volatile Rule[] spatialRules = Array.Empty<Rule>();
     volatile (int Left, int Top, int Right, int Bottom)[] houses = Array.Empty<(int, int, int, int)>();
+    (int Left, int Top, int Right, int Bottom)[] Housing => sharedHousing?.Invoke() ?? houses;
+
+    public AgentControlPolicy() { }
+
+    internal AgentControlPolicy(Func<(int Left, int Top, int Right, int Bottom)[]> sharedHousing)
+        => this.sharedHousing = sharedHousing;
+
     public long Revision { get; private set; }
     public bool HasClaims => rules.Values.Any(rule => rule.Channels != ControlChannels.None);
     public bool Contains(string id) => rules.ContainsKey(id);
     internal bool IsClaim(string id) => rules.TryGetValue(id, out var rule) && rule.Channels != ControlChannels.None;
     public bool HasSpatial(ControlBehavior behavior) => ProtectsHousing(behavior) || spatialRules.Any(rule => rule.Behaviors.Contains(behavior));
 
+    internal IEnumerable<(int X, int Y, int Width, int Height)> Confinements(ControlBehavior behavior)
+    {
+        foreach (var rule in spatialRules)
+            if (rule.Outside && rule.Behaviors.Contains(behavior) && rule.Region is { } region)
+                yield return region;
+    }
+
     internal bool InHousing(int x, int y)
     {
-        foreach (var house in houses)
+        foreach (var house in Housing)
             if (x >= house.Left && x <= house.Right && y >= house.Top && y <= house.Bottom) return true;
         return false;
     }
@@ -42,7 +59,7 @@ public sealed class AgentControlPolicy
     internal void ReplaceHousing((int Left, int Top, int Right, int Bottom)[] areas) => houses = areas;
 
     bool ProtectsHousing(ControlBehavior behavior)
-        => behavior is ControlBehavior.Mining or ControlBehavior.Placement && houses.Length != 0
+        => behavior is ControlBehavior.Mining or ControlBehavior.Placement && Housing.Length != 0
             && RecedingNav.Active && !Manual.On;
 
     static void Validate(ControlLifetime lifetime, string action, string reason)
@@ -65,6 +82,15 @@ public sealed class AgentControlPolicy
 
     public string Deny(IEnumerable<ControlBehavior> behaviors, ControlLifetime lifetime, string action, string reason,
         (int X, int Y, int Width, int Height)? region = null, bool outside = false)
+        => AddDeny(behaviors, lifetime, action, reason, region, outside, routeTerrainOnly: false);
+
+    internal string DenyRouteEdits(IEnumerable<ControlBehavior> behaviors, string reason,
+        (int X, int Y, int Width, int Height) region, bool pressurePlateHandoff = false)
+        => AddDeny(behaviors, ControlLifetime.Task, null, reason, region, outside: false, routeTerrainOnly: true,
+            pressurePlateHandoff: pressurePlateHandoff);
+
+    string AddDeny(IEnumerable<ControlBehavior> behaviors, ControlLifetime lifetime, string action, string reason,
+        (int X, int Y, int Width, int Height)? region, bool outside, bool routeTerrainOnly, bool pressurePlateHandoff = false)
     {
         Validate(lifetime, action, reason);
         var values = behaviors.Distinct().ToArray();
@@ -77,7 +103,8 @@ public sealed class AgentControlPolicy
         if (region != null && values.Any(value => value is not (ControlBehavior.Mining or ControlBehavior.Placement or ControlBehavior.Navigation)
             && !(outside && value == ControlBehavior.Dodge)))
             throw new ArgumentException("区域禁令只支持navigation/mining/placement。");
-        return Add(new Rule { Behaviors = values, Lifetime = lifetime, Action = action, Reason = reason, Region = region, Outside = outside });
+        return Add(new Rule { Behaviors = values, Lifetime = lifetime, Action = action, Reason = reason,
+            Region = region, Outside = outside, RouteTerrainOnly = routeTerrainOnly, PressurePlateHandoff = pressurePlateHandoff });
     }
 
     string Add(Rule rule)
@@ -113,12 +140,16 @@ public sealed class AgentControlPolicy
     }
 
     public JsonObject CheckAt(ControlBehavior behavior, int x, int y)
+        => CheckAt(behavior, x, y, survivalPlacement: false);
+
+    internal JsonObject CheckAt(ControlBehavior behavior, int x, int y, bool survivalPlacement)
     {
         if (ProtectsHousing(behavior) && InHousing(x, y))
             return new JsonObject { ["error"] = "housing_protected", ["x"] = x, ["y"] = y,
                 ["behavior"] = behavior.ToString().ToLowerInvariant() };
         foreach (var rule in spatialRules)
             if (rule.Region is { } area && rule.Behaviors?.Contains(behavior) == true
+                && !(survivalPlacement && rule.RouteTerrainOnly && behavior == ControlBehavior.Placement)
                 && rule.Outside != (x >= area.X && y >= area.Y && x < (long)area.X + area.Width && y < (long)area.Y + area.Height))
             {
                 var denied = Denied(rule, "region_forbidden", behavior);
@@ -129,10 +160,17 @@ public sealed class AgentControlPolicy
     }
 
     public bool ForbiddenAt(ControlBehavior behavior, int x, int y)
+        => ForbiddenAt(behavior, x, y, pressurePlateHandoff: false);
+
+    internal bool PressurePlateDisarmForbiddenAt(int x, int y) => ForbiddenAt(ControlBehavior.Mining, x, y,
+        pressurePlateHandoff: true);
+
+    bool ForbiddenAt(ControlBehavior behavior, int x, int y, bool pressurePlateHandoff)
     {
         if (ProtectsHousing(behavior) && InHousing(x, y)) return true;
         foreach (var rule in spatialRules)
             if (rule.Region is { } area && rule.Behaviors.Contains(behavior)
+                && !(pressurePlateHandoff && rule.PressurePlateHandoff)
                 && rule.Outside != (x >= area.X && y >= area.Y && x < (long)area.X + area.Width && y < (long)area.Y + area.Height))
                 return true;
         return false;
@@ -196,6 +234,7 @@ public sealed class AgentControlPolicy
     public JsonObject Snapshot() => new()
     {
         ["revision"] = Revision,
+        ["teammate_advice"] = NativeAgent.TeammateAdvice,
         ["rules"] = new JsonArray(rules.Values.Select(rule => (JsonNode)new JsonObject
         {
             ["id"] = rule.Id, ["kind"] = rule.Behaviors == null ? "claim" : rule.Outside ? "confine" : "deny",

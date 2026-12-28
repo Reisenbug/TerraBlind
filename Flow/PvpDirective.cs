@@ -12,6 +12,7 @@ public sealed class PvpDirective
     public string Goal { get; }
     public PvpDirective(string goal) => Goal = goal ?? "";
     internal bool HasLoadoutAdvice => !string.IsNullOrWhiteSpace(instructions["loadout"]?.GetValue<string>());
+    internal bool HasInstructions => instructions.Any(pair => !string.IsNullOrWhiteSpace(pair.Value?.GetValue<string>()));
 
     internal void InvalidateLoadoutAdvice()
     {

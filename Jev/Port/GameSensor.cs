@@ -12,6 +12,18 @@ public sealed class GameSensor : ICombatSensor
     public const int WorldEdgeCells = 40;
     public float MovementReserveScale { get; set; } = 1f;
     private readonly Dictionary<int, Queue<(ulong Tick, float Speed)>> _speedHistory = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NPC, NPC> Parents = new();
+
+    internal static void TrackParent(NPC npc, Terraria.DataStructures.IEntitySource source)
+    {
+        Parents.Remove(npc);
+        if (source is Terraria.DataStructures.EntitySource_Parent { Entity: NPC { boss: true } parent } && parent != npc)
+            Parents.Add(npc, parent);
+    }
+
+    internal static bool ExposedChild(NPC npc) =>
+        Parents.TryGetValue(npc, out var parent) && parent.active && parent.boss &&
+        Main.npc[parent.whoAmI] == parent && !parent.CanBeChasedBy() && npc.CanBeChasedBy();
 
     public bool Observe(Player player)
     {
@@ -66,7 +78,7 @@ public sealed class GameSensor : ICombatSensor
         foreach (NPC npc in Main.npc)
         {
             if (!npc.active || npc.friendly || bossIds.Contains(npc.whoAmI)) continue;
-            if (bossIds.Contains(npc.realLife) || BossPart(npc.type))
+            if (bossIds.Contains(npc.realLife) || BossPart(npc.type) || ExposedChild(npc))
             {
                 parts.Add(Entity(npc.whoAmI, BossName(npc), npc.Center, npc.velocity,
                     npc.width, npc.height, npc.damage));
@@ -115,9 +127,9 @@ public sealed class GameSensor : ICombatSensor
                 && projectile.owner >= 0 && projectile.owner < Main.maxPlayers
                 && Main.player[projectile.owner].active && Main.player[projectile.owner].hostile
                 && (player.team == 0 || player.team != Main.player[projectile.owner].team);
-            if (!projectile.hostile && !enemy) continue;
+            if (!projectile.hostile && !enemy || ProjectileMotion.IsBeam(projectile)) continue;
             projectiles.Add(Entity(projectile.whoAmI, projectile.Name, projectile.Center,
-                projectile.velocity * (projectile.extraUpdates + 1), projectile.width,
+                ProjectileMotion.Velocity(projectile), projectile.width,
                 projectile.height, projectile.damage));
         }
 
@@ -160,6 +172,11 @@ public sealed class GameSensor : ICombatSensor
     public static float? HoneyBelow(Player player) => HoneyBelow(player, player.Hitbox);
 
     internal static float? HoneyBelow(Player player, Rectangle footprint)
+        => LiquidBelow(player, footprint, LiquidID.Honey);
+
+    internal static float? WaterBelow(Player player) => LiquidBelow(player, player.Hitbox, LiquidID.Water);
+
+    static float? LiquidBelow(Player player, Rectangle footprint, int liquidType)
     {
         if (player.ignoreWater) return null;
         float? nearest = null;
@@ -169,7 +186,7 @@ public sealed class GameSensor : ICombatSensor
         {
             Tile tile = Main.tile[x, y];
             if (tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
-            if (tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0) continue;
+            if (tile.LiquidType != liquidType || tile.LiquidAmount == 0) continue;
             float distance = Math.Max(0, (y + 1) * 16 - tile.LiquidAmount * 16f / 255 - footprint.Bottom);
             nearest = nearest.HasValue ? Math.Min(nearest.Value, distance) : distance;
             break;

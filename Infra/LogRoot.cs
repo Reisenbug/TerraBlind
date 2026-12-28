@@ -68,5 +68,6 @@ namespace TerraBlind
 	public class LogRootSystem : Terraria.ModLoader.ModSystem
 	{
 		public override void OnWorldLoad() => LogRoot.NewSession();
+		public override void OnWorldUnload() => DiagLog.Flush();
 	}
 }

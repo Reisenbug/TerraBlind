@@ -7,9 +7,13 @@ namespace TerraBlind
 {
 	public class AgentApiProfile
 	{
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string Name = "";
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string BaseUrl = "https://api.openai.com/v1";
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string ApiKey = "";
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string Model = "";
 
 		public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Model : Name;
@@ -20,6 +24,7 @@ namespace TerraBlind
 	{
 		// 哪个 boss。【自动铺进来的,不用自己填】,改坏了就对不上,那一条静默失效
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string Boss = "";
 
 		[DefaultValue(true)]
@@ -27,6 +32,7 @@ namespace TerraBlind
 
 		[System.ComponentModel.DataAnnotations.StringLength(4000)]
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string HowItFights = "";
 
 		public override string ToString()
@@ -36,53 +42,106 @@ namespace TerraBlind
 	// 全是本机行为(画覆盖层、给自己加 buff、改自己脚下的地形),所以 ClientSide
 	public class Config : ModConfig
 	{
-		const string DefaultAgentPersona = "Reply in the player's language, briefly and naturally, like a teammate.";
+		internal const string DefaultAgentPersona = "You're a curious, resourceful teammate. Match the player's language and tone. Speak in short, casual lines. Notice what they're doing, share useful finds, and offer a hand. A little humor is welcome. Skip routine progress reports and avoid repeating yourself. Only claim what you've actually seen or done.";
 
 		public override ConfigScope Mode => ConfigScope.ClientSide;
 
 		public static Config I => ModContent.GetInstance<Config>();
 
-		[DefaultValue(false)]
-		public bool AiClient;
-
 		[Header("Agent")]
 		[DefaultValue(true)]
 		public bool AgentEnabled = true;
 
-		[DefaultValue(false)]
-		public bool AgentFreezeWhileThinking;
-
 		[DefaultValue(true)]
 		public bool AgentUseCodex = true;
 
+		[DefaultValue(true)]
+		public bool AgentCodexFast = true;
+
+		[DefaultValue(true)]
+		public bool AgentDecisionEnabled = true;
+
+		[DefaultValue(true)]
+		public bool BossDecisionEnabled = true;
+
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string OpenAiDecisionKey = "";
+
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string TypeSafeKey;
+
+		[DefaultValue(false)]
+		public bool AgentFreezeWhileThinking;
+
+		[DefaultValue(DefaultAgentPersona)]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentPersona = DefaultAgentPersona;
+
+		[Header("Speech")]
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(MicrophonePicker))]
+		public string VoiceMicrophone = "";
+
+		[DefaultValue(true)]
+		public bool BotBubbles = true;
+
+		[DefaultValue(true)]
+		public bool PlayerBubbles = true;
+
+		[DefaultValue(false)]
+		public bool MirrorBotChat;
+
+		[Range(70, 125)]
+		[DefaultValue(90)]
+		public int BubbleTextSize = 90;
+
+		[Range(0, 100)]
+		[DefaultValue(82)]
+		public int BubbleOpacity = 82;
+
+		[Header("Codex")]
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string AgentCodexPath = "";
 
-		[DefaultValue("gpt-6.2-sol")]
-		public string AgentCodexModel = "gpt-6.2-sol";
-
 		[DefaultValue("")]
-		public string AgentApiKey = "";
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentCodexModel = "";
 
-		[DefaultValue("https://api.openai.com/v1")]
-		public string AgentBaseUrl = "https://api.openai.com/v1";
-
-		[DefaultValue("")]
-		public string AgentModel = "";
-
-		public List<AgentApiProfile> AgentApiProfiles = new();
-
+		[Header("Api")]
 		[DefaultValue(0)]
 		public int AgentApiProfileIndex;
 
-		[DefaultValue(DefaultAgentPersona)]
-		public string AgentPersona = DefaultAgentPersona;
+		[SeparatePage]
+		public List<AgentApiProfile> AgentApiProfiles = new();
+
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentApiKey = "";
+
+		[DefaultValue("https://api.openai.com/v1")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentBaseUrl = "https://api.openai.com/v1";
+
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentModel = "";
+
+		[Header("Multiplayer")]
+		[DefaultValue(false)]
+		public bool AiClient;
 
 		[Header("Assist")]
 		[DefaultValue(false)]
 		public bool AlwaysGillsAndShine;
 
 		[Header("Nav")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		[DefaultValue("")]
+		public string BossDashKey = "";
+
 		// 默认关:它改的是调了几个月的选边热路径
 		[DefaultValue(false)]
 		public bool AvoidDanger;
@@ -109,10 +168,6 @@ namespace TerraBlind
 		// 游戏内改背板。【单独开一页】:打法是一整段话,挤在列表那一行里没法读也没法改
 		[SeparatePage]
 		public List<BossOverride> BossPlaybook = new();
-
-		// 留空就去环境变量和 ~/.typesafe_key 找。【填了就会存进 ModConfigs/TerraBlind.json】
-		[DefaultValue("")]
-		public string TypeSafeKey;
 
 		[Header("Debug")]
 		[DefaultValue(false)]

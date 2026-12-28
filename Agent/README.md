@@ -6,20 +6,26 @@ TerraBlind 在模组内运行游戏 Agent。模型调查世界、规划目标并
 
 1. 安装并启用 TerraBlind。版本与下载见[项目首页](../README.md#开始使用)。
 2. 在模组配置的「内置 Agent」中启用 Agent 并选择后端。
-3. 带 10 个木材进入世界，点右下角 **AI**，在消息框发送「帮我制作一个工作台」，完成后查看背包。
+3. 带 10 个木材进入世界，打开背包，点右侧 **+** 创建或载入 Bot。点头像打开消息框，发送「帮我制作一个工作台」，完成后查看背包。
 
 | 后端 | 配置 |
 | --- | --- |
-| 本机 Codex（默认） | 安装并登录 Codex CLI。模组收到任务后启动 `codex app-server`。找不到 CLI 时，在「Codex 可执行文件路径」中填写完整路径。可在模组配置中指定模型。 |
+| 本机 Codex（默认） | 安装 Codex CLI。使用 ChatGPT 订阅时运行 `codex login`。也可以直接使用 CLI 已配置的第三方服务。模型名留空沿用 CLI 的选择，已有配置可清空旧型号。找不到 CLI 时填入可执行文件完整路径。 |
 | OpenAI 兼容 API | 关闭「使用 Codex 后端」，填写 API Key、Base URL 和模型名。模型须支持 Chat Completions 工具调用。 |
 | DeepSeek 官方 API | 使用 `https://api.deepseek.com`、DeepSeek API Key 和 `deepseek-flash`。也可选 `deepseek-v4-pro`，该模型接收地图和界面的结构化数据。 |
 | Jev | 需要独立的 TypeSafe API Key。在模组配置中填写，按需开启战斗功能。 |
 
 多套 API 可以保存在「API Profiles」。每套填写名称、Base URL、Key 和模型。在「Active API Profile」选 0 使用旧配置，选 1 使用列表里的第一套，以此类推。切换对下一条任务生效，旧后端的对话历史不会发送给新后端。
 
+With **Use Codex backend** enabled, run `codex login` to use your ChatGPT subscription or use a provider configured in the Codex CLI. Leave **Codex model** blank to use the CLI model. Clear any old model override when switching providers. The startup check does not send a model request.
+
 Save multiple OpenAI-compatible backends under **API Profiles**. Set **Active API Profile** to 0 for the original settings or 1 for the first profile. Switching applies to the next task and starts a fresh API conversation.
 
 To use DeepSeek, disable the Codex backend, set **Base URL** to `https://api.deepseek.com`, and enter your DeepSeek key and model. `deepseek-flash` accepts map and UI images. With `deepseek-v4-pro`, the agent uses structured map and UI data. In both modes, the **AI** panel accepts instructions in its message field.
+
+单人世界启用内置 Agent 并载入 Bot 后，按 Enter 直接聊天即可。普通发言会发给 AI 面板选中的 Bot，关掉面板仍然有效。多人公共聊天不会转发给 Bot。
+
+In single-player with the built-in Agent enabled and a bot loaded, press Enter and type normally. The bot selected in the AI panel receives your messages even when the panel is closed. Multiplayer public chat stays separate.
 
 在单人世界，可以通过 Bot 面板的「传送到 Bot」或点击地图上的 Bot 头像免费传送。In single-player, use **Teleport to Bot** in the panel or click its map icon. No Wormhole Potion is required.
 

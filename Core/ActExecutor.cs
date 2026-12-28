@@ -26,6 +26,7 @@ namespace TerraBlind
 		public bool UntilTileHas;             // tile: wait for present(true)/absent(false)
 		public string InvKind = "";           // on_rope | cursor_in_reach | on_ground   ("" = none)
 		public bool InvWant;
+		internal InputFrameCondition When, UntilState;
 	}
 
 	public class ActExecutor : ModSystem
@@ -35,38 +36,92 @@ namespace TerraBlind
 		private const int StallFrames = 90;
 		private const int DefaultTimeout = 1800;
 
-		private static List<ActStep> _steps;
-		private static int _i;
-		private static int _stepFrames, _totalFrames, _timeout;
-		private static int _lastProgress, _stallFor;
-		private static int _times;                       // swings issued this step
-		private static int _startStack;                  // consumed: stack at step start
-		private static int _startCx, _startCy;           // moved: origin cell at step start
-		private static int _frozenCx, _frozenCy;         // "at" cursor: origin frozen at step start
-		private static int _curWx = -1, _curWy = -1;     // last resolved cursor world cell (for the report)
+		sealed class ActorState
+		{
+		    public List<ActStep> _steps;
+		    public int _i;
+		    public int _stepFrames;
+		    public int _totalFrames;
+		    public int _timeout;
+		    public int _lastProgress;
+		    public int _stallFor;
+		    public ItemUseCoordinator.MiningProgress Mining;
+		    public bool _stepStarted;
+		    public string _waitingCondition;
+		    public ulong? _conditionTick;
+		    public int _times;
+		    public int _startStack;
+		    public int _startCx;
+		    public int _startCy;
+		    public int _frozenCx;
+		    public int _frozenCy;
+		    public int _curWx = -1;
+		    public int _curWy = -1;
+		    public bool _hasRepeat;
+		    public string _repUntilKind = "";
+		    public int _repUntilN;
+		    public int _repUntilItemType = -1;
+		    public int _repUntilDx;
+		    public int _repUntilDy;
+		    public int _repMax;
+		    public int _laps;
+		    public int _repStartStack;
+		    public int _repStartCx;
+		    public int _repStartCy;
+		    public string Outcome = "idle";
+		    public readonly List<string> _why = new();
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref List<ActStep> _steps => ref BotState._steps;
+		private static ref int _i => ref BotState._i;
+		private static ref int _stepFrames => ref BotState._stepFrames;
+		private static ref int _totalFrames => ref BotState._totalFrames;
+		private static ref int _timeout => ref BotState._timeout;
+		private static ref int _lastProgress => ref BotState._lastProgress;
+		private static ref int _stallFor => ref BotState._stallFor;
+		private static ref bool _stepStarted => ref BotState._stepStarted;
+		private static ref string _waitingCondition => ref BotState._waitingCondition;
+		private static ref ulong? _conditionTick => ref BotState._conditionTick;
+		private static ref int _times => ref BotState._times;                       // swings issued this step
+		private static ref int _startStack => ref BotState._startStack;                  // consumed: stack at step start
+		private static ref int _startCx => ref BotState._startCx;
+		private static ref int _startCy => ref BotState._startCy;           // moved: origin cell at step start
+		private static ref int _frozenCx => ref BotState._frozenCx;
+		private static ref int _frozenCy => ref BotState._frozenCy;         // "at" cursor: origin frozen at step start
+		private static ref int _curWx => ref BotState._curWx;
+		private static ref int _curWy => ref BotState._curWy;     // last resolved cursor world cell (for the report)
 
 		// REPEAT, the step list is a LOOP BODY, re-run until its own condition holds. Without this the caller has to
 		// unroll by hand (20 ropes = 20 near-identical steps), which is where "the player will have climbed by then"
 		// silently breaks: an unrolled chain freezes the geometry it was written against. One loop body re-reads the
 		// world every pass instead. `Max` is mandatory in spirit, a loop that cannot be bounded can hang, so the
 		// parser supplies a default, which is what makes non-termination structurally impossible here.
-		private static bool _hasRepeat;
-		private static string _repUntilKind = "";
-		private static int _repUntilN, _repUntilItemType = -1, _repUntilDx, _repUntilDy;
-		private static int _repMax, _laps;
-		private static int _repStartStack, _repStartCx, _repStartCy;   // baselines for the loop-level condition
+		private static ref bool _hasRepeat => ref BotState._hasRepeat;
+		private static ref string _repUntilKind => ref BotState._repUntilKind;
+		private static ref int _repUntilN => ref BotState._repUntilN;
+		private static ref int _repUntilItemType => ref BotState._repUntilItemType;
+		private static ref int _repUntilDx => ref BotState._repUntilDx;
+		private static ref int _repUntilDy => ref BotState._repUntilDy;
+		private static ref int _repMax => ref BotState._repMax;
+		private static ref int _laps => ref BotState._laps;
+		private static ref int _repStartStack => ref BotState._repStartStack;
+		private static ref int _repStartCx => ref BotState._repStartCx;
+		private static ref int _repStartCy => ref BotState._repStartCy;   // baselines for the loop-level condition
 
-		public static string Outcome = "idle";           // idle running done no_progress timeout invariant_broken bad_request
+		public static ref string Outcome => ref BotState.Outcome;           // idle running done no_progress timeout invariant_broken bad_request
 		public static bool IsActive => _steps != null;
 		internal static bool AllowsBossDodge(Player player)
 		{
 			if (_steps == null) return false;
 			var step = _steps[_i];
-			return step.UseItem && step.UntilKind == "frames" && !step.UseTile && !step.Throw
+			return step.UseItem && step.UntilKind == "frames" && (step.When == null || _stepStarted) && !step.UseTile && !step.Throw
 				&& !step.Hook && !step.Mount && !step.AutoSelect && step.InvKind.Length == 0
 				&& CombatLoadout.Usable(player.HeldItem);
 		}
-		private static readonly List<string> _why = new();
+		private static List<string> _why => BotState._why;
 
 		public static void Start(List<ActStep> steps, int timeoutFrames)
 		{
@@ -97,6 +152,7 @@ namespace TerraBlind
 			_steps = steps; _i = 0;
 			_timeout = timeoutFrames > 0 ? timeoutFrames : DefaultTimeout;
 			_totalFrames = 0;
+			_conditionTick = null;
 			Outcome = "running";
 			_why.Clear();
 			BeginStep();
@@ -111,6 +167,9 @@ namespace TerraBlind
 		private static void BeginStep()
 		{
 			_stepFrames = 0; _stallFor = 0; _times = 0; _lastProgress = int.MinValue;
+			BotState.Mining = default;
+			_stepStarted = false;
+			_waitingCondition = null;
 			var p = Main.LocalPlayer;
 			if (p == null) return;
 			_startCx = OriginCx(p); _startCy = OriginCy(p);
@@ -150,8 +209,13 @@ namespace TerraBlind
 			if (!AgentTools.ControlAllows(ControlBehavior.Direct, channels, delegated: true))
 			{ _why.Add("agent_control_forbidden"); Finish("control_forbidden"); return; }
 
-			_stepFrames++; _totalFrames++;
-			if (_totalFrames > _timeout) { Finish("timeout"); return; }
+			_totalFrames++;
+			if (_totalFrames > _timeout)
+			{
+				if (_waitingCondition != null) _why.Add("unmet_condition:" + _waitingCondition);
+				Finish("timeout");
+				return;
+			}
 			if (s.HasCursor)
 			{
 				long x = (long)(s.CursorFrozen ? _frozenCx : OriginCx(p)) + s.CurDx;
@@ -164,12 +228,37 @@ namespace TerraBlind
 				}
 				_curWx = (int)x; _curWy = (int)y;
 			}
-			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
+			int cursorX = s.HasCursor ? _curWx : -1;
+			int cursorY = s.HasCursor ? _curWy : -1;
+			if (!_stepStarted)
+			{
+				_waitingCondition = s.When?.FirstUnmet(p, cursorX, cursorY);
+				if (_waitingCondition != null) return;
+				if (s.When != null) _conditionTick = Main.GameUpdateCount;
+				_stepStarted = true;
+			}
+			if (s.InvKind.Length > 0 && CheckInv(p, s) != s.InvWant)
 			{
 				_why.Add("invariant_" + s.InvKind);
 				Finish("invariant_broken");
 				return;
 			}
+			if (s.UntilState is { } untilState)
+			{
+				_waitingCondition = untilState.FirstUnmet(p, cursorX, cursorY);
+				if (_waitingCondition == null)
+				{
+					_conditionTick = Main.GameUpdateCount;
+					Advance();
+					return;
+				}
+			}
+			if (s.UntilKind == "tile" && !s.UntilTileHas && !HasTileAt(s))
+			{
+				Advance();
+				return;
+			}
+			_stepFrames++;
 
 			// SLOT, selectedItem only holds 0-9, so a backpack slot must be swapped into the hotbar first (same trick
 			// as ItemUseCoordinator: prefer an empty hotbar slot, else displace slot 0).
@@ -191,7 +280,23 @@ namespace TerraBlind
 			// CURSOR, resolve the target cell and point the mouse at its centre. "rel" recomputes the origin every
 			// frame (the aim follows the player, e.g. always 4 above the feet while climbing); "at" uses the origin
 			// frozen at step start (the aim stays on one world cell while the player moves).
-			if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
+			bool mining = s.HasCursor && s.UseItem && ItemUseCoordinator.IsCollectTool(p.HeldItem);
+			if (mining)
+			{
+				if (Reach.CanMine(p, _curWx, _curWy, p.HeldItem))
+					ItemUseCoordinator.HoldTool(p, p.selectedItem, _curWx, _curWy);
+				else
+				{
+					p.controlUseItem = false;
+					if (p.velocity == Microsoft.Xna.Framework.Vector2.Zero && (channels & ControlChannels.Movement) == 0)
+					{
+						_why.Add("cursor_out_of_reach");
+						Finish("no_progress");
+						return;
+					}
+				}
+			}
+			else if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
 
 			// KEYS, written raw into the vanilla control fields. controlDown here is the real platform fall-through
 			// (Player.cs `bool fallThrough = controlDown`), instant, no hold timer involved.
@@ -206,11 +311,8 @@ namespace TerraBlind
 			if (s.Mount) p.controlMount = true;
 			if (s.AutoSelect) p.controlTorch = true;
 
-			if (s.UseItem && (p.itemAnimation == 0 || p.HeldItem.channel))
-			{
-				p.controlUseItem = true;
-				if (p.itemAnimation == 0) _times++;
-			}
+			if (s.UseItem && !mining && (p.itemAnimation == 0 || p.HeldItem.channel)) p.controlUseItem = true;
+			if (s.UseItem && p.controlUseItem && p.itemAnimation == 0) _times++;
 			ActionObservation.RecordInput(p);
 
 			int prog = Progress(p, s);
@@ -219,7 +321,10 @@ namespace TerraBlind
 			// NO-PROGRESS, the progress number for this until-kind hasn't moved for StallFrames. Every kind exposes a
 			// monotone counter (consumed / moved / times / frames) precisely so stalling is measurable rather than
 			// guessed at. frames-based steps can't stall by definition and are skipped.
-			if (s.UntilKind == "frames") return;
+			if (s.UntilKind == "frames" || s.UntilState != null) return;
+			if (mining && s.UntilKind == "tile" && !s.UntilTileHas
+				&& BotState.Mining.Update(p, OriginCx(p) + s.UntilDx, OriginCy(p) + s.UntilDy))
+				_stallFor = 0;
 			if (prog == _lastProgress) { if (++_stallFor >= StallFrames) { Diagnose(p, s); Finish("no_progress"); } }
 			else { _lastProgress = prog; _stallFor = 0; }
 		}
@@ -307,14 +412,15 @@ namespace TerraBlind
 			return Main.tile[x, y].HasTile;
 		}
 
-		private static bool CheckInv(Player p, string kind)
+		private static bool CheckInv(Player p, ActStep step)
 		{
-			switch (kind)
+			switch (step.InvKind)
 			{
 				case "on_rope": return OnRope(p);
 				case "on_ground": return p.velocity.Y == 0f;
 				case "cursor_in_reach":
-					return _curWx >= 0 && Reach.CanUse(p, _curWx, _curWy);
+					var tool = step.Slot >= 0 && step.Slot < p.inventory.Length ? p.inventory[step.Slot] : p.HeldItem;
+					return step.HasCursor && Reach.CanUse(p, _curWx, _curWy, tool);
 				default: return true;
 			}
 		}
@@ -333,6 +439,11 @@ namespace TerraBlind
 			{
 				if (!Reach.CanUse(p, _curWx, _curWy))
 					_why.Add("cursor_out_of_reach");
+				if (ItemUseCoordinator.IsCollectTool(held))
+				{
+					_why.Add("no_mining_progress");
+					return;
+				}
 				if (InBounds(_curWx, _curWy) && Main.tile[_curWx, _curWy].HasTile)
 					_why.Add("target_occupied");
 				// a placed tile needs something to attach to: any solid/rope/platform neighbour. Rope in particular
@@ -388,6 +499,8 @@ namespace TerraBlind
 			  .Append(",\"steps\":").Append(_steps != null ? _steps.Count : 0)
 			  .Append(",\"frames\":").Append(_totalFrames);
 			if (_hasRepeat) sb.Append(",\"laps\":").Append(_laps).Append(",\"max_laps\":").Append(_repMax);
+			if (_conditionTick is ulong matched) sb.Append(",\"condition_tick\":").Append(matched);
+			if (_waitingCondition != null) sb.Append(",\"unmet_condition\":\"").Append(_waitingCondition).Append('"');
 
 			sb.Append(",\"why\":[");
 			for (int i = 0; i < _why.Count; i++) { if (i > 0) sb.Append(','); sb.Append('"').Append(_why[i]).Append('"'); }
@@ -409,6 +522,7 @@ namespace TerraBlind
 					var t = Main.tile[_curWx, _curWy];
 					sb.Append(",\"target_tile\":{\"has_tile\":").Append(t.HasTile ? "true" : "false")
 					  .Append(",\"type\":").Append(t.HasTile ? t.TileType : -1)
+					  .Append(",\"damage\":").Append(t.HasTile ? ItemUseCoordinator.TileMineDamage(p, _curWx, _curWy) : 0)
 					  .Append(",\"anchored\":").Append(ItemUseCoordinator.HasAnchor(_curWx, _curWy) ? "true" : "false").Append('}');
 				}
 

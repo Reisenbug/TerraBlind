@@ -29,9 +29,18 @@ namespace TerraBlind
 	public static class AxisLock
 	{
 		// 方面 -> 持有者名字。名字就是身份,用字符串是为了日志直接可读
-		static readonly Dictionary<Ax, string> _held = new();
+		sealed class ActorState
+		{
+		    public readonly Dictionary<Ax, string> _held = new();
+		    public readonly Dictionary<string, System.Func<bool>> _alive = new();
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static Dictionary<Ax, string> _held => BotState._held;
 		// 持有者 -> 它还活着吗。Sweep 用这个收回忘记释放的锁
-		static readonly Dictionary<string, System.Func<bool>> _alive = new();
+		static Dictionary<string, System.Func<bool>> _alive => BotState._alive;
 
 		static readonly Ax[] All = { Ax.Move, Ax.Jump, Ax.Vertical, Ax.Use };
 

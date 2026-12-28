@@ -13,16 +13,37 @@ namespace TerraBlind
 	public static class PlatformDown
 	{
 		private enum Ph { Idle, Stand, Place, Tap, Settle, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _slot = -1;
+		    public int _targetWy;
+		    public int _col;
+		    public int _platY;
+		    public int _placed;
+		    public int _frames;
+		    public int _phaseFrames;
+		    public bool _tapped;
+		    public string Outcome = "idle";
+		    public (int x, int y)? Pending;
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _slot = -1;
-		private static int _targetWy;
-		private static int _col;              // 站住的那一列,开工定死
-		private static int _platY;            // 人现在踩着的那块平台在哪一行
-		private static int _placed;
-		private static int _frames, _phaseFrames;
-		private static bool _tapped;          // S 已经按过一下了,松开才能再按
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _targetWy => ref BotState._targetWy;
+		private static ref int _col => ref BotState._col;              // 站住的那一列,开工定死
+		private static ref int _platY => ref BotState._platY;            // 人现在踩着的那块平台在哪一行
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _phaseFrames => ref BotState._phaseFrames;
+		private static ref bool _tapped => ref BotState._tapped;          // S 已经按过一下了,松开才能再按
 
 		private const int MaxPhaseFrames = 300;
 		private const int MaxStandFrames = 900;
@@ -30,8 +51,8 @@ namespace TerraBlind
 		// 掉过目标这么多行就认账。给几行余量:落地那一下本来就会过冲一点
 		const int PastTargetSlack = 3;
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 
 		public static bool Start(string itemName, int targetWy, out string why)
@@ -42,6 +63,7 @@ namespace TerraBlind
 			_slot = PlaceAction.HomeInHotbar(itemName);
 			if (_slot < 0) { why = "no_item"; Outcome = "no_item"; Reason = itemName; return false; }
 			_item = itemName;
+			BotState.Pending = null;
 			_targetWy = targetWy;
 			_placed = 0; _frames = 0; _phaseFrames = 0; _tapped = false;
 			_col = int.MinValue; _platY = int.MinValue;
@@ -65,6 +87,21 @@ namespace TerraBlind
 			if (!Predicates.InBounds(x, y)) return false;
 			var t = Main.tile[x, y];
 			return Predicates.IsPlatform(x, y);
+		}
+
+		static void Place(int x, int y)
+		{
+			if (PlaceAction.IsRunning) return;
+			if (BotState.Pending == (x, y) && PlaceAction.Outcome == "blocked" &&
+				PlaceAction.Reason is "occupied" or "no_anchor" or "rejected" or "rejected_no_anchor_hint")
+			{
+				BotState.Pending = null;
+				Stuck(new Blocker(BlockKind.Terrain, x, y, PlaceAction.Reason), $"({x},{y}) {PlaceAction.Reason}");
+				return;
+			}
+			if (PlaceAction.Start(_item, x, y, 1, 0, 0, true, out string why))
+				BotState.Pending = (x, y);
+			else Done("blocked", why);
 		}
 
 		public static void Tick()
@@ -128,21 +165,7 @@ namespace TerraBlind
 					}
 					// 脚下全是砖(从主道下来就是这样)→ 直接【物块替换】成平台:对着那格用平台就换掉了。
 					// 挖掉再放会有一帧没落脚点,替换没有这个空窗,人原地就站到平台上。
-					if (plat == int.MinValue)
-					{
-						if (!PlaceAction.IsRunning)
-						{
-							PlaceAction.Start(_item, bl, feetY + 1, 1, 0, 0, true, out _);
-							DiagLog.Write($"[platdown] 脚下全砖 → 替换({bl},{feetY + 1})成平台");
-						}
-						return;
-					}
-					// 旁边那列有砖挡着沉不下去。一样替换掉,不用绕路走位
-					if (!PlaceAction.IsRunning)
-					{
-						PlaceAction.Start(_item, brick, feetY + 1, 1, 0, 0, true, out _);
-						DiagLog.Write($"[platdown] 砖{brick}挡着 → 替换成平台");
-					}
+					Place(brick == int.MinValue ? bl : brick, feetY + 1);
 					return;
 
 				// 放置:往那块平台的下面一格放。下面是砖就靠物块替换换掉。厚砖层这样一格一格啃,
@@ -167,8 +190,7 @@ namespace TerraBlind
 					// 直接放弃,整条流程为一格岩浆判死。报 NoFooting 让它改用方块/pillar
 					if (!Predicates.IsSolid(need, _platY + 1) && Predicates.IsLava(need, _platY + 1))
 					{ Stuck(new Blocker(BlockKind.NoFooting, need, _platY + 1, "岩浆上留不住平台"), $"下面是岩浆 ({need},{_platY + 1})"); return; }
-					if (!PlaceAction.IsRunning)
-						PlaceAction.Start(_item, need, _platY + 1, 1, 0, 0, true, out _);
+					Place(need, _platY + 1);
 					return;
 
 				// 下移:按【一下】S。按住的话人会一路穿到底。之前掉 12 格就是这么来的。

@@ -14,18 +14,67 @@ namespace TerraBlind;
 
 internal readonly struct DecisionBackend
 {
-    static readonly Lazy<DecisionBackend?> configured = new(LoadOpenAi);
+    static HttpRequestMessage OpenAiRequest(HttpMethod method) => new(method, "https://api.openai.com/v1/decisions")
+    {
+        Version = System.Net.HttpVersion.Version20,
+        VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+    };
+    static readonly Lazy<DecisionBackend?> configured = new(() => LoadOpenAi(false));
+    static readonly Lazy<DecisionBackend?> openAi = new(() => LoadOpenAi(true));
+    internal static string OpenAiKey => openAi.Value?.Key;
     internal bool UsesOpenAi { get; }
     internal string Key { get; }
     internal string Provider => UsesOpenAi ? "openai" : "typesafe";
     internal DecisionBackend(string key, bool openAi = false)
     { Key = key; UsesOpenAi = openAi; }
 
-    internal static DecisionBackend Select() => configured.Value ?? new DecisionBackend(JevCombat.Key());
+    internal static DecisionBackend Select() => For(NativeAgent.TaskActor);
+    internal static DecisionBackend ForBoss(Terraria.Player player) => Config.I.BossDecisionEnabled ? For(player) : default;
 
-    static DecisionBackend? LoadOpenAi()
+    static int openAiRequests, typeSafeRequests;
+    internal static (int OpenAi, int TypeSafe) Usage => (Volatile.Read(ref openAiRequests), Volatile.Read(ref typeSafeRequests));
+    internal static void ResetUsage() => (openAiRequests, typeSafeRequests) = (0, 0);
+
+    internal Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken token = default)
     {
-        string provider = Environment.GetEnvironmentVariable("TERRABLIND_DECISION_PROVIDER")?.Trim();
+        token.ThrowIfCancellationRequested();
+        if (UsesOpenAi) Interlocked.Increment(ref openAiRequests);
+        else Interlocked.Increment(ref typeSafeRequests);
+        return client.SendAsync(request, token);
+    }
+
+    internal static DecisionBackend For(Terraria.Player player)
+    {
+        if (!Config.I.AgentDecisionEnabled) return default;
+        int choice = BotSettings.For(player).Decision;
+        if (choice == 1) return default;
+        if (choice == 2) return new DecisionBackend(JevCombat.Key());
+        string key = Config.I.OpenAiDecisionKey?.Trim();
+        if (!string.IsNullOrEmpty(key)) return new DecisionBackend(key, openAi: true);
+        if (choice == 3) return openAi.Value.GetValueOrDefault();
+        return configured.Value ?? new DecisionBackend(JevCombat.Key());
+    }
+
+    internal static async Task WarmConnection(HttpClient client, CancellationToken token)
+    {
+        if (!Config.I.AgentDecisionEnabled || string.IsNullOrWhiteSpace(Config.I.OpenAiDecisionKey)
+            && string.IsNullOrWhiteSpace(configured.Value?.Key)) return;
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            using var request = OpenAiRequest(HttpMethod.Options);
+            using var response = await client.SendAsync(request, token);
+            DiagLog.Write($"[decision-connect] status={(int)response.StatusCode} http={response.Version} elapsed_ms={timer.ElapsedMilliseconds}");
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!token.IsCancellationRequested) DiagLog.Write($"[decision-connect] {e.GetType().Name}");
+        }
+    }
+
+    static DecisionBackend? LoadOpenAi(bool explicitOpenAi)
+    {
+        string provider = explicitOpenAi ? "openai" : Environment.GetEnvironmentVariable("TERRABLIND_DECISION_PROVIDER")?.Trim();
         if (string.Equals(provider, "typesafe", StringComparison.OrdinalIgnoreCase)) return null;
         string key = Environment.GetEnvironmentVariable("TERRABLIND_OPENAI_DECISIONS_KEY")?.Trim();
         if (string.IsNullOrEmpty(key))
@@ -40,11 +89,11 @@ internal readonly struct DecisionBackend
             ? new DecisionBackend(Environment.GetEnvironmentVariable("OPENAI_API_KEY")?.Trim(), openAi: true) : null;
     }
 
-    internal HttpRequestMessage Request(string body)
+    internal HttpRequestMessage Request(string body, JsonObject payload = null)
     {
         if (UsesOpenAi)
         {
-            var original = JsonNode.Parse(body).AsObject();
+            var original = payload ?? JsonNode.Parse(body).AsObject();
             var questions = new JsonArray();
             foreach (var (name, source) in original["questions"].AsObject())
             {
@@ -66,14 +115,14 @@ internal readonly struct DecisionBackend
                     new JsonObject { ["type"] = "input_json", ["data"] = state.DeepClone() }) });
             body = new JsonObject { ["model"] = "gpt-6-luna", ["input"] = input, ["questions"] = questions }.ToJsonString();
         }
-        var request = new HttpRequestMessage(HttpMethod.Post, UsesOpenAi
-            ? "https://api.openai.com/v1/decisions" : "https://api.typesafe.ai/v1/systemone");
+        var request = UsesOpenAi ? OpenAiRequest(HttpMethod.Post)
+            : new HttpRequestMessage(HttpMethod.Post, "https://api.typesafe.ai/v1/systemone");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Key);
         request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         return request;
     }
 
-    internal string NormalizeResponse(string text, string skipRefusalFor = null)
+    internal string NormalizeResponse(string text, string skipRefusalFor = null, string optionalQuestion = null)
     {
         if (!UsesOpenAi) return text;
         var response = JsonNode.Parse(text).AsObject();
@@ -86,6 +135,7 @@ internal readonly struct DecisionBackend
                 || answers.ContainsKey(name))
                 throw new ArgumentException("OpenAI Decisions returned an invalid answer name.");
             string type = answer["type"]?.ToString();
+            if (type == "refusal" && name == optionalQuestion) continue;
             if (type == "refusal" && name == skipRefusalFor) return null;
             answers[name] = type switch
             {
@@ -105,11 +155,15 @@ internal readonly struct DecisionBackend
 
 public static class ScriptDecision
 {
+    internal const int InputLimit = 24000;
+    internal static int PayloadSize(JsonObject args) =>
+        args.ToJsonString().Length + "\"model\":\"jev-latest\",".Length;
     public static Task<JsonObject> Judge(HttpClient http, string key, JsonObject args, CancellationToken token) =>
         Judge(http, new DecisionBackend(key), args, token);
 
     internal static async Task<JsonObject> Judge(HttpClient http, DecisionBackend backend, JsonObject args, CancellationToken token)
     {
+        if (!Config.I.AgentDecisionEnabled) return new JsonObject { ["error"] = "decision_disabled" };
         if (string.IsNullOrWhiteSpace(backend.Key)) return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = backend.Provider };
         var questions = args["questions"]?.DeepClone() as JsonObject;
         if (questions == null || questions.Count is < 1 or > 8)
@@ -125,13 +179,14 @@ public static class ScriptDecision
         }
         if (args["state"] is not JsonObject) throw new ArgumentException("state需要包含本次判断事实的对象。");
         var payload = new JsonObject { ["model"] = "jev-latest", ["state"] = args["state"].DeepClone(), ["questions"] = questions };
-        if (payload.ToJsonString().Length > 24000) throw new ArgumentException("Jev判断输入超过24000字符，请缩小场景。");
-        DiagLog.Write("[script_decision_request] " + payload.ToJsonString());
+        string serialized = payload.ToJsonString();
+        if (serialized.Length > InputLimit) throw new ArgumentException($"Jev判断输入超过{InputLimit}字符，请缩小场景。");
+        DiagLog.Write("[script_decision_request] " + serialized);
         var clock = Stopwatch.StartNew();
-        using var request = backend.Request(payload.ToJsonString());
+        using var request = backend.Request(serialized, payload);
         try
         {
-            using var response = await http.SendAsync(request, token);
+            using var response = await backend.SendAsync(http, request, token);
             if (!response.IsSuccessStatusCode)
                 return new JsonObject { ["error"] = "jev_http_error", ["provider"] = backend.Provider,
                     ["status"] = (int)response.StatusCode, ["elapsed_ms"] = clock.ElapsedMilliseconds };
@@ -168,6 +223,7 @@ public sealed class ScriptDecisionChannels
         public string Context;
         public JsonObject Questions;
         public long Started, AnswerStarted, CompletedAt, AnswerCompletedAt, Sequence;
+        public int MaxAgeMs;
         public CancellationTokenSource Lifetime = new();
         public Task<JsonObject> Pending;
         public JsonObject Input, Answer;
@@ -180,6 +236,19 @@ public sealed class ScriptDecisionChannels
     long completionVersion;
     Display latest;
     public long CompletionVersion => Interlocked.Read(ref completionVersion);
+    internal bool ChoiceRevised(string name, string question)
+    {
+        lock (gate)
+        {
+            if (!channels.TryGetValue(name, out var current) || current.Pending is not { IsCompletedSuccessfully: true } pending
+                || Stopwatch.GetElapsedTime(current.Started).TotalMilliseconds > current.MaxAgeMs) return false;
+            var prior = current.Answer?["result"]?["answers"]?[question]?["choice"]?.ToString();
+            var answer = pending.Result;
+            var next = answer?["answers"]?[question]?["choice"]?.ToString();
+            return prior != null && next != null && prior != next && answer["error"] == null
+                && current.Questions[question]?["criteria"]?[next] != null;
+        }
+    }
     internal Display Latest { get { lock (gate) return latest; } }
 
     internal void RecordExecution(string channel, long request, string outcome)
@@ -234,14 +303,32 @@ public sealed class ScriptDecisionChannels
             basis = $"Reachable target · estimated {dps} DPS after defense";
             basisZh = $"可命中目标 · 扣除防御后预计 {dps} DPS";
         }
+        else if (channel == "follow_motion")
+        {
+            description = choice == "follow" ? "Keep following" : "Try a learned move";
+            descriptionZh = choice == "follow" ? "继续跟随" : "尝试学过的移动动作";
+            basis = "Terrain, teammate distance and measured movement";
+            basisZh = "依据地形、队友距离和实测移动效果";
+        }
+        else if (channel == "learned_follow")
+        {
+            description = choice == "skill" ? "Use rail boost, then follow" : choice == "ride" ? "Ride the minecart" : "Keep following";
+            descriptionZh = choice == "skill" ? "用铁轨加速，再继续跟随" : choice == "ride" ? "坐矿车跟上队友" : "继续跟随";
+            basis = "Track ahead, teammate distance and measured boost speed";
+            basisZh = "依据前方轨道、队友距离与实测加速速度";
+        }
         else if (channel == "combat")
         {
             if (Find(state["covers"], "id", choice) is { } cover)
             {
                 description = $"Build cover · {cover["item_name"]} × {cover["cost"]}";
                 descriptionZh = $"建造掩护 · {cover["item_name"]} × {cover["cost"]}";
-                basis = $"Block threats on the {cover["side"]} side";
-                basisZh = $"遮挡 {cover["side"]} 侧的威胁";
+                (basis, basisZh) = cover["kind"]?.ToString() switch
+                {
+                    "shelter" => ("Enclose the player to recover", "围住玩家以便恢复"),
+                    "trap" => ("Enclose the selected enemy", "围住选中的敌怪"),
+                    _ => ("Build a barrier at the selected cells", "在选中的格子放置挡墙")
+                };
             }
             else if (Find(state["plans"], "id", choice) is { } plan)
             {
@@ -326,6 +413,8 @@ public sealed class ScriptDecisionChannels
 
     public JsonObject Poll(JsonObject args, Func<JsonObject, CancellationToken, Task<JsonObject>> judge)
     {
+        if (!Config.I.AgentDecisionEnabled)
+            return new JsonObject { ["status"] = "failed", ["result"] = new JsonObject { ["error"] = "decision_disabled" }, ["in_flight"] = false };
         string name = args["channel"]?.GetValue<string>();
         string context = args["context"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(name) || name.Length > 80 || string.IsNullOrWhiteSpace(context) || context.Length > 512)
@@ -338,7 +427,8 @@ public sealed class ScriptDecisionChannels
             throw new ArgumentException("interval_ms和max_age_ms需要100..30000。");
         lock (gate)
         {
-            if (channels.TryGetValue(name, out var current) && (current.Context != context || !JsonNode.DeepEquals(current.Questions, questions)))
+            if (channels.TryGetValue(name, out var current) &&
+                (current.Context != context || name != "combat" && !JsonNode.DeepEquals(current.Questions, questions)))
             { Retire(current); channels.Remove(name); current = null; }
             if (current == null)
             {
@@ -380,7 +470,9 @@ public sealed class ScriptDecisionChannels
             {
                 var request = new JsonObject { ["state"] = args["state"].DeepClone(), ["questions"] = questions.DeepClone() };
                 current.Input = (JsonObject)request["state"].DeepClone();
+                current.Questions = (JsonObject)request["questions"].DeepClone();
                 current.Started = Stopwatch.GetTimestamp(); current.Sequence = ++sequence;
+                current.MaxAgeMs = maxAge;
                 var lifetime = current.Lifetime.Token;
                 current.CompletedAt = 0;
                 current.Pending = Task.Run(async () =>

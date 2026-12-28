@@ -13,12 +13,32 @@ namespace TerraBlind
 	public static class TreasureGrab
 	{
 		enum Ph { Idle, Goto, Open, WaitOpen, Loot, Done }
-		static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public int _tx;
+		    public int _ty;
+		    public int _ax;
+		    public int _ay;
+		    public int _idx = -1;
+		    public int _frames;
+		    public int _lootFrames;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		static int _tx, _ty;        // 调用方给的格(箱子任意一格)
-		static int _ax, _ay;        // 归一后的左上角锚点
-		static int _idx = -1;       // Main.chest 下标
-		static int _frames, _lootFrames;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static ref Ph _ph => ref BotState._ph;
+
+		static ref int _tx => ref BotState._tx;
+		static ref int _ty => ref BotState._ty;        // 调用方给的格(箱子任意一格)
+		static ref int _ax => ref BotState._ax;
+		static ref int _ay => ref BotState._ay;        // 归一后的左上角锚点
+		static ref int _idx => ref BotState._idx;       // Main.chest 下标
+		static ref int _frames => ref BotState._frames;
+		static ref int _lootFrames => ref BotState._lootFrames;
 
 		// 【调用方已经走到跟前了】。远路那一段归 python 的 nav_to(它带顺路采集),这儿只兜住
 		// "到了之后被怪挤开几格"这种小位移。原来设 60*30 当【全程】超时,而宝藏常在几百格外,
@@ -28,8 +48,8 @@ namespace TerraBlind
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
 		public static (int x, int y) At => (_tx, _ty);   // 这一趟开的是哪一格,调用方记账要用
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(int tx, int ty, out string why)
 		{
@@ -38,11 +58,13 @@ namespace TerraBlind
 			if (denied != null) { why = denied["error"].ToString(); return false; }
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active) { why = "no_player"; return false; }
+			if (!WorldGen.InWorld(tx, ty, 2)) { why = "no_chest"; return false; }
+			var a = TileObjectData.TopLeft(tx, ty);
+			if (TrapConnected(a.X >= 0 ? a.X : tx, a.Y >= 0 ? a.Y : ty)) { why = "trapped_chest"; return false; }
 			_tx = tx; _ty = ty; _frames = 0; _lootFrames = 0; _idx = -1;
 			Outcome = "running"; Reason = "";
 			// 【先归一到左上角】。箱子占 2x2 而 Chest.FindChest 只认锚点,坐标是扫地形来的,
 			// 扫到右上/左下/右下都可能。不归一就报 no_chest,人走到跟前也开不了。
-			var a = TileObjectData.TopLeft(tx, ty);
 			_ax = a.X >= 0 ? a.X : tx;
 			_ay = a.Y >= 0 ? a.Y : ty;
 			DiagLog.Write($"[grab] START ({tx},{ty}) 锚点({_ax},{_ay})");
@@ -91,6 +113,33 @@ namespace TerraBlind
 			}
 		}
 
+		internal static bool TrapConnected(int x, int y)
+		{
+			if (Main.tile[x, y].TileType is Terraria.ID.TileID.FakeContainers or Terraria.ID.TileID.FakeContainers2) return true;
+			if (!WorldGen.IsChestRigged(x, y)) return false;
+			for (int i = x; i <= x + 1; i++)
+				for (int j = y; j <= y + 1; j++)
+				{
+					var tile = Main.tile[i, j];
+					if (tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire) return true;
+				}
+			return false;
+		}
+
+		static void Interact(Player p, int x, int y)
+		{
+			var state = (p.tileInteractAttempted, p.releaseUseTile, p.tileInteractionHappened, Main.mouseRightRelease);
+			try
+			{
+				p.tileInteractAttempted = p.releaseUseTile = true;
+				p.TileInteractionsCheck(x, y);
+			}
+			finally
+			{
+				(p.tileInteractAttempted, p.releaseUseTile, p.tileInteractionHappened, Main.mouseRightRelease) = state;
+			}
+		}
+
 		// 【开箱只有这一份】。/interact 那条路(LLM 直接编排动作时用)也调它。原来那边自己
 		// 抄了一遍归一/陷阱箱/锁/占用,两份判据各改各的迟早分叉。
 		// 返回 Main.chest 下标,失败返回 -1 并把原因写进 why。
@@ -99,60 +148,33 @@ namespace TerraBlind
 			why = "";
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active) { why = "no_player"; return -1; }
+			if (!WorldGen.InWorld(tx, ty, 2)) { why = "no_chest"; return -1; }
 			// 箱子占 2x2 而 Chest.FindChest 只认锚点。坐标是扫地形来的,扫到哪一格都可能
 			var a = TileObjectData.TopLeft(tx, ty);
 			int ax = a.X >= 0 ? a.X : tx, ay = a.Y >= 0 ? a.Y : ty;
-			// 陷阱箱(FakeContainers)在 Main.chest 里也有条目,直接写 Player.chest 就开了
-			// 而那条路绕过右键,引线根本不触发,是作弊。一律不开。按锚点判:它同样看 frameX
-			if (HttpServerSystem.IsFakeChestPublic(ax, ay)) { why = "trapped_chest"; return -1; }
+			if (TrapConnected(ax, ay)) { why = "trapped_chest"; return -1; }
 			if (!Reach.CanInteract(p, ax, ay)) { why = "out_of_reach"; return -1; }
+			bool remote = Main.netMode == Terraria.ID.NetmodeID.MultiplayerClient;
+			int idx = Chest.FindChest(ax, ay);
+			if (idx < 0 && !remote) { why = "no_chest"; return -1; }
+			if (idx >= 0 && p.chest == idx) return idx;
+			if (idx >= 0 && Chest.UsingChest(idx) != -1) { why = "in_use"; return -1; }
 			if (Chest.IsLocked(ax, ay))
 			{
 				var before = p.inventory.Concat(p.bank4.item).Where(item => !item.IsAir).GroupBy(item => item.type)
 					.ToDictionary(group => group.Key, group => group.Sum(item => item.stack));
-				bool attempted = p.tileInteractAttempted, released = p.releaseUseTile, mouseReleased = Main.mouseRightRelease;
-				try
-				{
-					p.tileInteractAttempted = p.releaseUseTile = true;
-					p.TileInteractionsCheck(ax, ay);
-				}
-				finally
-				{
-					p.tileInteractAttempted = attempted; p.releaseUseTile = released; Main.mouseRightRelease = mouseReleased;
-				}
+				Interact(p, ax, ay);
 				var consumed = before.Select(item => (item.Key, Count: item.Value - p.inventory.Concat(p.bank4.item)
 					.Where(current => current.type == item.Key).Sum(current => current.stack)))
 					.Where(item => item.Count > 0).ToDictionary(item => item.Key, item => item.Count);
 				DiagLog.Write($"[chest_unlock] ({ax},{ay}) native_tile_interaction=true locked_after={Chest.IsLocked(ax, ay)} consumed={System.Text.Json.JsonSerializer.Serialize(consumed)}");
 				if (Chest.IsLocked(ax, ay)) { why = "locked"; return -1; }
+				if (idx >= 0 && p.chest == idx) return idx;
 			}
-			if (Main.netMode == Terraria.ID.NetmodeID.MultiplayerClient)
-			{
-				if (Chest.IsLocked(ax, ay)) { why = "locked"; return -1; }
-				CloseChest();
-				NetMessage.SendData(Terraria.ID.MessageID.RequestChestOpen, number: ax, number2: ay);
-				why = "pending";
-				return -1;
-			}
-			// 上一个还开着就先关,否则这个开不了(vanilla 关箱就是 chest=-1 + FindRecipes)
-			if (p.chest != -1) { p.chest = -1; Recipe.FindRecipes(); }
-			int idx = Chest.FindChest(ax, ay);
-			if (idx == -1)
-			{
-				var t = Main.tile[tx, ty];
-				why = "no_chest";
-				DiagLog.Write($"[grab] ({tx},{ty}) 归一到({ax},{ay}) 仍找不到箱子 tile={(t.HasTile ? t.TileType.ToString() : "空")}");
-				return -1;
-			}
-			var ch = Main.chest[idx];
-			if (ch == null) { why = "no_chest"; return -1; }
-			// 锁和占用用 vanilla 自己的判据,别抄 frameX 范围。用箱子自己的锚点格判
-			if (Chest.IsLocked(ch.x, ch.y)) { why = "locked"; return -1; }
-			if (Chest.UsingChest(idx) != -1) { why = "in_use"; return -1; }
-			p.chest = idx; p.chestX = ax; p.chestY = ay;
-			Main.playerInventory = true;
-			Terraria.Audio.SoundEngine.PlaySound(Terraria.ID.SoundID.MenuOpen);
-			return idx;
+			Interact(p, ax, ay);
+			if (p.chest >= 0 && p.chestX == ax && p.chestY == ay) return p.chest;
+			why = remote ? "pending" : "chest_not_opened";
+			return -1;
 		}
 
 		// 箱子还剩几件。全空 = 真掏干净了,这是唯一算数的验收

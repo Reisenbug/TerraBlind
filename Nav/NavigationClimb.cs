@@ -16,8 +16,17 @@ internal static partial class NavigationGrapple
         internal bool Exiting;
     }
 
-    static ClimbRoute climb;
-    static readonly HashSet<Point> unreachableClimbAnchors = new();
+    sealed class ActorStateClimb
+    {
+        public ClimbRoute climb;
+        public readonly HashSet<Point> unreachableClimbAnchors = new();
+    }
+
+    static readonly HostedAgentState<ActorStateClimb> actorStatesClimb = new();
+    static ActorStateClimb BotStateClimb => actorStatesClimb.For(NativeAgent.TaskActor);
+
+    static ref ClimbRoute climb => ref BotStateClimb.climb;
+    static HashSet<Point> unreachableClimbAnchors => BotStateClimb.unreachableClimbAnchors;
 
     static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)> PlanClimbFromHold(
         Player player, Item item, PhysicsSimulator.State released, Point attached, PhysicsSimulator.Params physics,

@@ -14,6 +14,18 @@ static class GatherTests
 
     public static async Task Run()
     {
+        CombatDamageObservation();
+        int missing = int.MaxValue;
+        var crystalEntries = new[] { 5, 8, 10 };
+        var crystalLegs = new[,] { { 0, 20, missing }, { missing, 0, 2 }, { missing, 3, 0 } };
+        Check(Gather.RankCrystalRoutes(crystalEntries, crystalLegs, 1)[0] == 0,
+            "single crystal should use the cheapest entrance");
+        Check(Gather.RankCrystalRoutes(crystalEntries, crystalLegs, 2)[0] == 1,
+            "two crystals should use the cheaper combined route, even when the first leg costs more");
+        Check(Gather.RankCrystalRoutes(crystalEntries, crystalLegs, 3)[0] == 0,
+            "three crystals should start where all three can be reached within the directed graph");
+        Check(Gather.RankCrystalRoutes(new[] { 5, 8 }, new[,] { { 0, 0 }, { 0, 0 } }, 10)[0] == 0,
+            "distinct crystals mined from the same stand should both count when the local survey cannot meet demand");
         foreach (bool emittedFirst in new[] { false, true })
         {
             var verifiedWatch = new AgentWatch(); verifiedWatch.EnsureDefaults();
@@ -75,6 +87,14 @@ static class GatherTests
         result = await Gather.Run(Targets, 5, world, default);
         Check(result["ok"].GetValue<bool>() && world.Actions.SequenceEqual(new[] { "tile", "npc" }),
             "candidate reachability was not refreshed while other collection continued");
+        world = new World { MovingSightLosses = 1 };
+        result = await Gather.Run(Targets, 5, world, default);
+        Check(result["ok"].GetValue<bool>() && world.Actions.Count(action => action == "npc") == 2,
+            "gather did not make another approach when an enemy moved behind cover");
+        world = new World { MovingSightLosses = 3 };
+        result = await Gather.Run(Targets, 5, world, default);
+        Check(result["outcome"]?.ToString() == "combat_obstructed" && world.Actions.Count(action => action == "npc") == 2,
+            "gather kept retrying repeated sight loss");
         Console.WriteLine("PASS: unreachable sources retain evidence while executable targets continue and reachability is reobserved");
         var largeCollection = new ProbeWorld { GainEvery = 1 };
         var largeResult = await Gather.Run(new[] { new GatherTarget(10, 65, new[] { "test tile" }, Array.Empty<int>()) },
@@ -88,6 +108,7 @@ static class GatherTests
             && stalledResult["blocked_sources"].AsArray().Count == 2
             && stalledResult["last_result"]["result"]["navigation"]["reason"].ToString() == "local_oscillation",
             "gather failed to try distinct sources once or lost their navigation blockers");
+        await RouteRetry();
         var isolatedSource = new World { NavigationIsolated = true };
         var isolated = await Gather.Run(Targets, 5, isolatedSource, default);
         Check(isolatedSource.Actions.Count == 2 && isolated["outcome"].ToString() == "navigation_no_progress"
@@ -165,7 +186,7 @@ static class GatherTests
             "continuing in the next source area restarted a fulfilled target or lost retained inventory progress");
         world = new World { Drop = true };
         result = await Gather.Run(Targets, 5, world, default, new GatherArea(30, 0, 1, 1));
-        Check(world.Actions.Count == 0 && result["outcome"].ToString() == "source_unavailable",
+        Check(world.Actions.Count == 0 && world.Observations == 1 && result["outcome"].ToString() == "source_unavailable",
             "empty selected source silently fell back to a nearby rejected drop");
         Console.WriteLine("PASS: selected source area overrides default candidate priorities without fallback or false success");
 
@@ -293,6 +314,80 @@ static class GatherTests
         TempleTargets();
         WeaponSuitability();
         await PickupCapacity();
+    }
+
+    internal static async Task RouteRetry()
+    {
+        foreach (int approachCount in new[] { 1, 2 })
+        {
+            var routes = new World { FirstNavigationStalled = true, ApproachCount = approachCount };
+            var retried = await Gather.Run(new[] { Targets[0] }, 5, routes, default);
+            Check(routes.Actions.Count == approachCount
+                && retried["outcome"]?.ToString() == (approachCount == 2 ? "enough" : "navigation_no_progress")
+                && retried["blocked_sources"].AsArray().Count == 1,
+                "a failed approach hid another approach to the same source or lost the navigation failure");
+        }
+        Console.WriteLine("PASS: gather changes route strategy while retaining failed-route evidence");
+    }
+
+    static void CombatDamageObservation()
+    {
+        var player = Main.LocalPlayer;
+        string previousBehavior = AgentTools.SaveEnemyObservations();
+        var npcs = Main.npc;
+        var projectiles = Main.projectile;
+        int defense = player.statDefense;
+        float endurance = player.endurance;
+        int poisoned = Terraria.ID.BuffID.Poisoned;
+        bool poisonImmune = player.buffImmune[poisoned];
+        try
+        {
+            AgentTools.RestoreEnemyObservations("");
+            Main.npc = new[] { new NPC { active = true, type = Terraria.ID.NPCID.SpikedJungleSlime,
+                damage = 28, position = new(player.Center.X, player.Center.Y), velocity = new(3, -4) } };
+            Main.projectile = Array.Empty<Projectile>();
+            player.statDefense = 0;
+            player.endurance = 0;
+            player.buffImmune[poisoned] = false;
+            var target = AgentTools.CombatAssessment(25)["targets"][0];
+            Check(target["estimated_contact_damage"].GetValue<int>() == 28
+                && target["ranged_attack"]["estimated_player_damage"].GetValue<int>() == 26,
+                "combat assessment omitted known damage before a spike spawned");
+            var savedBehavior = AgentTools.SaveEnemyObservations();
+            AgentTools.RestoreEnemyObservations("");
+            AgentTools.RestoreEnemyObservations(savedBehavior);
+            Main.npc[0] = new NPC { active = true, type = Terraria.ID.NPCID.SpikedJungleSlime,
+                damage = 28, position = new(player.Center.X, player.Center.Y) };
+            player.statDefense = 100;
+            target = AgentTools.CombatAssessment(25)["targets"][0];
+            Check(target["contact_damage"].GetValue<int>() == 28 && target["estimated_contact_damage"].GetValue<int>() == 1
+                && target["ranged_attack"]["estimated_player_damage"].GetValue<int>() == 1
+                && target["ranged_attack"]["poison_on_hit_chance"].GetValue<float>() == .625f,
+                "strong armor did not reduce the expected damage to one or suppressed the separate poison risk");
+            var behavior = target["observed_behavior"];
+            Check(behavior["sample_ticks"].GetValue<int>() == 2 && behavior["ascent_samples"].GetValue<int>() == 1
+                && behavior["max_observed_horizontal_speed"].GetValue<float>() == 3
+                && behavior["max_observed_ascent_speed"].GetValue<float>() == 4,
+                "a replacement enemy lost observed behavior after the world summary was restored");
+            player.buffImmune[poisoned] = true;
+            Main.projectile = new[] { new Projectile { active = true, hostile = true, type = Terraria.ID.ProjectileID.JungleSpike,
+                damage = 13, Center = player.Center } };
+            var scene = AgentTools.CombatAssessment(25);
+            Check(scene["targets"][0]["ranged_attack"]["poison_on_hit_chance"].GetValue<float>() == 0
+                && scene["projectiles"][0]["estimated_player_damage"].GetValue<int>() == 1
+                && scene["projectiles"][0]["poison_on_hit_chance"].GetValue<float>() == 0,
+                "an in-flight spike disagreed with the predicted attack or ignored poison immunity");
+        }
+        finally
+        {
+            Main.npc = npcs;
+            Main.projectile = projectiles;
+            player.statDefense = defense;
+            player.endurance = endurance;
+            player.buffImmune[poisoned] = poisonImmune;
+            AgentTools.RestoreEnemyObservations(previousBehavior);
+        }
+        Console.WriteLine("COMBAT_DAMAGE_OBSERVATION_PASS unarmored=28/26 armored=1/1 includes_poison_immunity=true");
     }
 
     static void TempleTargets()
@@ -841,6 +936,8 @@ static class GatherTests
         var p = Main.LocalPlayer;
         var oldNpcs = Main.npc; var oldShots = Main.projectile; var oldWeapon = p.inventory[0];
         int oldSlot = p.selectedItem; var oldVelocity = p.velocity; bool oldDodge = AgentPermissions.Dodge;
+        var oldDamage = AgentTools.LastDamage; var oldProjectile = AgentTools.LastProjectileDamage;
+        int oldLife = p.statLife; var oldTick = Main.GameUpdateCount;
         bool hadSample = Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(77, out var oldSample);
         try
         {
@@ -867,11 +964,24 @@ static class GatherTests
             Terraria.ID.ContentSamples.ProjectilesByType[77].tileCollide = false;
             FightCoordinator.Tick(p);
             Check(p.controlUseItem, "wall-passing projectile was incorrectly blocked by line-of-sight guard");
+
+            Terraria.ID.ContentSamples.ProjectilesByType[77].tileCollide = true;
+            p.statLife = 15; Main.GameUpdateCount = 7017;
+            AgentTools.LastProjectileDamage = new JsonObject { ["kind"] = "hurt", ["tick"] = 6852L,
+                ["player_slot"] = p.whoAmI, ["damage"] = 30d, ["projectile_type"] = 77,
+                ["attacker"] = new JsonObject { ["npc_index"] = 0, ["npc_type"] = target.type, ["via"] = "projectile" } };
+            AgentTools.LastDamage = new JsonObject { ["kind"] = "hurt", ["tick"] = 6965L, ["damage"] = 29d,
+                ["attacker"] = new JsonObject { ["npc_index"] = 1, ["via"] = "contact" } };
+            Check(FightCoordinator.ProjectilePressure(p).Source == target, "contact damage erased a still-lethal shooter");
+            Main.GameUpdateCount = 7153;
+            Check(FightCoordinator.ProjectilePressure(p).Source == null, "expired projectile pressure held the route");
         }
         finally
         {
             FightCoordinator.Stop(); Main.npc = oldNpcs; Main.projectile = oldShots;
             p.inventory[0] = oldWeapon; p.selectedItem = oldSlot; p.velocity = oldVelocity;
+            p.statLife = oldLife; Main.GameUpdateCount = oldTick;
+            AgentTools.LastDamage = oldDamage; AgentTools.LastProjectileDamage = oldProjectile;
             AgentPermissions.Dodge = oldDodge; Collision.LineTest = null; p.controlUseItem = false;
             if (hadSample) Terraria.ID.ContentSamples.ProjectilesByType[77] = oldSample;
             else Terraria.ID.ContentSamples.ProjectilesByType.Remove(77);
@@ -1115,6 +1225,11 @@ static class GatherTests
             FightCoordinator.Tick(p, true);
             Check(p.controlUseItem, "attack did not resume after placement finished");
             AgentTools.ControlSession.End(ticket);
+            p.controlUseItem = false;
+            FightCoordinator.Tick(p, true, bossOwnsUse: true);
+            Check(!p.controlUseItem && !FightCoordinator.IsIdleDefending, "general defense overwrote the boss release");
+            FightCoordinator.Tick(p, true);
+            Check(p.controlUseItem, "general defense did not resume when the boss yielded item input");
             foreach (var channels in new[] { ControlChannels.Movement, ControlChannels.ItemUse, ControlChannels.All })
             {
                 Check(AgentTools.ControlSession.Begin("act", null, out long direct, channels) == null,
@@ -1293,23 +1408,27 @@ static class GatherTests
         public bool LostMiningReach, RecoverOnRetry, PickupBlocked, FullDuringAction, TypeSpaceBlocked;
         public bool FarEnemy, EnemyApproaches, FirstNavigationStalled;
         public bool NavigationIsolated;
-        public int MiningDamage, DesertDestinations;
+        public int MiningDamage, DesertDestinations, MovingSightLosses, ApproachCount;
         public CancellationTokenSource Cancel;
-        public int Stops;
+        public int Stops, Observations;
         readonly Dictionary<int, int> counts = new() { [10] = 0, [20] = 0 };
         public readonly List<string> Actions = new();
         public bool PickupDeferred;
         public Task<JsonObject> Observe(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            Observations++;
             JsonObject Candidate(int type, string kind) => new() { ["id"] = type.ToString(), ["item_type"] = type, ["kind"] = kind, ["distance"] = 2f,
                 ["who"] = kind == "npc" ? 7 : null, ["npc_type"] = kind == "npc" ? 42 : null,
                 ["x"] = type, ["y"] = 0, ["can_pickup"] = Drop && type == 10 ? JsonValue.Create(!PickupBlocked) : null,
                 ["blocked_reason"] = kind == "npc" && FarEnemy && !(EnemyApproaches && Actions.Contains("tile"))
                     ? "combat_out_of_range" : null };
+            var tile = Candidate(10, Drop ? "drop" : "tile");
+            if (ApproachCount > 0) tile["approach_id"] = Actions.Count == 0 ? "open-route" : "excavated-route";
             return Task.FromResult(new JsonObject { ["counts"] = new JsonObject { ["10"] = counts[10], ["20"] = counts[20] },
                 ["item_space"] = new JsonObject { ["10"] = !TypeSpaceBlocked, ["20"] = true },
-                ["candidates"] = Empty ? new JsonArray() : new JsonArray(Candidate(10, Drop ? "drop" : "tile"), Candidate(20, "npc")),
+                ["candidates"] = Empty || ApproachCount > 0 && Actions.Count >= ApproachCount
+                    ? new JsonArray() : new JsonArray(tile, Candidate(20, "npc")),
                 ["error"] = Dead ? "interrupted_by_death" : Ambiguous && Stops == 0 ? "ambiguous_tile_name" : null,
                 ["source_error"] = Ambiguous && Stops == 0 ? new JsonObject { ["error"] = "ambiguous_tile_name",
                     ["name_candidates"] = new JsonArray(new JsonObject { ["internal"] = "ActualTile" }) } : null });
@@ -1334,6 +1453,11 @@ static class GatherTests
             if (OutsideMiningRange) return new JsonObject { ["error"] = "collect_target_out_of_mining_range",
                 ["x"] = 10, ["y"] = 0, ["navigation"] = new JsonObject { ["done"] = true, ["status"] = "done" } };
             if (Obstructed && candidate["kind"].ToString() == "npc") return new JsonObject { ["outcome"] = "combat_obstructed", ["target_x"] = 30, ["target_y"] = 20 };
+            if (candidate["kind"].ToString() == "npc" && MovingSightLosses > 0)
+            {
+                MovingSightLosses--;
+                return new JsonObject { ["outcome"] = "combat_obstructed", ["line_lost_after_target_moved"] = true };
+            }
             if (Unsafe) return new JsonObject { ["error"] = "cannot_reach_collect_target",
                 ["navigation"] = new JsonObject { ["outcome"] = "unsafe", ["error"] = "navigation_near_trap",
                     ["trap_tiles"] = new JsonArray(new JsonObject { ["x"] = 12, ["y"] = 34 }) } };

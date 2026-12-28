@@ -1,4 +1,7 @@
 using System;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using TerraBlind;
 
 static class ControlTests
@@ -6,8 +9,170 @@ static class ControlTests
     static void Check(bool condition, string message)
     { if (!condition) throw new Exception(message); }
 
+    static void CombatBindings()
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory("tb-bind-");
+        try
+        {
+            var library = new ScriptLibrary(System.IO.Path.Combine(folder.FullName, "programs"));
+            library.Save("move", "return input;", 0);
+            string id = Guid.NewGuid().ToString("N");
+            string path = System.IO.Path.Combine(folder.CreateSubdirectory("experiments").FullName, id + ".json");
+            System.IO.File.WriteAllText(path, """
+                {"inputs":[{"frame":1,"weapon":"Example/Sword","rel_x":42,"rel_y":0,"use_tile":true,"use":false},
+                 {"frame":3,"weapon":"Example/Sword","use_tile":false,"use":false}],"sample_limit":1800,
+                 "frames":[{"frame":1,"x":100,"y":50},{"frame":45,"x":600,"y":50}],
+                 "hits":[{"frame":5,"damage":1},{"frame":45,"damage":312}],
+                 "unattributed_target_strikes":[{"frame":44,"npc":9,"damage":181}]}
+                """);
+            Check(library.BindCombat(null, 0, id, 240, "cross then strike")["recovery"] != null
+                && library.BindCombat("move", 0, id, 240, "cross then strike")["recovery"] != null,
+                "unnamed or unsaved moves should return recovery instructions");
+            Check(library.BindCombat("move", 1, id, 240, "cross then strike", travel: true)["registered"] != null, "weapon binding");
+            var correction = new JsonObject { ["mode"] = "secondary", ["provenance"] = "player", ["trait"] = "mark",
+                ["usage"] = "applies mark", ["expected_revision"] = 0 };
+            Check(library.WeaponProfile("Example/Sword", correction)["revision"].GetValue<int>() == 1, "store player teaching");
+            Check(library.WeaponProfile("Example/Sword", correction)["error"] != null, "reject stale correction");
+            correction["expected_revision"] = 1;
+            correction["usage"] = "consumes mark";
+            library.WeaponProfile("Example/Sword", correction);
+            var fresh = new ScriptLibrary(System.IO.Path.Combine(folder.FullName, "programs"));
+            var profile = fresh.WeaponProfile("Example/Sword", new());
+            Check(profile["claims"]["secondary/player/mark"].ToString() == "consumes mark"
+                && profile["trials"][0]["hits_tick_damage"][3].GetValue<int>() == 312
+                && fresh.WeaponProfile("Other/Sword", new())["claims"].AsObject().Count == 0, "correction persists independently of evidence and mod");
+            var gear = new JsonArray("Example/Hat","Example/Coat","Example/Boots","Example/Ring");
+            var trial = new JsonObject { ["observation_id"] = id, ["equipment"] = gear, ["key"] = "Example/Burst", ["frames"] = 3 };
+            var args = new JsonObject { ["name"] = "move", ["source"] = "accessory", ["equipment_slot"] = 3,
+                ["expected_revision"] = 1, ["usage"] = "burst", ["observation_id"] = id, ["cooldown_ticks"] = 60 };
+            Check(library.BindEquipment(args, (gear,trial,folder.FullName))["registered"] != null, "accessory binding");
+            args["source"] = "armor_set";
+            Check(library.BindEquipment(args, (new JsonArray("other","coat","boots"),trial,folder.FullName))["error"] != null, "changed armor");
+            Check(library.BindEquipment(args, (gear,trial,folder.FullName))["registered"] != null, "set binding");
+            var moves = library.CombatMoves();
+            Check(moves.Length == 3 && moves.Single(m => m.Travel) is { Secondary: true, Damage: 313, Hold: 2, Dx: 500 }
+                && moves.Single(m => m.Secondary).Hits.SequenceEqual(new[] {4,1,44,312})
+                && moves.Single(m => m.Secondary).UnattributedTargetStrikes.SequenceEqual(new[] {43,9,181}),
+                "unattributed strikes must stay separate from owned damage");
+            var evidence = moves.Single(m => m.Secondary).DamageEvidence();
+            Check(evidence.Contains("\"attributed_only\":313") && evidence.Contains("\"possible_extra_if_related\":181")
+                && evidence.Contains("cross then strike"), "decision receives separate damage sources and learned effect");
+            Check(!evidence.Contains("observed_immunity"), "legacy trials provide no immunity evidence");
+            var samples = new JsonArray();
+            for (int tick = 1; tick <= 21; tick++)
+                samples.Add(new JsonObject { ["frame"] = (long)tick, ["immune"] = tick is 1 or 3 or 4 or >= 7 and <= 18 or 21,
+                    ["hp"] = tick < 3 ? 100 : 90 });
+            var windows = ScriptLibrary.ImmunityWindows(samples, true, 100);
+            Check(windows.Count == 4 && windows[0]["preexisting"] != null && windows[1]["hp_loss"] != null
+                && windows[3]["still_active_at_last_sample"] != null, "distinguish existing, hurt and truncated immunity");
+            var trace = JsonNode.Parse(System.IO.File.ReadAllText(path));
+            trace["observed_immunity"] = windows;
+            trace["projectiles"] = JsonNode.Parse("""
+                [{"identity":1,"shot_id":1,"source":"weapon","projectile":"Example/Dash","first_frame":2,"last_frame":4,"path":[{"x":1,"y":1}]},
+                 {"identity":1,"shot_id":2,"source":"other_parent","projectile":"Example/Passive","first_frame":6,"last_frame":7,"path":[{"x":2,"y":1}]},
+                 {"identity":1,"shot_id":3,"source":"unknown","first_frame":8,"last_frame":9,"path":[{"x":3,"y":1}]}]
+                """);
+            trace["hits"][0]["projectile_identity"] = 1;
+            trace["hits"][1]["projectile_identity"] = 1;
+            trace["hits"][0]["shot_id"] = 1;
+            trace["hits"][1]["shot_id"] = 4;
+            trace["other_owned_hits"] = JsonNode.Parse("""[{"shot_id":2,"frame":7,"damage":83}]""");
+            System.IO.File.WriteAllText(path, trace.ToJsonString());
+            Check(library.BindCombat("move", 1, id, 240, "cross then strike")["registered"] != null, "bind immunity trial");
+            var rebound = fresh.CombatMoves().Single(m => m.Secondary);
+            var shot = rebound.Ballistics["observed_projectiles"].AsArray().Single();
+            Check(rebound.Damage == 313 && shot["projectile"].ToString() == "Example/Dash"
+                && shot["hit_damage"].AsArray().Single().GetValue<int>() == 1, "exclude unrelated shots and recycled projectile identities");
+            var immunity = rebound.Ballistics["observed_immunity"].AsArray();
+            Check(immunity.Count == 2 && immunity[0]["start"].GetValue<int>() == 6 && immunity[0]["ticks"].GetValue<int>() == 12
+                && immunity[1]["still_active_at_last_sample"] != null && rebound.DamageEvidence().Contains("observed_immunity"),
+                "decision receives press-relative observed windows without preexisting or damage-associated immunity");
+            library.Save("move", "return true;", 1);
+            Check(library.CombatMoves().Length == 0, "stale combat binding");
+        }
+        finally { folder.Delete(true); }
+    }
+
+    static async Task FishingSpot()
+    {
+        var session = new AgentControlSession(new AgentControlPolicy());
+        var player = new Terraria.Player { whoAmI = 7 };
+        player.HeldItem.fishingPole = 25;
+        Check(!session.ProtectFishingSpot(player), "holding a rod alone must not permanently disable loot");
+        Check(session.Begin("fish", null, out long cast) == null && session.ProtectFishingSpot(player),
+            "the cast should protect the fishing spot before a bobber exists");
+        session.End(cast);
+        Check(session.ProtectFishingSpot(player), "the reel-to-recast gap lost the fishing spot");
+        Check(session.Begin("nav_to", null, out long move) == null && !session.ProtectFishingSpot(player),
+            "a new explicit move should supersede the recast gap");
+        session.End(move);
+        var previous = Terraria.Main.projectile[0];
+        try
+        {
+            var line = Terraria.Main.projectile[0] = new Terraria.Projectile { active = true, bobber = true, owner = 6 };
+            Check(!session.ProtectFishingSpot(player), "another angler blocked this bot's loot");
+            line.owner = player.whoAmI;
+            Check(session.ProtectFishingSpot(player), "a deployed bobber must protect the spot while idle");
+            line.active = false;
+            Check(!session.ProtectFishingSpot(player), "an inactive line blocked loot");
+        }
+        finally { Terraria.Main.projectile[0] = previous; }
+
+        int ticks = 0, loot = 0, survival = 0;
+        string setup = ScriptLibrary.Example("safety_reactions")["code"].ToString();
+        var result = await AgentScript.Run("(function(){" + setup + "})();return tool('nav_to');", 5, (_, _) => { },
+            async (name, args, token) =>
+            {
+                switch (name)
+                {
+                    case "nav_to":
+                        for (ticks = 0; ticks < 3; ticks++)
+                            await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject
+                            {
+                                ["kind"] = "tick", ["execution"] = new JsonObject { ["tool"] = "idle" },
+                                ["opportunity_ready"] = true, ["exploration_opportunities"] = ticks == 1
+                            }, token);
+                        return "{}";
+                    case "combat_assess":
+                        return ticks < 2
+                            ? """{"player":{"hp":10,"max_hp":100,"fishing":true},"tick":21,"recent_damage":{"tick":20}}"""
+                            : """{"player":{"hp":100,"max_hp":100,"fishing":false}}""";
+                    case "get_state": survival++; return """{"inventory_slots":[]}""";
+                    case "__exploration_opportunity":
+                    case "nearby_drops": loot++; return "{}";
+                    default: return "{}";
+                }
+            }, _ => Task.CompletedTask, default);
+        Check(result["ok"].GetValue<bool>() && loot == 1 && survival == 2,
+            $"fishing should suppress both loot paths but preserve survival reactions: loot={loot}, survival={survival}, {result}");
+        Console.WriteLine("PASS: fishing spot, recast gap, manual movement, loot and survival");
+    }
+
     public static void Run()
     {
+        FishingSpot().GetAwaiter().GetResult();
+        CombatBindings();
+        ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
+        FollowSkillEvidence().GetAwaiter().GetResult();
+        CheckPendingChoice().GetAwaiter().GetResult();
+        PassingLeader();
+        LeaderRuns();
+        TeammateHandoff();
+        AgentTools.OpeningAction.Value = new JsonObject
+        {
+            ["action"] = "teleport_and_follow", ["teleported_to_player"] = true, ["handle"] = "existing-follow"
+        };
+        try
+        {
+            foreach (string mode in new[] { "teleport", "teleport_and_follow" })
+            {
+                var result = JsonNode.Parse(AgentTools.Execute("follow_teammate",
+                    new JsonObject { ["mode"] = mode }, default).GetAwaiter().GetResult());
+                Check(result["already_teleported"]?.GetValue<bool>() == true && result["original_handle"]?.ToString() == "existing-follow",
+                    "planner replayed the opening teleport");
+            }
+        }
+        finally { AgentTools.OpeningAction.Value = null; }
         var parallel = new AgentControlSession(new AgentControlPolicy());
         Check(parallel.Begin("nav_to", null, out long navTicket) == null, "navigation session failed");
         Check(parallel.Begin("fight", null, out long attackTicket) == null, "attack reserved navigation channel");
@@ -144,6 +309,28 @@ static class ControlTests
             "local mining veto blocked unrelated actions or adjacent cells");
         policy.BeginTask();
         Check(policy.CheckAt(ControlBehavior.Mining, 23, 37) == null, "local task veto leaked into new task");
+        string route = policy.DenyRouteEdits(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
+            "open terrain", (0, 0, 100, 100));
+        Check(policy.CheckAt(ControlBehavior.Placement, 23, 37)?["rule"].ToString() == route
+            && policy.CheckAt(ControlBehavior.Placement, 23, 37, survivalPlacement: true) == null
+            && policy.CheckAt(ControlBehavior.Mining, 23, 37, survivalPlacement: true)?["rule"].ToString() == route,
+            "route policy must only exempt survival placement");
+        string protectedRegion = policy.Deny(new[] { ControlBehavior.Placement }, ControlLifetime.Persistent, null,
+            "protect building", (20, 30, 10, 10));
+        Check(policy.CheckAt(ControlBehavior.Placement, 23, 37, survivalPlacement: true)?["rule"].ToString() == protectedRegion,
+            "survival placement bypassed explicit region protection");
+        Check(policy.PressurePlateDisarmForbiddenAt(23, 37), "an open route without a disarm handoff allowed mining");
+        policy.Release(route);
+        route = policy.DenyRouteEdits(new[] { ControlBehavior.Mining }, "approach treasure", (0, 0, 100, 100),
+            pressurePlateHandoff: true);
+        Check(policy.ForbiddenAt(ControlBehavior.Mining, 23, 37) && !policy.PressurePlateDisarmForbiddenAt(23, 37),
+            "an open route must allow disarming a pressure plate without allowing ordinary mining");
+        string protectedMining = policy.Deny(new[] { ControlBehavior.Mining }, ControlLifetime.Persistent, null,
+            "protect building", (20, 30, 10, 10));
+        Check(policy.PressurePlateDisarmForbiddenAt(23, 37), "disarming bypassed explicit mining restrictions");
+        policy.Release(protectedMining);
+        policy.Release(protectedRegion);
+        policy.Release(route);
         string arena = policy.Deny(new[] { ControlBehavior.Navigation, ControlBehavior.Dodge }, ControlLifetime.Task, null,
             "stay in measured arena", (20, 30, 40, 20), outside: true);
         Check(!policy.ForbiddenAt(ControlBehavior.Navigation, 20, 30)
@@ -160,6 +347,578 @@ static class ControlTests
             "confinement rejected recovery from knockback or allowed movement farther outside");
         policy.Release(arena);
         Check(policy.BoundsAllowed(ControlBehavior.Dodge, 59, 31, 1.25f, 2.625f), "released arena still restricted movement");
+        string dodgeOnly = policy.Deny(new[] { ControlBehavior.Dodge }, ControlLifetime.Task, null,
+            "allow a recovery route into the arena", (20, 30, 40, 20), outside: true);
+        Check(policy.Confinements(ControlBehavior.Dodge).Single() == (20, 30, 40, 20)
+            && !policy.Confinements(ControlBehavior.Navigation).Any()
+            && !policy.ForbiddenAt(ControlBehavior.Navigation, 61, 32),
+            "the displayed dodge boundary also blocked a return route");
+        policy.Release(dodgeOnly);
         Console.WriteLine("PASS: rejected excavation remains forbidden after handback while other terrain actions remain available");
+    }
+
+    static void TeammateHandoff()
+    {
+        var from = new Terraria.Player();
+        var to = new Terraria.Player();
+        var stack = from.inventory[15] = new Terraria.Item { type = 42, stack = 37, favorited = true };
+        Check(NativeAgent.HandOver(from, to, 15, 6) == null, "gave a favorited stack");
+        stack.favorited = false;
+        var gift = NativeAgent.OfferAt(from, 15);
+        from.inventory[15] = stack.Clone();
+        Check(NativeAgent.DeliverySlot(from, gift, 6) == -1, "substituted a lookalike");
+        from.inventory[17] = stack;
+        stack.stack = 7;
+        Check(NativeAgent.DeliverySlot(from, gift, 6) == 17, "lost moved stack after consuming some");
+        Check(NativeAgent.DeliverySlot(from, gift, 8) == -1, "lost quantity guard");
+        var split = gift with { Stack = 36, EqualShare = true };
+        stack.stack = 36;
+        Check(NativeAgent.DeliverySlot(from, split, 18) == -1, "split ignored another stack");
+        from.inventory[15] = new Terraria.Item();
+        Check(NativeAgent.DeliverySlot(from, split, 18) == 17, "lost moved equal share");
+        stack.stack = 34;
+        Check(NativeAgent.DeliverySlot(from, split, 18) == -1, "gave a stale share");
+        stack.favorited = true;
+        Check(NativeAgent.DeliverySlot(from, gift, 6) == -1, "lost favorite guard");
+        stack.favorited = false;
+        stack.stack = 37;
+        from.inventory[15] = stack;
+        from.inventory[17] = new Terraria.Item();
+        Check(NativeAgent.HandOver(from, to, 15, 38) == null, "gave more than available");
+        var clear = Terraria.Collision.Clear;
+        try
+        {
+            Terraria.Collision.Clear = false;
+            Check(NativeAgent.HandOver(from, to, 15, 6) == null, "passed items through a wall");
+        }
+        finally { Terraria.Collision.Clear = clear; }
+        var drop = NativeAgent.HandOver(from, to, 15, 6);
+        Check(drop is { active:true, stack:6 } && stack.stack == 31 && to.inventory[0].IsAir, "gift bypassed world pickup");
+        var flight = new NativeAgent.GiftFlight(drop, to);
+        Check(!flight.Finished(), "throw counted as pickup");
+        flight.Release();
+        flight.PickedUp(to, 6);
+        Check(flight.Received == 0 && NativeAgent.GiftFlight.Find(drop) == null, "credited a cancelled gift");
+        var accepted = new NativeAgent.GiftFlight(drop, to);
+        Check(flight.Finished() && NativeAgent.GiftFlight.Find(drop) == accepted, "stale flight released new gift");
+        accepted.PickedUp(to, 2);
+        Check(accepted.Received == 2 && !accepted.Finished(), "partial pickup finished gift");
+        accepted.PickedUp(to, 4);
+        Check(accepted.Finished() && accepted.Received == 6 && NativeAgent.GiftFlight.Find(drop) == null,
+            "full pickup did not release gift");
+        flight = new NativeAgent.GiftFlight(drop, to);
+        flight.PickedUp(from, 6);
+        Check(flight.Received == 0, "wrong recipient credited");
+        Terraria.Main.item[flight.Index] = new Terraria.Item();
+        Check(flight.Finished() && flight.Received == 0, "lost item credited");
+        to.ItemSpaceHandler = _ => false;
+        Check(NativeAgent.HandOver(from, to, 15, 1) == null && stack.stack == 31, "lost items in full bag");
+        var tick = Terraria.Main.GameUpdateCount;
+        var pending = new NativeAgent.Delivery(to, gift, 3, "follow");
+        try
+        {
+            Check(pending.TryToss(from, 15) == null && pending.RetryAt > tick && stack.stack == 31,
+                "full bag did not defer handoff");
+            to.ItemSpaceHandler = _ => true;
+            Check(pending.TryToss(from, 15) == null && stack.stack == 31, "retried on the same frame");
+            Terraria.Main.GameUpdateCount += 15;
+            from.selectedItem = 15;
+            from.itemTime = 1;
+            Check(pending.TryToss(from, 15) == null && pending.RetryAt > Terraria.Main.GameUpdateCount && stack.stack == 31,
+                "busy hands did not defer handoff");
+            Terraria.Main.GameUpdateCount += 15;
+            from.itemTime = 0;
+            var retried = pending.TryToss(from, 15);
+            Check(retried is { active: true, stack: 3 } && stack.stack == 28,
+                "did not toss the approved quantity after both blockers cleared");
+            Terraria.Main.item[Array.IndexOf(Terraria.Main.item, retried)] = new Terraria.Item();
+        }
+        finally { Terraria.Main.GameUpdateCount = tick; }
+    }
+
+    static void LeaderRuns()
+    {
+        var tick = Terraria.Main.GameUpdateCount;
+        var leader = new Terraria.Player { controlLeft = true };
+        AgentTools.ResetTeammateTrail();
+        void Sample(float dx)
+        {
+            Terraria.Main.GameUpdateCount++;
+            leader.position.X += dx;
+            AgentTools.ObserveTeammateTrail(leader);
+        }
+        try
+        {
+            Sample(-1);
+            Sample(-3);
+            leader.controlLeft = false;
+            leader.controlRight = true;
+            Sample(1);
+            var run = AgentTools.HorizontalRunHistory();
+            Check(run["held_ticks"].GetValue<ulong>() == 1 && run["past"][0].ToJsonString() == "[-1,2,-3]", "mixed horizontal holds across reversal");
+            Sample(300);
+            Check(AgentTools.HorizontalRunHistory()["past"].AsArray().Count == 0, "carried old travel across teleport");
+            leader.controlRight = false;
+            Sample(1);
+            Check(AgentTools.HorizontalRunHistory() == null, "coasting counted as a held input");
+            leader.controlRight = true;
+            leader.velocity.X = 3;
+            Sample(3);
+            leader.controlRight = false;
+            leader.velocity.X = 2;
+            Sample(2);
+            Check(AgentTools.ObservedBraking(3) == null, "learned from an incomplete stop");
+            leader.velocity.X = 1;
+            Sample(1);
+            leader.velocity.X = 0;
+            Sample(0);
+            Check(AgentTools.ObservedBraking(-3)["dx"].GetValue<double>() == -3 &&
+                AgentTools.ObservedBraking(2)["dx"].GetValue<double>() == 1, "incorrect mirrored or remaining braking displacement");
+            Sample(300);
+            Check(AgentTools.ObservedBraking(3) == null, "retained a stop across teleport");
+            leader.controlLeft = leader.controlUp = leader.controlJump = leader.controlHook = true;
+            Sample(-1);
+            Sample(-2);
+            var samples = AgentTools.TeammateDemonstrationState()["samples"].AsArray();
+            Check(samples.Count == 3 && samples[1][8].GetValue<int>() == (8 | 32 | 1 | 128)
+                && samples[2][0].GetValue<ulong>() == Terraria.Main.GameUpdateCount,
+                "lost simultaneous movement or latest sample during a hold");
+            leader.controlLeft = leader.controlUp = leader.controlJump = leader.controlHook = false;
+            leader.controlRight = leader.controlDown = leader.controlMount = true;
+            Sample(1);
+            samples = AgentTools.TeammateDemonstrationState()["samples"].AsArray();
+            Check(samples.Count == 3 && samples[2][8].GetValue<int>() == (16 | 64 | 256),
+                "reading a demonstration changed its history or dropped a reversal");
+        }
+        finally
+        {
+            AgentTools.ResetTeammateTrail();
+            Terraria.Main.GameUpdateCount = tick;
+        }
+    }
+
+    static async Task CheckPendingChoice()
+    {
+        var channels = new ScriptDecisionChannels();
+        var args = JsonNode.Parse("""
+            {"channel":"follow_motion","context":"lead","interval_ms":100,"state":{},
+             "questions":{"movement":{"type":"choice","criteria":{"move":"jump","follow":"walk"}}}}
+            """).AsObject();
+        var revision = new TaskCompletionSource<JsonObject>();
+        channels.Poll(args, (_, _) => Task.FromResult(JsonNode.Parse("""{"answers":{"movement":{"choice":"move"}}}""").AsObject()));
+        await Task.Delay(110);
+        var first = channels.Poll(args, (_, _) => revision.Task);
+        Check(first["status"].ToString() == "ready" && !channels.ChoiceRevised("follow_motion","movement"), "blocked on an unresolved choice");
+        revision.SetResult(JsonNode.Parse("""{"answers":{"movement":{"choice":"follow"}}}""").AsObject());
+        Check(System.Threading.SpinWait.SpinUntil(() => channels.ChoiceRevised("follow_motion","movement"), 1000), "stale movement survived a changed choice");
+        Check(channels.Poll(args, (_, _) => revision.Task)["result"]["answers"]["movement"]["choice"].ToString() == "follow"
+            && !channels.ChoiceRevised("follow_motion","movement"), "dispatch check consumed the newer answer");
+    }
+
+    static void PassingLeader()
+    {
+        var bot = new Terraria.Player();
+        var leader = new Terraria.Player { controlRight = true };
+        leader.position.X = -36;
+        leader.position.Y = -84;
+        leader.velocity.X = 2.72f;
+        leader.velocity.Y = 2.59f;
+        Check(AgentTools.CrossingOver(bot, leader), "chased the departing takeoff point");
+        leader.position.X = 1;
+        Check(!AgentTools.CrossingOver(bot, leader), "held after the leader crossed");
+        leader.position.X = -36;
+        leader.velocity.Y = 0;
+        Check(!AgentTools.CrossingOver(bot, leader), "ignored a leader on a higher ledge");
+        leader.velocity.Y = -3;
+        leader.controlRight = false;
+        leader.controlLeft = true;
+        Check(!AgentTools.CrossingOver(bot, leader), "ignored a midair reversal");
+        var expected = new JsonObject { ["id"] = leader.whoAmI, ["trace_revision"] = 2, ["dx"] = -229, ["input_x"] = -1 };
+        leader.position.X = -247;
+        Check(!AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "normal motion invalidated pursuit");
+        leader.controlLeft = false;
+        Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "launched after the leader released direction");
+        leader.controlLeft = true;
+        Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 3), "launched across a teleport");
+        leader.position.X = 1;
+        Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "launched at a leader now behind us");
+        bot.velocity.X = -3;
+        leader.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+        Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "interrupted a leader still holding direction");
+        leader.controlLeft = false;
+        Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "kept moving beyond a stopped leader");
+        leader.position.X = -247;
+        Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "abandoned an approach while still far away");
+        bot.velocity.X = -14.5f;
+        bot.runSlowdown = 0.2f;
+        leader.position.X = -436.3f;
+        expected["input_x"] = 0;
+        expected["x"] = leader.position.X;
+        var interact = Reach.InteractTest;
+        try
+        {
+            Reach.InteractTest = (_, _, _) => false;
+            Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "treated an already stationary destination as a sudden stop");
+            expected["input_x"] = -1;
+            Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "lost braking after a new stop");
+            expected["input_x"] = 0;
+            Reach.InteractTest = (_, _, _) => true;
+            Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "did not yield at the stationary destination");
+        }
+        finally { Reach.InteractTest = interact; }
+    }
+
+    static async Task FollowSkillEvidence()
+    {
+        var directory = System.IO.Directory.CreateTempSubdirectory("tb-follow-evidence-");
+        try
+        {
+            const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {ready:false};const a=tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:!(a.motion_delta?.dy < -100)};";
+            var library = new ScriptLibrary(directory.FullName);
+            library.Save("slide", code, 0, usage: "close a gap");
+            var scene = JsonNode.Parse("""
+                {"_travel":{"entry":{"vx":2,"ahead":[".."]},"variants":{"move_0":["a",{"dir":1}]},
+                  "samples":[{"entry":{"vx":2,"ahead":[".."],"gap_px":200,"direction":-1},"frames":50,"travel_px":{"dx":-100},"progress_px":82,"gap_before_px":200,"gap_after_px":160},
+                    {"entry":{"vx":2,"ahead":[".."],"gap_px":200},"frames":50,"travel_px":{"dx":-300},"progress_px":82,"gap_before_px":200,"gap_after_px":400},
+                    {"entry":{"vx":2,"ahead":["~~"],"gap_px":200},"variant":["a",{"dir":1}],"frames":50,"progress_px":5},
+                    {"entry":{"vx":2,"ahead":[".*."],"gap_px":200},"variant":["a",{"dir":1}],"frames":50,"progress_px":125,"gap_before_px":200,"gap_after_px":100},
+                    {"entry":{"vx":1,"ahead":[".."],"gap_px":200},"variant":["a",{"dir":1}],"frames":30,"progress_px":35,"gap_before_px":200,"gap_after_px":220,"hp_change":-8},
+                    {"entry":{"vx":2,"ahead":[".."],"gap_px":200,"leader_vx":3},"variant":["a",{"dir":1}],"frames":50,"progress_px":10},
+                    {"entry":{"vx":2,"ahead":[".."],"gap_px":200,"ground":false},"variant":["a",{"dir":1}],"frames":50,"progress_px":10}]}}
+                """).AsObject();
+            library.FollowExperience(scene["_travel"].AsObject());
+            var next = JsonNode.Parse("""
+                {"_travel":{"entry":{"vx":2,"ahead":[".."],"gap_px":200},"variants":{"move_1":["a",{"dir":1}],
+                   "move_0":["a",{"dir":-1}],"move_2":["b",{"dir":1}]},"samples":[]}}
+                """).AsObject();
+            var history = new ScriptLibrary(directory.FullName).FollowExperience(next["_travel"].AsObject());
+            Check(history["move_1"]["same_profile"].GetValue<bool>()
+                && history["follow"]["approach"].GetValue<double>() == 1.64
+                && history["move_1"]["approach"].GetValue<double>() == 2
+                && history["move_1"]["closing"].GetValue<double>() == 1
+                && history["follow"]["forward_px_per_tick"].GetValue<double>() == 2
+                && history["move_1"]["gain_tiles_vs_follow"] == null
+                && history["move_1"]["hp_lost"].GetValue<double>() == 8
+                && history["move_1"]["samples"].GetValue<int>() == 2
+                && history.Count == 2, "follow experience mixed terrain, variant or skill version");
+            next["_travel"]["entry"]["ahead"] = new JsonArray("~~~");
+            var wet = library.FollowExperience(next["_travel"].AsObject());
+            var similar = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..#"],"ground":true,"leader_input":1,"leader_vx":2},"variants":{},
+                "samples":[{"entry":{"ahead":["..."],"ground":true,"leader_input":1,"leader_vx":2,"direction":-1,"gap_px":160},
+                    "travel_px":{"dx":-90},"frames":30},
+                  {"entry":{"ahead":["..."],"ground":true,"leader_input":0,"leader_vx":2,"direction":1,"gap_px":160},
+                    "travel_px":{"dx":0},"frames":30}]}
+                """).AsObject())["follow"];
+            Check(similar["estimated_forward_px_per_tick"].GetValue<double>() == 3 && similar["forward_px_per_tick"] == null,
+                "approximate pace mixed in a stopped leader or claimed a terrain match");
+            var launch = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["~~~"],"leader_vx":3},"variants":{"move_0":["test",{}]},
+                 "samples":[{"variant":["test",{}],"entry":{"gap_px":120,"ahead":["..."],"leader_vx":0},"frames":12,"launch_ahead":["~~~"],"actual_move":{"dx":22}},
+                 {"variant":["test",{}],"entry":{"gap_px":120,"ahead":["~~~"],"leader_vx":3},"frames":12,"launch_ahead":["..."],"actual_move":{"dx":100}}]}
+                """).AsObject())["move_0"];
+            Check(launch["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == 22
+                && launch["nearest_move"]["dx"].GetValue<int>() == 100, "launch terrain confused with earlier pursuit context");
+            var ledge = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..######","~~######","########","########","########","########"]},"variants":{"left":["ledge",{}]},
+                 "samples":[{"variant":["ledge",{}],"entry":{"gap_px":164,"ahead":["..######","~~######"]},"frames":40,
+                    "launch_ahead":[".######","~######","#######","#######","#######","#######"],"actual_move":{"dx":-63,"frames":24},
+                    "progress_px":80,"travel_px":{"dx":-72,"dy":-75},"gap_before_px":164,"gap_after_px":188,
+                    "finish":{"gap_forward_px":-35,"leader_forward_px":-127,"leader_input":-1}},
+                   {"variant":["ledge",{}],"entry":{"gap_px":222,"ahead":["*#######","########"]},"frames":64,
+                    "launch_ahead":["..*####",".######","#######","#######","#######","#######"],"actual_move":{"dx":-290}}]}
+                """).AsObject())["left"];
+            Check(ledge["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == -63
+                && ledge["closest_launch_terrain"]["same_profile"].GetValue<bool>()
+                && ledge["closest_launch_terrain"]["trip"]["travel_px"]["dx"].GetValue<int>() == -72
+                && ledge["closest_launch_terrain"]["trip"]["total_ticks"].GetValue<int>() == 40
+                && ledge["closest_launch_terrain"]["trip"]["finish"]["gap_forward_px"].GetValue<int>() == -35
+                && ledge["closest_launch_terrain"]["trip"]["finish"]["leader_forward_px"].GetValue<int>() == -127
+                && ledge["nearest_move"]["dx"].GetValue<int>() == -290 && ledge["nearest_finish"] == null
+                && ledge["closest_launch_terrain"]["trip"]["approach"].GetValue<double>() == 2
+                && ledge["closest_launch_terrain"]["trip"]["gap_after_px"].GetValue<int>() == 188,
+                "terrain rows shifted when matching seven visible columns against eight");
+            var flat = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["........","........","########"]},"variants":{"left":["flat",{}]},
+                 "samples":[{"variant":["flat",{}],"entry":{"gap_px":180,"ahead":["........"]},"frames":52,
+                    "launch_ahead":[".......",".......","#######"],"actual_move":{"dx":-299},
+                    "launch_prediction":{"closest_launch":{"abs_error_px":6},"full_trip":{"abs_error_px":11}}},
+                   {"variant":["flat",{}],"entry":{"gap_px":180,"ahead":["........"]},"frames":31,
+                    "launch_ahead":["........","........","*#######"],"actual_move":{"dx":-160},
+                    "launch_prediction":{"demonstration":{"abs_error_px":78},"same_profile":false,"abs_error_px":94}},
+                   {"variant":["flat",{}],"entry":{"gap_px":180,"ahead":["........"]},"frames":11,
+                    "launch_ahead":["........","........","########"],"actual_move":{"dx":-120,"interrupted":true},
+                    "launch_prediction":{"closest_launch":{"abs_error_px":179}}}]}
+                """).AsObject())["left"]["closest_launch_terrain"];
+            Check(flat["motion"]["dx"].GetValue<int>() == -299
+                && flat["prior_dx_error_px"]["closest_launch"]["samples"].GetValue<int>() == 1
+                && flat["prior_dx_error_px"]["closest_launch"]["mean_abs"].GetValue<double>() == 6
+                && flat["prior_dx_error_px"]["full_trip"]["mean_abs"].GetValue<double>() == 11
+                && flat["prior_dx_error_px"]["demonstration"]["mean_abs"].GetValue<double>() == 78,
+                "one changed ledge cell outweighed a flat launch or mixed interrupted and mismatched evidence");
+            var recalled = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..."],"ground":false,"leader_vx":2},"variants":{"left":["ledge",{}]},"samples":[]}
+                """).AsObject())["left"];
+            Check(recalled["last_recorded_trip"]["finish"]["gap_forward_px"].GetValue<int>() == -35
+                && !recalled["last_recorded_trip"]["same_profile"].GetValue<bool>() && recalled["nearest_move"] == null,
+                "lost the last observed crossing when no matching terrain was available");
+            var airborne = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..."],"ground":false,"leader_vx":3},"variants":{"forward":["jump",{}],"reverse":["jump",{"back":true}]},
+                 "samples":[{"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":2},
+                   "frames":25,"travel_px":{"dx":90,"dy":-14},"launch_ahead":["..#"],"actual_move":{"dx":80,"frames":18},"gap_before_px":120,"gap_after_px":140,"hp_change":-5},
+                  {"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":0},
+                   "frames":25,"actual_move":{"dx":80},"gap_before_px":120,"gap_after_px":40}]}
+                """).AsObject());
+            Check(airborne["forward"]["after_landing"].AsArray().Count == 1
+                && airborne["forward"]["after_landing"][0]["gap_after_px"].GetValue<int>() == 140
+                && airborne["forward"]["after_landing"][0]["travel_px"]["dx"].GetValue<int>() == 90
+                && airborne["forward"]["after_landing"][0]["total_ticks"].GetValue<int>() == 25
+                && airborne["forward"]["after_landing"][0]["move_ticks"].GetValue<int>() == 18
+                && airborne["forward"]["after_landing"][0]["ahead"][0].ToString() == "..#"
+                && airborne["forward"]["closing"] == null && airborne["forward"]["closest_launch_terrain"] == null
+                && airborne["reverse"] == null, "grounded trips leaked into airborne motion or lost negative outcomes");
+            Check(!wet["follow"]["same_profile"].GetValue<bool>() && wet["move_1"]["same_profile"].GetValue<bool>()
+                && wet["follow"]["forward_px_per_tick"] == null
+                && wet["move_1"]["approach"].GetValue<double>() == 0.1, "dry approach speed attributed to a flooded route");
+            string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
+            void Learn(int dx) => library.RecordCalls(new JsonArray(new JsonObject
+            {
+                ["name"] = "slide", ["revision"] = 1, ["source_sha256"] = hash, ["elapsed_ms"] = 1L,
+                ["status"] = "returned", ["motion"] = new JsonObject { ["dx"] = dx, ["dy"] = 0,
+                    ["args"] = new JsonObject { ["key"] = dx > 0 ? "right" : "left" } }
+            }), "training");
+            Learn(-20);
+            async Task Follow(string receipt, bool success, bool overlapping = false)
+            {
+                var current = new ScriptLibrary(directory.FullName);
+                var source = "skill('learned_follow_travel',0,{instruction:'follow',remember:true,skills:"
+                    + current.LearnedFollowSkills().ToJsonString() + "});return tool('nav_to',{});";
+                int uses = 0, requests = 0;
+                var report = await AgentScript.Run(source, 5, (_, _) => { }, async (name, args, token) =>
+                {
+                    var scope = AgentScript.CurrentReactions.Value;
+                    switch (name)
+                    {
+                        case "nav_to":
+                            var tick = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
+                            if (overlapping) await scope.Dispatch(tick, token);
+                            await scope.Dispatch(tick, token);
+                            await scope.Dispatch(tick, token);
+                            return """{"done":true}""";
+                        case "get_state": return receipt == null
+                            ? """{"player":{"dead":false,"on_ground":false},"teammate":{"dx":400,"id":1}}"""
+                            : uses == 0 ? """{"snapshot_tick":12,"player":{"dead":false,"on_ground":true,"vel":{"x":2,"y":0},"pos":{"x":0,"y":0},"hp":100},"teammate":{"dx":400,"id":1}}"""
+                            : """{"snapshot_tick":32,"player":{"dead":false,"pos":{"x":38,"y":0},"hp":95},"teammate":{"dx":416,"id":1}}""";
+                        case "__follow_experience":
+                            if (args["samples"].AsArray().Count > 0)
+                            {
+                                var sample = args["samples"][0];
+                                if (receipt?.Contains("\"timeout\"") == true)
+                                    Check(sample["actual_move"]["timeout"].GetValue<bool>() && sample["actual_move"]["unmet"].ToString() == "on_ground",
+                                        "lost timeout evidence");
+                                Check(sample["frames"].GetValue<int>() == 20 && sample["progress_px"].GetValue<int>() == 38
+                                    && sample["travel_px"]["dx"].GetValue<int>() == 38
+                                    && sample["entry"]["ground"].GetValue<bool>(), "follow measurement excluded dispatch or used stale state");
+                            }
+                            return current.FollowExperience(args).ToJsonString();
+                        case "combat_assess": return """{"player":{"hp":100,"on_ground":true},"terrain":{"origin":{"x":100,"y":50},"tick":10,"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
+                        case "jev_judge":
+                            if (overlapping)
+                            {
+                                overlapping = false;
+                                return """{"status":"ready","request_id":0,"in_flight":true,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
+                            }
+                            requests++;
+                            if (requests == 2)
+                            {
+                                if (receipt?.Contains("follow_interrupted") == true)
+                                {
+                                    var prior = args["state"]["experience"]["move_0"];
+                                    Check(prior["last_leader_stop"]["motion_until_release"]["dx"].GetValue<int>() == 14
+                                        && prior["last_leader_stop"]["hp_change"].GetValue<int>() == -5
+                                        && prior["nearest_move"]["dx"].GetValue<int>() == 34
+                                        && args["state"]["last_use"]["move_0"] == null, "partial pursuit changed full motion forecasts");
+                                    return """{"status":"ready","request_id":2,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
+                                }
+                                var measured = args["state"]["last_use"]["move_0"];
+                                if (receipt?.Contains("-103") == true)
+                                {
+                                    var prior = args["state"]["experience"]["move_0"];
+                                    Check(measured["skill_check_failed"].GetValue<bool>()
+                                        && prior["nearest_move"]["skill_check_failed"].GetValue<bool>()
+                                        && prior["nearest_move"]["dx"].GetValue<int>() == 85, "lost measured travel on failed skill check");
+                                    return """{"status":"ready","request_id":2,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
+                                }
+                                Check(measured["progress_px"].GetValue<int>() == 34 && measured["gap_after_px"].GetValue<int>() == 416
+                                    && measured["hp_change"].GetValue<int>() == -5, "leader motion confused with skill progress");
+                            }
+                            return """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""";
+                        case "act":
+                            Check(scope.MeasuringMotion && args["steps"][0]["keys"][0].ToString() == "right", "unmeasured follow replay");
+                            uses++;
+                            return receipt;
+                        default: throw new Exception(name);
+                    }
+                }, _ => Task.CompletedTask, default, programs: current.Callable(),
+                    onResult: result => current.RecordCalls(result["skill_calls"].AsArray(), "follow"));
+                Check(report["ok"].GetValue<bool>() && uses == (receipt == null ? 0 : 1)
+                    && requests == (success && receipt?.Contains("motion_delta") == true ? 2 : 1), "follow skill dispatch failed: " + report);
+                var reload = new ScriptLibrary(directory.FullName);
+                var expected = success ? new[] { 34, -20 } : new[] { -20 };
+                if (success)
+                {
+                    var demonstration = reload.LearnedFollowSkills()[0]["motion"]["demonstration"];
+                    Check(demonstration?["dx"]?.GetValue<int>() == 22 && demonstration["demonstration"] == null,
+                        "replays overwrote or nested the taught movement");
+                }
+                Check(reload.LearnedFollowSkills().Select(s => s["motion"]["dx"].GetValue<int>()).SequenceEqual(expected)
+                    && reload.SavedIndex(true).Single()["motions"].AsArray().Select(m => m["dx"].GetValue<int>()).SequenceEqual(expected),
+                    "follow and quick movement diverged after replay: " + report);
+            }
+            var trained = await AgentScript.Run("return skill('slide',1,{key:'right'});", 5, (_, _) => { },
+                (name, args, token) => Task.FromResult(name == "get_state" ? """{"player":{"on_ground":true}}"""
+                    : AgentScript.CurrentReactions.Value.MeasuringMotion
+                        ? """{"outcome":"done","frames":10,"player":{"vel":[3,0]},"motion_delta":{"dx":22,"dy":0,"entry_velocity":[0,0]}}"""
+                        : "{}"), _ => Task.CompletedTask, default, programs: library.Callable(),
+                onResult: result => library.RecordCalls(result["skill_calls"].AsArray(), "training"));
+            var learned = library.LearnedFollowSkills().First()["motion"];
+            Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
+                && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
+                "ordinary skill call did not teach the follow policy: " + trained);
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "long_flight", "sprint", "revised", "parked" })
+            {
+                int tick = 0, moves = 0, polls = 0, guards = 0;
+                var skills = library.LearnedFollowSkills();
+                if (change == "land")
+                {
+                    var replay = skills[0]["motion"];
+                    replay["demonstration"] = replay.DeepClone();
+                    replay["dx"] = 357;
+                    replay["dy"] = 171;
+                }
+                var source = "skill('learned_follow_travel',0,{skills:" + skills
+                    + "});return tool('nav_to',{});";
+                var result = await AgentScript.Run(source, 5, (_, _) => { }, async (name, args, token) =>
+                {
+                    bool landed = tick >= 3;
+                    switch (name)
+                    {
+                        case "nav_to":
+                            var notice = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
+                            for (tick = 1; tick <= 3; tick++)
+                            {
+                                var update = notice.DeepClone().AsObject();
+                                if (tick == 2)
+                                {
+                                    update["motion_leader"] = new JsonObject { ["id"] = 1, ["dx"] = 400, ["input_x"] = change == "parked" ? 0 : 1 };
+                                    update["motion_unchanged_tick"] = change is "late_guard" or "long_flight" ? 9 : tick;
+                                    if (change == "revised") update["motion_revised"] = true;
+                                }
+                                await AgentScript.CurrentReactions.Value.Dispatch(update, token);
+                            }
+                            return "{}";
+                        case "get_state":
+                            if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
+                            return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { tick = change == "late_guard" ? landed ? 16 : 8 : tick, on_ground = landed, vel = new { x = 1 } },
+                                teammate = new { id = 1, dx = change == "sprint" ? 30 : landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, "parked" => 19, _ => 400 } : 400,
+                                    vy = 0, input_x = change == "parked" || landed && change is ("released" or "stopped_far") ? 0 : 1,
+                                    horizontal_run = new { held_ticks = 196, past = new[] { new[] { 1, 80 }, new[] { -1, 198 }, new[] { 1, 202 } } },
+                                    vx = change == "parked" || landed && change == "stop" ? 0 : 1,
+                                    within_follow_range = landed && change == "arrived" } });
+                        case "combat_assess":
+                            Check(tick != 2, "unchanged guard re-read terrain while awaiting landing");
+                            if (change == "land")
+                                Check(args["terrain_reach_x"].GetValue<int>() == 24 && args["terrain_radius"].GetValue<int>() == 12,
+                                    "follow map excluded the longer replay");
+                            return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed,
+                                    velocity = new { x = change == "sprint" ? 13 : 1, y = 0 }, pos = new { x = 1600, y = 800 }, size_pixels = new { width = 20 } },
+                                terrain = new { rows = new[] { "........" }, origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "long_flight" && landed ? 16 : change == "late_guard" ? landed ? 16 : 5 : tick,
+                                    trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
+                                targets = new int[0], projectiles = new int[0] });
+                        case "jev_judge":
+                            if (tick == 1 && change != "parked")
+                            {
+                                var projection = args["state"]["horizontal_estimate"]["comparison"]["move_0"]["demonstration"];
+                                if (change == "land")
+                                    Check(!args["questions"]["movement"]["criteria"]["move_0"].ToString().Contains("\"dx\":357"),
+                                        "terrain-specific replay leaked into the movement option");
+                                Check(projection["if_repeat_hold"]["samples"].GetValue<int>() == 2
+                                    && projection["if_repeat_hold"]["ticks"].GetValue<int>() == 4
+                                    && projection["if_repeat_hold"]["move"].GetValue<int>() == (change == "sprint" ? 12 : 382),
+                                    "hold forecast included a run already shorter than the current input");
+                                if (change == "sprint")
+                                {
+                                    Check(projection["now"]["follow"].GetValue<int>() == 0 && projection["now"]["gain"].GetValue<int>() == -18
+                                        && projection["if_stops"]["gain"].GetValue<int>() == -8, "follow projected past a reachable leader");
+                                }
+                                else Check(projection["now"]["move"].GetValue<int>() == 388 && projection["now"]["gain"].GetValue<int>() == 12
+                                    && projection["if_stops"]["move"].GetValue<int>() == 378, "wrong leader motion projection");
+                            }
+                            return ++polls == 1 ? """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""" : """{"status":"pending"}""";
+                        case "act":
+                            moves++;
+                            return """{"outcome":"done","motion_delta":{"dx":22,"dy":0}}""";
+                        default: throw new Exception(name);
+                    }
+                }, _ => Task.CompletedTask, default, programs: library.Callable());
+                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" or "late_guard" or "long_flight" or "sprint" ? 1 : 0)
+                    && guards == moves + 1 && (moves == 0 || polls == 1), $"deferred motion {change}: guards={guards} polls={polls} moves={moves} {result}");
+            }
+            for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
+            await Follow("""{"outcome":"done","frames":30,"motion_delta":{"dx":85,"dy":-103}}""", true);
+            Check(library.Get("slide")["runtime"][0]["recent"].AsArray().Last()["failed_motion_check"]["dx"].GetValue<int>() == 85,
+                "failed skill check erased a demonstrated direction or was counted as a successful example");
+            await Follow(null, true);
+            await Follow("""{"outcome":"timeout","unmet_condition":"on_ground","frames":12,"motion_delta":{"dx":34,"dy":0}}""", true);
+            await Follow("""{"outcome":"detour_yielded"}""", true);
+            await Follow("""{"outcome":"input_yielded_to_primary"}""", true);
+            await Follow("""{"outcome":"follow_interrupted","frames":20}""", true);
+            await Follow("""{"outcome":"follow_interrupted","frames":7,"motion_delta":{"dx":14,"dy":-10}}""", true);
+            await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);
+            await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[{"right":true}]}}""", false);
+            Learn(34);
+            await Follow("""{"outcome":"done","motion_delta":{"dx":-3,"dy":0}}""", false);
+            Learn(22);
+            await Follow("""{"outcome":"done"}""", false);
+            Learn(22);
+            await Follow("""{"outcome":"no_progress"}""", false);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    static async Task ActorStateSurvivesParallelContinuations()
+    {
+        var first = new Terraria.Player();
+        var second = new Terraria.Player();
+        var state = new HostedAgentState<AgentControlPolicy>();
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task CheckActor(Terraria.Player actor)
+        {
+            using var context = new HostedAgentContext(actor);
+            var ownPolicy = state.Current;
+            await release.Task;
+            Check(ReferenceEquals(HostedAgentContext.Actor, actor) && ReferenceEquals(state.Current, ownPolicy),
+                "async continuation lost its bot's state");
+            using (new HostedAgentContext(actor == first ? second : first))
+                Check(!ReferenceEquals(state.Current, ownPolicy), "two bots share control state");
+            Check(ReferenceEquals(state.Current, ownPolicy), "nested context did not restore the original bot");
+        }
+
+        var firstTask = CheckActor(first);
+        var secondTask = CheckActor(second);
+        Check(HostedAgentContext.Actor == null, "bot context leaked to the caller");
+        release.SetResult(true);
+        await Task.WhenAll(firstTask, secondTask);
+
+        var housing = Array.Empty<(int, int, int, int)>();
+        var firstPolicy = new AgentControlPolicy(() => housing);
+        var secondPolicy = new AgentControlPolicy(() => housing);
+        firstPolicy.Deny(new[] { ControlBehavior.Attack }, ControlLifetime.Task, null, "first bot avoids combat");
+        Check(secondPolicy.Check(ControlBehavior.Attack, ControlChannels.ItemUse) == null,
+            "first bot's control restriction leaked into the second bot");
+        housing = new[] { (10, 20, 30, 40) };
+        Check(firstPolicy.InHousing(15, 25) && secondPolicy.InHousing(15, 25),
+            "bots must use the same current map of protected houses");
     }
 }

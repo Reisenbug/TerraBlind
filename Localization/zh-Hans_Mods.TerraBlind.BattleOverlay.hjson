@@ -1,0 +1,14 @@
+Overlay: 战斗标记
+Target: 仇恨目标
+Focused: 当前仇恨 · {0}
+Evading: 正在避开
+IfUnchanged: 保持速度将命中
+Collision: 预计命中
+Charge: 冲刺
+Shots: 弹幕
+Hazards: 危险区
+Margin: 距圈边 {0} 格
+Movement: 走位
+Countdown: 倒计时
+On: 开
+Off: 关

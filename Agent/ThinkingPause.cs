@@ -18,6 +18,7 @@ public sealed class ThinkingPause : ModSystem
     static Vector2 previousPosition;
     static int uncoveredFrames, uncoveredRun, longestUncoveredRun;
     static int decisionFrames, decisionIdleFrames, decisionIdleRun, longestDecisionIdleRun;
+    static int idleBesideLeader, idlePredicting, idlePursuing;
     static long decisionIdleSince;
     static bool decisionIdleLogged;
     static long stationarySince;
@@ -25,7 +26,6 @@ public sealed class ThinkingPause : ModSystem
     static string stationaryReason;
     static bool positionKnown;
     bool manualSwitch;
-    bool dragonLensWasPaused;
     const string ExplorationPauseEvent = "exploration_paused";
     const string DragonLensPauseKey = "DragonLens/Pause";
     public static bool Frozen => frozenAt != 0;
@@ -51,7 +51,7 @@ public sealed class ThinkingPause : ModSystem
     {
         frozenAt = frozenTicks = 0;
         worldFrames = transitions = 0;
-        reason = null; manualSwitch = false; dragonLensWasPaused = false;
+        reason = null; manualSwitch = false; NativeAgent.WorldFrozen = false;
         history.Clear(); started = Stopwatch.GetTimestamp();
         uncoveredFrames = uncoveredRun = longestUncoveredRun = 0;
         decisionFrames = decisionIdleFrames = decisionIdleRun = longestDecisionIdleRun = 0;
@@ -66,7 +66,7 @@ public sealed class ThinkingPause : ModSystem
 
     public override void OnWorldUnload()
     {
-        dragonLensWasPaused = false;
+        NativeAgent.WorldFrozen = false;
         SetFrozen(null);
         DiagLog.Write("[agent_freeze_summary] " + Snapshot());
     }
@@ -83,8 +83,8 @@ public sealed class ThinkingPause : ModSystem
             pressed[DragonLensPauseKey] = false;
             paused = false;
         }
-        if (paused == dragonLensWasPaused) return;
-        dragonLensWasPaused = paused;
+        if (paused == NativeAgent.WorldFrozen) return;
+        NativeAgent.WorldFrozen = paused;
         if (!paused)
         {
             Main.NewText(Language.GetTextValue("Mods.TerraBlind.Exploration.Unpaused"), 120, 220, 180);
@@ -110,8 +110,6 @@ public sealed class ThinkingPause : ModSystem
         Mod.Logger.Info(signal);
         DiagLog.WriteEvent(signal);
         HttpServerSystem.PushEvent(ExplorationPauseEvent, signal);
-        NativeAgent.Stop();
-        if (RecedingNav.Active || ActExecutor.IsActive || FightCoordinator.IsActive) AgentTools.StopInputs();
         Main.NewText(Language.GetTextValue("Mods.TerraBlind.Exploration.Paused"), 255, 220, 120);
     }
 
@@ -124,12 +122,18 @@ public sealed class ThinkingPause : ModSystem
         }
     }
 
-    public override void PostUpdateEverything() => NativeAgent.RunAsTaskActor(ObserveFrame);
+    public override void PostUpdateEverything()
+    {
+        NativeAgent.RunForTaskActors(() =>
+        {
+            if (AgentTools.WorldFramesRequired > 0) AgentTools.WorldFramesRequired--;
+            if (NativeAgent.TaskActor == NativeAgent.DefaultHostedTarget) ObserveFrame();
+        });
+    }
 
     void ObserveFrame()
     {
         worldFrames++;
-        if (AgentTools.WorldFramesRequired > 0) AgentTools.WorldFramesRequired--;
         var player = Main.LocalPlayer;
         bool stationary = positionKnown && Vector2.DistanceSquared(previousPosition, player.position) <= .0025f;
         bool deciding = NativeAgent.AwaitingDecision && !Main.gameMenu && player.active && !player.dead && !Manual.On;
@@ -141,7 +145,20 @@ public sealed class ThinkingPause : ModSystem
         decisionIdleRun = decisionIdle ? decisionIdleRun + 1 : 0;
         if (decisionIdle) decisionIdleFrames++;
         longestDecisionIdleRun = Math.Max(longestDecisionIdleRun, decisionIdleRun);
-        if (decisionIdle && decisionIdleSince == 0) decisionIdleSince = Stopwatch.GetTimestamp();
+        if (decisionIdle)
+        {
+            if (decisionIdleSince == 0)
+            {
+                decisionIdleSince = Stopwatch.GetTimestamp();
+                idleBesideLeader = idlePredicting = idlePursuing = 0;
+            }
+            if (LegacyNativePrediction.HoldingAnchor) idlePredicting++;
+            else if (AgentTools.FollowingHuman && AgentTools.FollowTarget() is { } point)
+            {
+                if (Reach.CanInteract(player, point.X, point.Y)) idleBesideLeader++;
+                else idlePursuing++;
+            }
+        }
         if (decisionIdle && !decisionIdleLogged && Stopwatch.GetElapsedTime(decisionIdleSince).TotalMilliseconds > 1000)
         {
             decisionIdleLogged = true;
@@ -154,6 +171,7 @@ public sealed class ThinkingPause : ModSystem
         {
             if (decisionIdleLogged)
                 DiagLog.Write($"[agent_decision_idle_end] tick={Main.GameUpdateCount} elapsed_ms={Stopwatch.GetElapsedTime(decisionIdleSince).TotalMilliseconds:0}" +
+                    $" beside_leader_ticks={idleBesideLeader} predicting_ticks={idlePredicting} pursuing_ticks={idlePursuing}" +
                     $" moved={decisionMoving} owner={AgentTools.ControlSession.Tool} status={NativeAgent.Status}");
             decisionIdleSince = 0;
             decisionIdleLogged = false;

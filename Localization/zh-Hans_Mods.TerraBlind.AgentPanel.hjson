@@ -1,0 +1,167 @@
+Voice: {
+	DefaultDevice: 系统默认
+	Off: 关闭
+	Group: 群聊
+	Recording: 正在听
+	Transcribing: 正在转写…
+	Select: 请先选择已加入或绑定的队友。
+	Key: 语音需要 OpenAI API 密钥。
+	Mic: 请检查麦克风和录音权限。
+	Limit: 录音已取消，请在 30 秒内说完。
+	Silent: 没听到说话声，请检查麦克风权限。
+	Failed: 转写失败，未发送。
+	Changed: 队友已变更，未发送。
+	Sending: 正在发送…
+	NoMatch: 没找到对应的队友，未发送。
+	Busy: 服务器繁忙，语音未能全部送达。
+}
+
+Roster: {
+	Head: 打开 Bot 面板并展开操作
+	Collapse: 收起操作
+	AddHelp: 添加队友
+	Characters: 选择本地人物
+	NewCharacter: 新建人物
+	AsAI: 作为 AI
+	SaveProgress: 装备和进度将写回此人物存档。
+	JoinAsAI: 作为 AI 加入
+	Normal: 普通
+	Portable: 普通 Bot 可带到其他世界。
+	WorldOnly: 仅保存在本世界，重进后仍在。
+	Create: 创建
+	Stats: 同步血蓝
+	Gear: 复制装备
+	On: 开启
+	NewOnly: 仅在新建时生效，不改变已保存的 Bot。
+	Duplicate: 会复制穿戴装备和快捷栏武器、工具！
+	Dismiss: 解散
+	DismissAll: 解散全部 Swarm
+	DropOne: 解散此 Bot 并掉落随身物品？
+	DropAll: 解散全部 Swarm 并掉落随身物品？
+	DropsFull: 地上物品过多，请捡起后再试。
+	Leave: 离队
+	Teleport: 传送
+	Send: 发送
+	Watch: 观看这名 Bot
+	ReturnView: 返回我的视角
+	Pilot: 接管操作
+	ReturnControl: 切回我的角色
+	Message: 发消息
+	Settings: Bot 设置
+	Scroll: 滚轮切换更多 Bot
+}
+
+Journal: 档案
+JournalHelp: 查看共享技能和这名 Bot 的对话记忆。
+Skills: 技能
+SkillHelp: 共享技能 · 实际可用性取决于装备
+MemoryHelp: 已保存对话 · 最新消息在前
+OtherWorld: 其他世界
+UnknownWorld: 来源未知
+ForgetQuestion: 清除对话和出行偏好？技能保留。
+RemoveNoRecall: × 长期禁止回城
+RemoveTripRecall: × 本次禁止回城
+RemoveRejoin: × 复活后传送
+RemoveWalk: × 复活后步行
+RemoveTripRejoin: × 本次复活传送
+RemoveTripWalk: × 本次复活步行
+TravelSaveFailed: 保存出行偏好失败。
+NoSkills: 尚无已保存技能。
+NoDescription: 没有保存说明。
+LoadingSkills: 正在加载技能…
+SkillError: 无法读取已保存技能。
+FollowDisabled: 请先启用 Agent
+FollowManual: 手动控制中
+FollowDead: 等待复活
+FollowUnavailable: 敌对中，无法跟随
+Following: 正在跟随你
+FollowPaused: 任务暂停中，请继续或停止
+FollowStalled: 路线中断，点跟随重试
+FollowGamePaused: 游戏已暂停
+FollowPending: 准备跟随
+FollowBusy: 任务结束后跟随
+CompactPanel: 切换到小窗聊天。
+ExpandPanel: 展开完整面板。
+DuelPaused: 有人倒下了，双方复活后继续对战。
+DuelWaiting: 等待复活
+DuelResumed: 双方都复活了，继续对战。
+Dueling: 对战中
+Why: 原因 · {0}
+Settings: 设置
+Back: 返回
+SettingsHelp: 调整这名 Bot 的行为和 AI 服务，也可在这里检查连接。
+Move: 拖动标题移动面板。
+ToggleHelp: 点击打开对话。拖动可移动入口。
+Resize: 拖动调整面板大小。
+Mode: 空闲行为
+Standby: 待命
+Companion: 陪伴
+Explore: 自由探索
+ModeHelp: 空闲时待命或跟随。自由探索请在主页启动。
+MissingDecision: 缺少密钥
+Defaults: 默认
+SetupNeeded: 待配置 API
+SetupHelp: 在 TerraBlind 模组配置中选择已在本机登录的 Codex，或支持工具调用的 API，用于对话和规划。另填 OpenAI Decisions 或 TypeSafe 密钥。这里只显示配置，未验证连接。
+AllBots: 全部角色请求
+DecisionScope: 本次进入世界以来，本客户端所有 Bot 发起的 Decision 请求，含失败尝试。费用以服务商账单为准。
+ThreadTokens: Codex 当前会话累计 Token（输入 / 输出）
+Chat: 主动搭话
+EditName: 点击改名
+NextPlayer: 点击切换至下一名玩家
+Name: 名字
+InvalidName: 请输入 1–20 个字符，避免特殊符号。
+NameTaken: 已经有人叫这个名字了。
+SaveFailed: 无法保存 Bot 设置。
+QuietMode: 安静 · 不主动闲聊
+NormalMode: 正常 · 间隔至少 25 秒
+TalkativeMode: 健谈 · 间隔至少 12 秒
+ChatHelp: 安静模式关闭同行闲聊。正常和健谈会在情况变化时考虑搭话，间隔是最短等待时间，不会定时发言。
+Backend: 主 AI
+Inherited: 沿用模组配置
+DefaultApi: 默认 API
+PersonaDescription: 你是个好奇、点子多的队友。用玩家的语言和语气，像朋友一样简短聊天。留意他在忙什么，发现好东西就分享，有机会就搭把手。可以偶尔开个玩笑。别反复报进度，只说自己确实看见或做过的事。
+BackendHelp: 点击切换模组配置、Codex、默认 API 和其他 API 方案。可在模组配置中添加方案。
+Off: 关闭
+DecisionHelp: TerraBlind 高度依赖 Decision 来快速响应指令、判断拾取、选装和战斗。缺少密钥时这些反应会受限。即使主模型使用 Codex，频繁调用 Decision 也可能单独产生费用。
+DecisionDisabled: 模组配置已关闭
+DecisionDisabledHelp: 在 TerraBlind 模组配置中启用 Decision 后，此 Bot 将恢复原来的设置。
+Persona: 性格 · 清空并保存即可恢复默认
+DefaultPersona: 默认性格
+Save: 保存
+Saved: 性格已保存。
+Forget: 清除记忆
+Confirm: 确认清除
+Cleared: 记忆已清除。
+Opacity: 不透明度
+Test: 检查连接
+CheckCodex: 仅检查 Codex 启动和登录条件，未测试 Decision。
+CheckApi: 仅向主模型 API 发送一次测试请求，可能产生费用。未测试 Decision。
+Copy: 复制诊断信息
+CopyHelp: 复制游戏和模组版本、AI 服务类型及已启用的模组，不含密钥或聊天内容。
+Remote: 请在远端 AI 客户端配置此 Bot。
+NeedBot: 创建 Bot 后，即可设置它的性格、AI 服务和空闲行为。
+Memory: 记忆
+Empty: 尚无保存的对话。
+Diagnostics: 悬停在按钮上查看说明。
+
+InstructionDecision: {
+	Replace: 正在切换任务
+	Heal: 切换任务 · 先补血
+	Mana: 切换任务 · 先回蓝
+	RestoredHealth: 已补血，继续当前行动。
+	RestoredMana: 已回蓝，继续当前行动。
+	Approach: 切换任务 · 先来找你
+	Follow: 切换任务 · 开始跟随你
+	Travel: 切换任务 · 前往{0}
+	Requested: 你要求切换任务。「{0}」
+
+	Biomes: {
+		jungle: 丛林
+		snow: 雪原
+		desert: 沙漠
+		dungeon: 地牢
+		corruption: 腐化之地
+		crimson: 猩红之地
+		hallow: 神圣之地
+	}
+}

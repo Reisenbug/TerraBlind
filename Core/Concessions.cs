@@ -24,7 +24,17 @@ namespace TerraBlind
 		// 【动了就必须还回去】。它是全局的,规划器的判据也读它,留着不还会让整个寻路以为
 		// 手能伸 30 格。开关成对出现在 WofPrep:BackToGuide 开,Patch 收尾关
 		public const int LongArm = 30;
-		static int _savedRangeX = -1, _savedRangeY = -1;
+		sealed class ActorState
+		{
+		    public int _savedRangeX = -1;
+		    public int _savedRangeY = -1;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static ref int _savedRangeX => ref BotState._savedRangeX;
+		static ref int _savedRangeY => ref BotState._savedRangeY;
 		public static bool LongArmOn => _savedRangeX >= 0;
 		public static void LongArmBegin()
 		{

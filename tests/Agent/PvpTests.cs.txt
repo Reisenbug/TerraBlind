@@ -7,14 +7,78 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using TerraBlind;
+using TerraBlind.JevariaCombat;
 using Game = Terraria.Main;
 
 static class PvpTests
 {
+    public static Microsoft.Xna.Framework.Rectangle GetItemDrawFrame(this Terraria.Player player, int type)
+    {
+        var item = player.inventory.First(i => i.type == type);
+        return new(0, 0, item.width, item.height);
+    }
+
+    public static float GetAdjustedItemScale(this Terraria.Player player, Terraria.Item item) => item.scale;
+
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+
+    static void CheckRangeTrades()
+    {
+        var history = new PvpHistory();
+        var me = new Terraria.Player { whoAmI = 5 };
+        var rival = new Terraria.Player { whoAmI = 6 };
+        var tick = Game.GameUpdateCount;
+        void Stay(int tiles)
+        {
+            rival.position.X = tiles * 16;
+            for (int i = 0; i < 90; i++) { Game.GameUpdateCount++; history.Record(me, rival, true); }
+        }
+        try
+        {
+            history.BeginRound(me, rival, 1, false);
+            Stay(75);
+            var bullet = new Terraria.Projectile { owner = 6, whoAmI = 3, identity = 41, type = 14, damage = 20 };
+            PvpHistory.ObserveShot("spawn", bullet);
+            Stay(12);
+            PvpHistory.ObserveHit(me, 6, 3, 14, 41, 25);
+            Check(history.PressureUntil > Game.GameUpdateCount, "confirmed incoming gunfire did not register");
+            PvpHistory.ObserveHit(me, 6, 3, 14, 40, 999);
+            for (int i = 0; i < 3; i++) PvpHistory.ObserveHit(rival, 5, -1, 0, -1, 20);
+            history.EndRound();
+            history.BeginRound(me, rival, 2, true);
+            Check(history.PressureUntil == 0, "fire pressure leaked into a rematch");
+            Stay(75);
+            var report = history.RangeReport();
+            Check(report?["trend"]?.ToString() == "close" && report["net_hp_s"].GetValue<float>() is < 0 and > -6,
+                "delayed hits must follow the firing range and reject stale identities across rematches");
+            rival.HeldItem.type = 99;
+            Check(history.RangeReport() == null, "weapon change inherited old spacing");
+            rival.HeldItem.type = 0;
+            for (int i = 0; i < 10; i++) PvpHistory.ObserveHit(rival, 5, -1, 0, -1, 30);
+            Stay(12);
+            Check(history.RangeReport()?["trend"]?.ToString() == "open", "spacing did not reverse with trade results");
+            history.EndRound();
+            history.BeginRound(me, new Terraria.Player { whoAmI = 6 }, 3, true);
+            Check(history.RangeReport() == null, "replacement opponent inherited old observations");
+            history.EndRound();
+            history.BeginRound(me, rival, 4, false);
+            Stay(75);
+            for (int i = 0; i < 4; i++) PvpHistory.ObserveHit(me, 6, -1, 0, -1, 20);
+            Stay(12);
+            for (int i = 0; i < 2; i++) PvpHistory.ObserveHit(me, 6, -1, 0, -1, 15);
+            Stay(75);
+            Check(history.RangeReport()?["trend"]?.ToString() == "uncertain", "least losing range was promoted to a goal");
+        }
+        finally { history.EndRound(); Game.GameUpdateCount = tick; }
+        Console.WriteLine("PASS: PvP launch distance, rematches, changed weapons, reversed trades and replacement opponents");
+    }
 
     public static async Task Run()
     {
+        await CheckExchangeMemory();
+        CheckAttackModes();
+        CheckRangeTrades();
+        CheckCombatContactForecast();
         var origin = new Vector2(0, 0);
         var target = new Vector2(300, 0);
         var straight = PvpTactics.Aim(origin, target, Vector2.Zero, 10, 0, (_, _) => true);
@@ -47,6 +111,36 @@ static class PvpTests
         Check(selected.Move == "retreat" && selected.WeaponMode == "ranged" && handler.Request["state"]["strategy"].ToString() == "保持距离", "strategy or weapon judgment missing");
         Check(handler.Request["state"]["plans"].AsObject().All(pair => pair.Value["move"].ToString() is "hold" or "retreat"),
             "blocked choices were offered to Jev");
+        scene["cover_option"] = new JsonObject();
+        scene["breach_option"] = new JsonObject();
+        var retreat = await PvpTactics.Choose(http, "fake-key", scene, default);
+        var plans = handler.Request["state"]["plans"].AsObject();
+        Check(retreat.Move == "retreat" && !retreat.Cover && !retreat.Breach
+            && plans.Any(p => p.Value["place_cover"].GetValue<bool>())
+            && plans.Any(p => p.Value["mine_block"].GetValue<bool>()), "terrain actions displaced ordinary combat");
+        scene.Remove("cover_option");
+        handler.Choice = handler.Mode = "";
+        var breach = await PvpTactics.Choose(http, "fake-key", scene, default);
+        Check(breach.Breach && !breach.Fire && !breach.Cover, "mining plan decoded as attack or placement");
+        scene.Remove("breach_option");
+        scene["placement_options"] = new JsonObject { ["place_0"] = new JsonObject { ["move"] = "retreat",
+            ["blocks"] = 2, ["material"] = "Wood", ["x"] = 12, ["top"] = 50, ["incoming_frames"] = 22 } };
+        handler.Choice = "retreat";
+        var placing = await PvpTactics.Choose(http, "fake-key", scene, default);
+        Check(placing.Placement == "place_0" && placing.Move == "retreat" && !placing.Fire,
+            "placement plan lost its movement or became an attack");
+        scene.Remove("placement_options");
+        handler.Choice = "retreat"; handler.Mode = "ranged";
+        scene["technique_question"] = new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject
+            { ["move0"] = "learned input", ["hold"] = "no input" } };
+        handler.Technique = "move0";
+        var learned = await PvpTactics.Choose(http, "fake-key", scene, default);
+        Check(learned.Technique == "move0" && handler.Request["questions"]["technique"] != null,
+            "learned technique was not passed through the joint decision");
+        handler.Technique = "missing";
+        Check((await PvpTactics.Choose(http, "fake-key", scene, default)).Technique == "hold", "invalid input became normal fire");
+        scene.Remove("technique_question");
+        handler.Technique = null;
         handler.Choice = "approach";
         try { await PvpTactics.Choose(http, "fake-key", scene, default); throw new Exception("unlisted move accepted"); }
         catch (InvalidOperationException) { }
@@ -69,6 +163,8 @@ static class PvpTests
         for (int x = 0; x < 100; x++) Game.tile[x, 27] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
         self.HasAmmunition = true;
         bool Start(Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose) => PvpDuel.Start(1, 30, 0, 120, "拉扯", out _, choose);
+        NativeAgent native = null;
+        using var nativeCancel = new CancellationTokenSource();
         try
         {
             Check(Start((_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "duel failed to start");
@@ -156,6 +252,56 @@ static class PvpTests
             Check(observed["weapon_modes"]["melee"]["can_attack_now"].GetValue<bool>(), "in-range melee was not offered as attackable");
             PvpDuel.Stop(); self.ExtraJump = false;
             other.position = self.position + new Vector2(400, 0);
+            self.inventory[0].useTime = 20;
+            self.inventory[1].useTime = 15;
+            self.inventory[1].damage = 27;
+            self.inventory[1].width = self.inventory[1].height = 70;
+            self.selectedItem = 0;
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (_, _) =>
+                Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "free duel failed to start");
+            PvpDuel.Tick(self);
+            self.grapCount = 1;
+            self.controlJump = self.releaseJump = false;
+            PvpDuel.Tick(self);
+            Check(self.controlJump && self.releaseJump, "late grapple blocked a new movement intent");
+            self.grapCount = 0;
+            other.position = self.position + new Vector2(74, -83);
+            self.velocity = new Microsoft.Xna.Framework.Vector2(7, 0);
+            self.itemAnimation = 1;
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 0 && !self.controlUseItem, "automatic fire did not yield the last animation tick for a contact swap");
+            self.itemAnimation = 0;
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 1 && self.controlUseItem && !self.controlJump, "missed upward swing on approach");
+            self.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+            other.position = self.position + new Vector2(20, 83);
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 0 && self.controlUseItem, "invented downward contact outside swing");
+            var gun = self.inventory[0];
+            var blade = self.inventory[1];
+            gun.useTime = 4; gun.useAnimation = 38; gun.reuseDelay = 14; gun.damage = 25;
+            blade.useTime = blade.useAnimation = 36; blade.damage = 46; blade.scale = 1.1f;
+            other.position = self.position + new Vector2(69, 81);
+            other.velocity = new(-1.54f, -3.6f);
+            self.itemTime = self.itemAnimation = 1;
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 0 && !self.controlUseItem, "started another burst just before crossing into blade reach");
+            self.itemTime = self.itemAnimation = 0;
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 1 && !self.controlUseItem, "failed to ready the blade or swung before reaching the target");
+            other.position = self.position + new Vector2(58, 56);
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 1 && self.controlUseItem, "contact failed to interrupt repeated ranged decisions");
+            other.position = self.position + new Vector2(69, 81);
+            other.velocity = new(1.54f, 3.6f);
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 0 && self.controlUseItem, "held the blade while the opponent was pulling away");
+            other.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+            gun.useTime = 20; gun.useAnimation = gun.reuseDelay = 0; gun.damage = 20;
+            blade.useTime = 15; blade.useAnimation = 0; blade.damage = 27; blade.scale = 1;
+            Console.WriteLine("PASS: PvP burst recovery yields to a closing blade and resumes ranged fire on separation");
+            PvpDuel.Stop();
+            other.position = self.position + new Vector2(400, 0);
             Check(Start((state, _) => { observed = state; return Task.FromResult(new PvpTactics.Decision("m1",
                 state["weapon_modes"]["melee"]["can_attack_now"].GetValue<bool>() ? "melee" : "ranged")); }), "adaptive weapon duel failed");
             PvpDuel.Tick(self); PvpDuel.Tick(self);
@@ -207,8 +353,8 @@ static class PvpTests
             for (int tick = 0; tick < 2000; tick++) PvpDuel.Tick(self);
             Check(PvpDuel.Active && PvpDuel.Outcome == "waiting_for_respawn" && !self.controlUseItem && !self.controlRight,
                 "death cancelled the duel, consumed its budget, or left controls pressed");
-            var native = new NativeAgent();
-            using var nativeCancel = new CancellationTokenSource();
+            native = new NativeAgent();
+            native.Load();
             typeof(NativeAgent).GetField("_running", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 .SetValue(native, new TaskCompletionSource<bool>().Task);
             typeof(NativeAgent).GetField("_cancel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
@@ -241,6 +387,17 @@ static class PvpTests
             Check(Start((_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "stop while dead duel failed");
             self.dead = true; PvpDuel.Tick(self); AgentTools.Stop(); self.dead = false;
             Check(!PvpDuel.Active, "manual stop failed while waiting for respawn");
+            Check(PvpDuel.Start(1, null, 0, 120, "", out _,
+                (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "single round failed");
+            for (int tick = 0; tick < 1802; tick++) PvpDuel.Tick(self);
+            Check(PvpDuel.Active && PvpDuel.Report()["single_round"].GetValue<bool>()
+                && PvpDuel.Report()["remaining_active_frames"] == null, "single round timed out");
+            other.dead = true; PvpDuel.Tick(self); other.dead = false;
+            Check(!PvpDuel.Active && PvpDuel.Outcome == "win" && !self.controlUseItem, "single round did not end on death");
+            Check(PvpDuel.Start(1, 1, 0, 120, "", out _,
+                (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "timed round failed");
+            for (int tick = 0; tick < 61; tick++) PvpDuel.Tick(self);
+            Check(!PvpDuel.Active && PvpDuel.Outcome == "duration_complete", "timed round ignored duration");
             Check(PvpDuel.Start(1, 1, 0, 120, "直到喊停", out _,
                 (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged")), untilStopped: true), "unlimited duel failed");
             for (int tick = 0; tick < 120; tick++) PvpDuel.Tick(self);
@@ -274,6 +431,7 @@ static class PvpTests
         }
         finally
         {
+            native?.Unload();
             PvpDuel.Stop(); AgentPermissions.Reset(); Terraria.Collision.Clear = true;
             Game.projectile[0].active = Game.projectile[1].active = false;
             Game.netMode = Terraria.ID.NetmodeID.SinglePlayer; Config.I.AiClient = false;
@@ -281,13 +439,449 @@ static class PvpTests
         Console.WriteLine("PASS: production duel revalidates displacement, dispatches without a 24-frame delay, retains valid movement, switches weapons and cancels stale instructions; movement adapter stubbed");
         Console.WriteLine("PASS: external action leases preserve tool input and activity budget, resume once and reject old-session cleanup");
         CheckCoverFight();
+        CheckScreenedOpponent();
         await CheckLoadoutAdvice();
+    }
+
+    static void CheckScreenedOpponent()
+    {
+        var self = new Terraria.Player { whoAmI = 5, position = new(200, 400) };
+        var target = new Terraria.Player { whoAmI = 6, position = new(400, 400) };
+        var history = new PvpHistory();
+        var saved = Game.projectile[3];
+        int y = (int)(target.Center.Y / 16);
+        var wall = Game.tile[24, y];
+        var platform = Game.tile[25, y];
+        bool top = Game.tileSolidTop[19];
+        try
+        {
+            Game.tileSolidTop[19] = true;
+            Game.tile[25, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 19, Slope = 1 };
+            Check(PvpTerrain.TargetScreen(self, target) == null, "a platform alone was treated as a wall");
+            Game.tile[24, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Check(PvpTerrain.TargetScreen(self, target) is { X: 24, SlopedPlatform: true }, "missed sloped firing slit");
+            history.BeginRound(self, target, 1, false);
+            var bullet = Game.projectile[3] = new Terraria.Projectile { active = true, whoAmI = 3, owner = 6,
+                type = 14, identity = 42, tileCollide = true, damage = 25, Center = target.Center };
+            PvpHistory.ObserveShot("spawn", bullet);
+            bullet.Center = new(380, target.Center.Y);
+            history.Record(self, target, false);
+            PvpHistory.ObserveHit(self, 6, 3, 14, 41, 25);
+            Check(history.IncomingSlit(self, target) == null, "wrong projectile confirmed a one-way wall");
+            PvpHistory.ObserveHit(self, 6, 3, 14, 42, 25);
+            Check(history.IncomingSlit(self, target) is { X: 24, Direction: -1 }, "missed confirmed incoming fire through slope");
+            Check(history.IncomingSlit(target, self) == null, "danger side did not change after swapping");
+            Game.tile[24, y] = default;
+            Check(history.IncomingSlit(self, target) == null, "demolished wall retained incoming fire evidence");
+            var rules = new PvpDirective("");
+            Check(!rules.AllowsTerrain(false, 24, y), "mining enabled by default");
+            rules.Update(new JsonObject { ["constraints"] = new JsonObject { ["allow_mining"] = true } }, true);
+            Check(!rules.HasInstructions && rules.AllowsTerrain(false, 24, y), "terrain grant disabled free movement");
+            Console.WriteLine("PASS: PvP firing slit detection and terrain permissions");
+        }
+        finally
+        {
+            history.EndRound();
+            Game.projectile[3] = saved;
+            Game.tile[24, y] = wall; Game.tile[25, y] = platform; Game.tileSolidTop[19] = top;
+        }
+    }
+
+    static void CheckCombatContactForecast()
+    {
+        CheckDashExit();
+        var zero = Microsoft.Xna.Framework.Vector2.Zero;
+        var orders = new BattleOrders();
+        int late = orders.Next();
+        Check(orders.Apply(orders.Next(), "lower", "下来一点", zero, 10) &&
+            !orders.Apply(late, "higher", "升高", zero, 10) &&
+            orders.Altitude(-20, 19) == 8 && orders.Altitude(4, 20) == 8 &&
+            orders.Guidance(new(0, 4), 20).Contains("DOWN") && orders.Guidance(new(0, 8), 21) == null &&
+            orders.Guidance(zero, 22) == null, "a nudge uses the original altitude once and ignores late replies");
+        orders.Apply(orders.Next(), "higher", "up", zero, 100);
+        Check(orders.Guidance(zero, 101).Contains("UP") && orders.Guidance(zero, 460) == null,
+            "a blocked adjustment expires");
+        orders.Apply(orders.Next(), "near", "stay close to me", zero, 500);
+        Check(orders.CloseIn(true) && orders.CloseIn(false) &&
+            orders.Guidance(zero, 3000).Contains("stay close") && new BattleOrders().Guidance(zero, 3000) == null,
+            "combat guidance belongs to just one actor and encounter");
+        orders.Apply(orders.Next(), "lure", "bring it over", zero, 3000);
+        Check(orders.CloseIn(true) && !orders.CloseIn(false), "luring must respond to aggro changes");
+        orders.Apply(orders.Next(), "clear", "cancel", zero, 3001);
+        Check(orders.Guidance(zero, 3002) == null && !orders.CloseIn(true), "cancel current positioning guidance");
+        var ray = new BeamSweep(zero, zero, new(1, 0), MathF.PI / 120, 1200, 10);
+        Check(ShotMotion.PerTick(new(16.02f, 0), 4, new(16.01f, 0)).X == 16.02f &&
+            ShotMotion.PerTick(new(16, 0), 4, new(64, 0)).X == 64 &&
+            ShotMotion.PerTick(new(16, 0), 4, new(-16, 0)).X == 64,
+            "sub-updates must account for actual displacement without slowing conventional projectiles");
+        Check(ray.Contact(new(500, 500), zero, new(20, 40), 36) is 29 or 30 &&
+            ray.Contact(new(-500, -500), zero, new(20, 40), 36) == -1 &&
+            ray.Contact(new(1000, 1000), zero, new(20, 40), 36) == -1,
+            "swept collision must account for angular motion, origin and finite beam length");
+        Check(ray.Gap(new(500, 29), new(20, 40), 0) < 0 && ray.Gap(new(500, 32), new(20, 40), 0) > 0 &&
+            ray.Contact(new(500, 500), zero, new(20, 40), 36, Enumerable.Repeat(new Microsoft.Xna.Framework.Vector2(200, 600), 36).ToArray()) < 0,
+            "beam clearance ignored actor size or the simulated escape path");
+        var origin = new Microsoft.Xna.Framework.Vector2(122000, 23000);
+        var points = Enumerable.Range(0, 24).Select(i => origin + 700 *
+            new Microsoft.Xna.Framework.Vector2(MathF.Cos(i * MathF.Tau / 24), MathF.Sin(i * MathF.Tau / 24))).ToList();
+        Check(RingTrack.Fit(points) is { } ring && (ring.Center - origin).Length() < .1f && Math.Abs(ring.Radius - 700) < .1f,
+            "world-space ring fit lost precision");
+        Check(RingTrack.Fit(points.Take(16).ToList()) == null && RingTrack.Fit(points.Append(origin).ToList()) == null,
+            "an open arc or scattered projectiles were misread as a closed boundary");
+        var shots = new RingTrack();
+        for (ulong t = 0; t < 60; t++)
+            Check(shots.Update(origin, 200 + 5 * t, t) == null, "an expanding burst became an arena");
+        for (ulong t = 60; t < 120; t++)
+            Check(shots.Update(origin, 600, t).HasValue == (t >= 96), "ring persistence threshold failed");
+        Check(shots.Update(origin, 590, 120) is { RadiusDelta: -10 } &&
+            shots.Current(127) == null && shots.Update(origin, 590, 130) == null, "lost a shrinking arena or reused stale observations");
+        var screen = new RingTrack(rendered: true);
+        for (ulong t = 0; t <= 6; t += 2)
+            screen.Update(origin, 700 - t * 10, t);
+        Check(screen.Update(origin, 620, 8) is { RadiusDelta: -10 } && screen.Current(10) is { Radius: 600 } &&
+            screen.Current(33) == null && screen.Update(origin, float.NaN, 34) == null, "invalid or skipped rendered samples corrupted forecast");
+        var zone = new SafeCircle(zero, 50, 10);
+        var crossingCircle = zone.Trace([new(0, 49), new(30, 40), new(0, 54), zero]);
+        Check(crossingCircle is { First: 2, Ticks: 2, Minimum: -4, End: 50 },
+            "a brief circular boundary crossing was missed or measured from the player's corner");
+        var movingCircle = zone with { Center = new(2, 0), Velocity = new(2, 0), Radius = 49, RadiusDelta = -1 };
+        Check(movingCircle.Trace([new(-43, 0), new(-43, 0)]) is { First: 2, Ticks: 1, End: -2 },
+            "circle movement and shrinking must use projected positions");
+        Check(zone.Trace([new(49, 0), new(49, 0)]).CompareRisk(zone.Trace([zero, zero])) == 0
+            && zone.Trace([new(55, 0), new(49, 0)]).CompareRisk(zone.Trace([new(55, 0), new(51, 0)])) < 0
+            && zone.Trace([new(55, 0), new(51, 0)]).CompareRisk(zone.Trace([new(55, 0), new(61, 0)])) < 0,
+            "circle recovery should favor fewer unsafe ticks then progress back inside, with no bias on safe routes");
+        var player = new CombatEntity(0, "Player", zero, zero, new(20, 40), 0);
+        CombatEntity Shot(int id, string name, float x, float y, float vx, float vy)
+            => new(id, name, new(x, y), new(vx, vy), new(4, 4), 30);
+        var miss = Shot(1, "crosses too early", 0, 100, 8, -4);
+        var hit = Shot(2, "diagonal hit", 100, 100, -4, -4);
+        var nextTick = Shot(3, "next tick", 13, 0, -4, 0);
+        var stationary = Shot(4, "stationary", 120, 0, 0, 0);
+        var overlap = Shot(5, "already touching", 10, 0, 0, 0);
+        var snapshot = new CombatSnapshot(0, 0, player, 100, 100, false, default, Array.Empty<CombatEntity>(),
+            Array.Empty<BossMotion>(), Array.Empty<CombatEntity>(), new[] { miss, hit, nextTick, stationary, overlap },
+            default, default, 0, false, false, false, false, false, 0, 0, "", Array.Empty<DodgeOption>(), DodgeIntent.Idle, 0);
+        JsonArray Projectiles(CombatSnapshot scene)
+            => JsonNode.Parse(DecisionFacts.State(scene, ""))["incoming_projectiles"].AsArray();
+        var parts = snapshot with { Parts = new[] { hit, hit with { Id = 42 } } };
+        var threats = JsonNode.Parse(DecisionFacts.State(parts, ""))["threats"].AsArray();
+        Check(threats.Count == 2 && threats[0]["id"].GetValue<int>() == hit.Id && threats[1]["id"].GetValue<int>() == 42,
+            "same-name boss parts must match the NPC IDs in learned attack paths");
+        var incoming = Projectiles(snapshot);
+        Check(incoming[0]["name"].ToString() == "already touching"
+            && incoming[0]["frames_until_it_hits_me"].GetValue<int>() == 0, "existing contact did not rank first");
+        Check(incoming.Single(x => x["name"].ToString() == miss.Name)["frames_until_it_hits_me"].ToString() == "not heading at me",
+            "separate horizontal and vertical overlap windows were reported as a hit");
+        Check(incoming.Single(x => x["name"].ToString() == hit.Name)["frames_until_it_hits_me"].GetValue<int>() == 22,
+            "valid diagonal overlap lost its arrival time");
+        Check(incoming.Single(x => x["name"].ToString() == nextTick.Name)["frames_until_it_hits_me"].GetValue<int>() == 1,
+            "future contact was reported as an existing overlap");
+        var moving = Projectiles(snapshot with { Player = player with { Velocity = new(4, 0) } });
+        Check(moving.Single(x => x["name"].ToString() == stationary.Name)["frames_until_it_hits_me"].GetValue<int>() == 27,
+            "stationary projectile was hidden while the player moved into it");
+        var crossing = Shot(6, "crossing shot", 100, 0, -5, 0);
+        var open = new BoundaryDistances(1920, 1920, 1920, 1920);
+        var actions = snapshot with { Projectiles = new[] { crossing }, SolidDistances = open, WorldDistances = open };
+        var right = new DodgeOption(new DodgeIntent(DodgeDirection.Right, Magnitude.Small, Magnitude.None, false), null);
+        var left = right with { Intent = right.Intent with { Direction = DodgeDirection.Left } };
+        var diagonal = right with { Intent = right.Intent with { Direction = DodgeDirection.UpRight } };
+        var duel = actions with { Boss = player with { Center = new(1600, 0) },
+            Projectiles = Array.Empty<CombatEntity>(), AvailableActions = new[] { left, right, diagonal } };
+        Check(DecisionFacts.SpacingOptions(duel, 30).SequenceEqual(new[] { right, diagonal })
+            && DecisionFacts.SpacingOptions(duel with { Projectiles = actions.Projectiles }, 30).Count == 3,
+            "spacing must prefer safe progress but retain evasive moves under imminent fire");
+        var up = new DodgeOption(new DodgeIntent(DodgeDirection.Up, Magnitude.None, Magnitude.Small, false), null);
+        Check(DecisionFacts.Describe(new DodgeOption(DodgeIntent.Idle, null), actions).Contains("projectile in 18 ticks")
+            && DecisionFacts.Describe(right, actions).Contains($"~{crossing.Damage} damage before immunity")
+            && DecisionFacts.Describe(right, actions).Contains("projectile in 9 ticks")
+            && DecisionFacts.Describe(up, actions).Contains("no predicted contact in 36 ticks"),
+            "move criteria did not distinguish holding, moving into the shot, and jumping clear");
+        var walled = actions with { SolidDistances = open with { Right = 0 } };
+        Check(DecisionFacts.Describe(right, walled).Contains("projectile in 18 ticks"),
+            "movement prediction traveled through a wall");
+        var narrow = actions with { SolidDistances = open with { Right = 64 } };
+        Check(DecisionFacts.Describe(right, narrow).Contains("projectile in 13 ticks"),
+            "movement prediction treated the reserved space in front of a wall as impassable");
+        var contactEnemy = new CombatEntity(7, "Nearby Bee", new(65, 0), new(-1, 0), new(16, 16), 20);
+        var contacts = new[] { (contactEnemy, 10) };
+        var withoutShots = actions with { Projectiles = Array.Empty<CombatEntity>() };
+        Check(DecisionFacts.Describe(right, withoutShots, contacts).Contains("Nearby Bee contact in 8 ticks")
+            && DecisionFacts.Describe(up, withoutShots, contacts).Contains("no predicted contact in 36 ticks"),
+            "move criteria did not distinguish walking into a nearby contact enemy from jumping away");
+        var falling = Enumerable.Range(1, 36).Select(tick => new Microsoft.Xna.Framework.Vector2(0, tick)).ToArray();
+        var below = new[] { (contactEnemy with { Center = new(0, 48), Velocity = zero }, 10) };
+        string fallingDescription = DecisionFacts.Describe(up, withoutShots, below, trajectory: falling);
+        var coast = new DodgeOption(DodgeIntent.Idle, null);
+        var feather = new FeatherfallMotion();
+        float vy = 2.13f;
+        for (int frame = 0; frame < 23; frame++)
+        {
+            var step = feather.Step(.4f, 10.01f, vy, true, false);
+            vy = Math.Min(vy + step.Gravity, step.MaxFall);
+        }
+        Check(Math.Abs(vy - 1.881f) < .001f && feather.Step(.4f, 10f, vy, false, false).Gravity == .4f / 3f,
+            "W checks the fast-fall threshold before slowing again, release restores ordinary drift");
+        feather.Observe(604, -1.7f, .4f, false);
+        feather.Observe(605, -.9f, .4f, true);
+        Check(feather.Step(.4f, 10f, 0, false, true).Gravity == .4f, "one anomalous push must not change the S forecast");
+        feather.Observe(606, -.1f, .4f, true);
+        Check(Math.Abs(feather.Step(.4f, 10f, 0, false, true).Gravity - .8f) < .001f,
+            "S forecast should reflect repeated airborne acceleration");
+        string glide = DecisionFacts.Describe(coast, withoutShots, below, trajectory: falling, glide: true);
+        Check(glide.Contains("hold W without jumping") && glide.Contains("2.3 cells down") &&
+            glide.Contains("Nearby Bee contact in 21 ticks") && !glide.Contains("Stay only") &&
+            !DecisionFacts.Describe(coast, withoutShots, below, trajectory: falling).Contains("hold W") &&
+            DecisionFacts.Describe(right, withoutShots, below, trajectory: falling, glide: true).Contains("Move right"),
+            "Featherfall must distinguish W-only gliding from drifting and retain simulated contact and steering");
+        Check(fallingDescription.Contains("2.3 cells down") && fallingDescription.Contains("Nearby Bee contact in 21 ticks"),
+            "an up input with downward simulated motion must report the actual vertical path and contact");
+        Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");
+    }
+
+    static void CheckDashExit()
+    {
+        // Solo tick 1406: measured exit and hit timing, synthetic incoming trajectory.
+        const int arrival = 11, exposed = 12;
+        var landing = new Microsoft.Xna.Framework.Vector2(1266.7f, 1892.17f);
+        var size = new Microsoft.Xna.Framework.Vector2(20, 42);
+        var bubble = new ExitThreat(landing + new Microsoft.Xna.Framework.Vector2(-99, 0),
+            new(8, 0), new(20, 31), 48);
+        var path = Enumerable.Repeat(landing, DecisionFacts.DodgeForecastTicks - arrival).ToArray();
+        Check(bubble.Contact(landing, 3) == -1 && bubble.Contact(landing, 48) == 10 &&
+            DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble], []) == 22,
+            "a stationary exit is hit at +22 after immunity runs out, beyond the old three-tick check");
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble with { Remaining = 9 }], []) == null,
+            "expired shots must not close off an exit");
+        for (int i = 0; i < path.Length; i++) path[i].Y -= 4 * (i + 1);
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble], []) == null,
+            "a reachable rise can clear the same incoming shot");
+        var second = bubble with { AtExposure = bubble.AtExposure - new Microsoft.Xna.Framework.Vector2(0, 50) };
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble, second], []) == 22,
+            "the escape must account for a second threat away from the landing point");
+        var beam = new BeamSweep(landing + new Microsoft.Xna.Framework.Vector2(-100, 100),
+            new(0, -6), new(1, 0), 0, 200, 1);
+        Array.Fill(path, landing);
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [], [beam]) == 13,
+            "beam motion is relative to the input tick, not the landing tick");
+        Check(DecisionFacts.ContactBand(12) < DecisionFacts.ContactBand(13) &&
+            DecisionFacts.ContactBand(36) < DecisionFacts.ContactBand(37) &&
+            DecisionFacts.ContactBand(60) < DecisionFacts.ContactBand(61), "risk windows must be ordered");
+        Console.WriteLine("DASH_EXIT_PASS arrival=11 exposed=12 stationary_hit=22 rise=clear second_hit=22 beam=13");
     }
 
     static bool JevariaCombatExtraJump() => TerraBlind.JevariaCombat.GameMovement.ExtraJumpObserved;
 
+    static void CheckAttackModes()
+    {
+        var history = new PvpHistory();
+        var me = new Terraria.Player { whoAmI = 5 };
+        var rival = new Terraria.Player { whoAmI = 6 };
+        var tick = Game.GameUpdateCount;
+        var bullet = new Terraria.Projectile { owner = 5, whoAmI = 7, identity = 1, type = 14, damage = 25 };
+        var special = new Terraria.Projectile { owner = 5, whoAmI = 8, identity = 2, type = 14, damage = 150 };
+        JsonObject Scene(ulong remaining) => new() { ["alt_fire"] = new JsonObject
+        {
+            ["estimated_cooldown_ticks"] = 131, ["estimated_remaining_ticks"] = remaining,
+            ["techniques"] = new JsonArray("move0")
+        } };
+        try
+        {
+            me.HeldItem.type = rival.HeldItem.type = 800;
+            rival.position.X = 400;
+            history.BeginRound(me, rival, 3, false);
+            history.ObserveOptions(new(), new(), Scene(0));
+            history.AcceptDecision();
+            PvpHistory.ObserveShot("spawn", bullet);
+            Game.GameUpdateCount += 3;
+            PvpHistory.ObserveShot("spawn", special, true, 12);
+            PvpHistory.ObserveShot("tile_contact", special);
+            PvpHistory.ObserveShot("tile_contact", special);
+            PvpHistory.ObserveShot("end", special);
+            PvpHistory.ObserveHit(rival, 5, 7, 14, 1, 18);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            var review = history.EndReview("test");
+            Check(review.Samples is [{ Attack: "fire", Hits: 1, Dealt: 18 },
+                { Attack: "alt_fire", HeldTicks: 12, Projectiles: 1, Hits: 0, TileContacts: 1, TileStops: 1, StopsShort: 1, Dealt: 0 }],
+                "late primary hit or repeated tile contact crossed attack modes");
+            var advice = review.Parse("""{"basis":1,"hypothesis":"Terrain contact","try":"Use secondary at a new angle","action":"alt_fire"}""");
+            Check(advice?.Basis.AltCooldownTicks == 131, "lost learned secondary and cooldown evidence");
+            BotSettings.For(me).DuelAdvice = advice;
+            var cooling = Scene(23);
+            history.ObserveOptions(new(), new(), cooling);
+            Check(cooling["agent_trial"] == null, "secondary offered during cooldown");
+            var ready = Scene(0);
+            history.ObserveOptions(new(), new(), ready);
+            Check(ready["agent_trial"] != null, "secondary trial missing after cooldown");
+            history.AcceptDecision();
+            PvpHistory.ObserveShot("spawn", special, true);
+            PvpHistory.ObserveShot("tile_contact", special);
+            Game.GameUpdateCount++;
+            PvpHistory.ObserveHit(rival, 5, 8, 14, 2, 115);
+            PvpHistory.ObserveShot("end", special);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            var feedback = history.EndReview("test");
+            Check(feedback is { Matches: 1, Dealt: 115 } && feedback.Samples.Last() is { Hits: 1, TileStops: 0 },
+                "ricochet treated as a failed secondary");
+            Check(history.Lessons(new()).Any(e => e["attack"]?.ToString() == "alt_fire"
+                && e["projectiles"].GetValue<int>() == 2 && e["ended_on_tile_without_hit"].GetValue<int>() == 1),
+                "secondary results did not reach Decision");
+            PvpHistory.ObserveShot("spawn", bullet);
+            bullet.Center = new(600, 0);
+            PvpHistory.ObserveShot("tile_contact", bullet);
+            PvpHistory.ObserveShot("end", bullet);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            Check(history.EndReview("test").Samples.Last() is { TileStops: 1, StopsShort: 0 },
+                "a miss beyond the target was counted as a short shot");
+        }
+        finally { history.EndRound(); Game.GameUpdateCount = tick; }
+        Console.WriteLine("PASS: PvP primary and secondary trades, cooldown gating, delayed damage, terrain stops and ricochets");
+    }
+
+    static async Task CheckExchangeMemory()
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory("tb-duel-");
+        var tick = Game.GameUpdateCount;
+        var clear = Terraria.Collision.Clear;
+        var history = new PvpHistory();
+        var me = new Terraria.Player { whoAmI = 5 };
+        var rival = new Terraria.Player { whoAmI = 6 };
+        var oldBullet = Game.projectile[3];
+        var wall = Game.tile[100, 100];
+        var slope = Game.tile[101, 100];
+        bool top = Game.tileSolidTop[19];
+        try
+        {
+            BotSettings.Attach(me, folder.FullName);
+            me.HeldItem.type = rival.HeldItem.type = 800;
+            me.miscEquips[4].type = rival.miscEquips[4].type = 1240;
+            Terraria.Collision.Clear = false;
+            Game.tile[100, 100] = new() { HasUnactuatedTile = true, TileType = 1 };
+            Game.tile[101, 100] = new() { HasUnactuatedTile = true, TileType = 19, Slope = 1 };
+            Game.tileSolidTop[19] = true;
+            history.BeginRound(me, rival, 1, false);
+            rival.position = new(1630, 1588);
+            me.position = new(1180, 1476);
+            history.ObserveOptions(new() { ["advance"] = new(DodgeIntent.Idle, 12,
+                me.Center + new Microsoft.Xna.Framework.Vector2(192, 0)) }, new(), new());
+            history.AcceptDecision();
+            PvpHistory.ObserveShot("spawn", new Terraria.Projectile { owner = 5, whoAmI = 4, identity = 10, type = 14, damage = 26 });
+            Game.GameUpdateCount += 15;
+            var hook = new Terraria.Projectile { owner = 5, aiStyle = 7, velocity = new(11.945f, 1.144f) };
+            PvpHistory.ObserveShot("spawn", hook);
+            PvpHistory.ObserveHit(rival, 5, 4, 14, 10, 29);
+            Game.GameUpdateCount += 36;
+            me.position.X += 240;
+            PvpHistory.ObserveShot("spawn", hook);
+            var bullet = Game.projectile[3] = new() { active = true, owner = 6, whoAmI = 3, identity = 9,
+                type = 14, damage = 26, Center = new(1630, 1608) };
+            PvpHistory.ObserveShot("spawn", bullet);
+            bullet.Center = new(1590, 1608);
+            Game.GameUpdateCount += 12;
+            history.Record(me, rival, false);
+            Game.GameUpdateCount++;
+            PvpHistory.ObserveHit(me, 6, 3, 14, 8, 999);
+            PvpHistory.ObserveHit(me, 6, 3, 14, 9, 24);
+            Game.GameUpdateCount += 11;
+            history.Record(me, rival, false);
+            me.position.X -= 240;
+            Check(history.Lessons(new()).Count == 0, "known firing slit averaged with an unconfirmed wall");
+            var review = history.EndReview("loss");
+            string proposal = """{"basis":1,"hypothesis":"Test closing the gap.","try":"Try a level hook toward the rival.","action":"hook_toward_level"}""";
+            var advice = review.Parse(proposal);
+            Check(advice?.Basis.Weapon == 800 && review.Parse("bad") == null && review.Parse("{}") == null
+                && review.Parse(proposal.Replace(":1", ":30")) == null
+                && review.Parse(proposal.Replace("hook_toward_level", "fire")) == null,
+                "review accepted invalid evidence or an unavailable shot");
+            BotSettings.For(me).DuelAdvice = advice;
+            history.EndRound();
+            Check(BotSettings.For(me).DuelExperience.Any(e => e.Demo && e.ThroughSlit == 24),
+                "opponent demonstration lost confirmed slit hit");
+            BotSettings.Attach(me, folder.FullName);
+            history.BeginRound(me, rival, 2, true);
+            me.position = new(2050, 1000);
+            rival.position = new(1650, 1112);
+            var options = new System.Collections.Generic.Dictionary<string, DodgeOption>
+            {
+                ["retreat"] = new(DodgeIntent.Idle, 12, me.Center - new Microsoft.Xna.Framework.Vector2(192, 0)),
+                ["hold"] = new(DodgeIntent.Idle, 12, me.Center + new Microsoft.Xna.Framework.Vector2(192, 0))
+            };
+            var lessons = history.Lessons(options);
+            var risk = lessons.Single(e => e["similar_moves"] != null);
+            Check(risk["mean_dealt"].GetValue<double>() == 0 && lessons.Any(e => e["mean_dealt"].GetValue<double>() == 29),
+                "late bullet credited to a later hook");
+            Check(risk["mean_taken"].GetValue<double>() == 24 && risk["samples"].GetValue<int>() == 1
+                && risk["similar_moves"].AsArray().Single().ToString() == "retreat", "mirrored hook or damage attribution failed");
+            using var handler = new DecisionHandler();
+            using var http = new HttpClient(handler);
+            var scene = new JsonObject { ["duel_experience"] = lessons,
+                ["movement_options"] = new JsonObject { ["retreat"] = "left", ["hold"] = "right" },
+                ["weapon_modes"] = new JsonObject { ["ranged"] = "gun" } };
+            history.ObserveOptions(options, new(), scene);
+            await PvpTactics.Choose(http, "fake-key", scene, default);
+            var trial = handler.Request["state"]["agent_trial"];
+            Check(trial?["Try"]?.ToString() == advice.Try && trial["matching_moves"].AsArray().Single().ToString() == "retreat",
+                "Agent proposal did not reach Decision with the mirrored hook");
+            Check(JsonNode.DeepEquals(handler.Request["state"]["duel_experience"], lessons), "missing duel evidence on wire");
+            var criteria = handler.Request["questions"]["plan"]["criteria"].AsObject();
+            Check(criteria.Any(p => p.Value.ToString().Contains("advantage -24") && p.Value.ToString().Contains("movement retreat"))
+                && !criteria.Any(p => p.Value.ToString().Contains("advantage -24") && p.Value.ToString().Contains("movement hold")),
+                "measured trade was missing or attached to the wrong move");
+            Terraria.Collision.Clear = true;
+            Check(history.Lessons(options).Count == 0, "cover experience leaked into open sightline");
+            var excluded = new JsonObject();
+            history.ObserveOptions(options, new(), excluded);
+            Check(excluded["agent_trial"] == null, "blocked proposal on open ground");
+            Terraria.Collision.Clear = false;
+            me.HeldItem.type++;
+            Check(history.Lessons(options).Count == 0, "other weapon inherited exchange");
+            history.ObserveOptions(options, new(), excluded);
+            me.HeldItem.type--;
+            history.ObserveOptions(new(), new(), excluded);
+            rival.position.X -= 500;
+            history.ObserveOptions(options, new(), excluded);
+            rival.position.X += 500;
+            Check(excluded["agent_trial"] == null, "proposal without matching weapon, range or hook");
+            history.ObserveOptions(options, new(), new());
+            history.AcceptDecision();
+            history.ObserveOptions(new(), new(), new());
+            Game.GameUpdateCount++;
+            hook.velocity = new(-11.95f, 1);
+            PvpHistory.ObserveShot("spawn", hook);
+            PvpHistory.ObserveHit(me, 6, -1, 0, -1, 17);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            var feedback = history.EndReview("loss");
+            Check(feedback?.Previous?.Try == advice.Try && feedback.Matches == 1 && feedback.Dealt == 0 && feedback.Taken == 17,
+                $"trial feedback failed to report the actual loss: {feedback}");
+            PvpHistory.ObserveShot("spawn", hook);
+            BotSettings.For(me).ClearMemory();
+            Game.GameUpdateCount += 60;
+            history.EndRound();
+            BotSettings.Attach(me, folder.FullName);
+            Check(BotSettings.For(me).DuelExperience.Count == 0 && BotSettings.For(me).DuelAdvice == null,
+                "cleared memory repopulated by outstanding attempt");
+            Console.WriteLine("PASS: PvP hook trade, slit demonstration, Agent review, mirrored trial, loss feedback and clearing");
+        }
+        finally
+        {
+            history.EndRound();
+            Game.GameUpdateCount = tick;
+            Terraria.Collision.Clear = clear;
+            Game.projectile[3] = oldBullet;
+            Game.tile[100, 100] = wall;
+            Game.tile[101, 100] = slope;
+            Game.tileSolidTop[19] = top;
+            folder.Delete(true);
+        }
+    }
+
     sealed class DecisionHandler : HttpMessageHandler
     {
+        public string Technique;
         public JsonObject Request;
         public string Choice = "retreat";
         public string Mode = "ranged";
@@ -304,7 +898,9 @@ static class PvpTests
             string selected = Request["state"]["plans"].AsObject().FirstOrDefault(pair => pair.Value["move"].ToString() == Choice
                 && pair.Value["weapon"].ToString() == mode).Key ?? "invalid";
             return new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = new StringContent(new JsonObject { ["answers"] = new JsonObject { ["plan"] = new JsonObject { ["choice"] = selected } } }.ToJsonString()) };
+            { Content = new StringContent(new JsonObject { ["answers"] = new JsonObject {
+                ["plan"] = new JsonObject { ["choice"] = selected }, ["technique"] = new JsonObject { ["choice"] = Technique }
+            } }.ToJsonString()) };
         }
     }
 
@@ -430,8 +1026,15 @@ static class PvpTests
         };
         JsonObject last = null;
         bool placeCover = true;
+        var savedShot = Game.projectile[3];
         try
         {
+            self.position.Y -= 14;
+            Game.tile[16, row + 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Check(PvpTerrain.CanCoverCell(self, target, 16, row, baseTile: 1), "knockback canceled reachable upper cover");
+            Game.tile[16, row + 1] = default;
+            Check(!PvpTerrain.CanCoverCell(self, target, 16, row, baseTile: 1), "finished cover without a foundation");
+            self.position.Y += 14;
             Check(PvpDuel.Start(1, 30, 0, 120, "use cover", out _, (scene, _) =>
             {
                 last = scene;
@@ -439,7 +1042,7 @@ static class PvpTests
                     ? new PvpTactics.Decision("m0", "", "body", false, Cover: true) : new("m0", "ranged"));
             }), "cover fight failed to start");
             PvpDuel.Tick(self);
-            Check(last["cover_option"] == null, "terrain mutations offered without the player's permission");
+            Check(last["cover_option"] == null && last["placement_options"] == null, "terrain mutations offered without the player's permission");
             PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
                 ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
             PvpDuel.Tick(self);
@@ -449,7 +1052,7 @@ static class PvpTests
             Check(!PvpDuel.ExternalAction && !self.controlUseItem, "cover interrupted an active attack animation");
             self.itemAnimation = 0;
             PvpDuel.Tick(self);
-            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == 16,
+            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == 16 && !ItemUseCoordinator.LastRequest.Strict,
                 "cover was not placed after the animation finished");
             Game.tile[16, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             placeCover = false;
@@ -458,13 +1061,127 @@ static class PvpTests
             Check(last["weapon_modes"]["ranged"]["aims"]["velocity"]["through_tiles"].GetValue<bool>(),
                 "through-wall capability not exposed to Jev");
             Console.WriteLine("PASS: PvP guarded placement preserves attack animation and uses a through-wall weapon from cover");
+            PvpDuel.Stop();
+            Game.tile[16, row] = Game.tile[16, row - 1] = default;
+            var incoming = Game.projectile[3] = new Terraria.Projectile { active = true, whoAmI = 3, owner = target.whoAmI,
+                damage = 25, velocity = new(-10, 0), Center = new(target.Center.X, floor * 16 - 8), tileCollide = false };
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
+            {
+                last = scene;
+                var choice = scene["placement_options"]?.AsObject().FirstOrDefault(p => p.Value["move"].ToString() == "m2").Key;
+                return Task.FromResult(new PvpTactics.Decision("m2", "", Fire: false) { Placement = choice });
+            }), "mobile placement duel failed to start");
+            PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
+                ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null, "offered cover against a piercing shot");
+            incoming.tileCollide = true;
+            Game.tileSolidTop[1] = true;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null && last["cover_option"] == null, "treated platforms as bullet cover");
+            Game.tileSolidTop[1] = false;
+            incoming.Center.Y = self.position.Y - 20;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null, "offered cover against a miss");
+            incoming.Center.Y = self.position.Y + 3;
+            Game.tile[14, floor - 3] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null, "thickened cover that already stops the shot");
+            Game.tile[14, floor - 3] = default;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"]?["place_0"]?["blocks"]?.GetValue<int>() == 3, "cover stops below the incoming head shot");
+            incoming.Center.Y = floor * 16 - 8;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] != null, "missing move-and-place options");
+            self.inventory[1].stack = 0;
+            PvpDuel.Tick(self);
+            Check(!PvpDuel.ExternalAction, "placement used a depleted stack");
+            self.inventory[1].stack = 10;
+            PvpDuel.Tick(self);
+            self.position.X -= 32;
+            PvpDuel.Tick(self);
+            PvpDuel.ApplyPlacementMovement(self);
+            Check(ItemUseCoordinator.LastRequest.TargetWx == (int)(self.Center.X / 16) + 2,
+                "placement ignored movement while waiting for a decision");
+            self.position.X += 32;
+            Check(PvpDuel.ExternalAction && self.controlJump && self.controlRight && ItemUseCoordinator.LastRequest.Slot == 1,
+                "placement suppressed the chosen jump or movement");
+            Console.WriteLine("PASS: PvP bullet cover checks shot path, wall height, solid material, inventory and simultaneous movement");
+            PvpDuel.Stop();
+            incoming.Center.Y = self.position.Y + 3;
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
+                Task.FromResult(new PvpTactics.Decision("m0", "", Fire: false) { Placement = "place_0" })), "cover recovery start");
+            PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
+                ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
+            PvpDuel.Tick(self); PvpDuel.Tick(self);
+            int wallX = ItemUseCoordinator.LastRequest.TargetWx;
+            Game.tile[wallX, floor - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            self.velocity.X = -4;
+            self.itemAnimation = 10;
+            self.itemTime = 6;
+            self.selectedItem = 1;
+            self.controlRight = false;
+            PvpDuel.Tick(self);
+            PvpDuel.ApplyInputs(self);
+            Check(self.controlRight && !self.controlUseItem, "failed to resist knockback between blocks");
+            self.velocity.X = self.itemTime = 0;
+            self.itemAnimation = 4;
+            PvpDuel.Tick(self);
+            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == wallX
+                && ItemUseCoordinator.LastRequest.TargetWy == floor - 2, "lost the previous cover column");
+            PvpDuel.Stop();
+            self.selectedItem = self.itemAnimation = 0;
+            Game.tile[wallX, floor - 1] = default;
+            incoming.active = false;
+            self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
+            Game.tile[16, row - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Game.tile[18, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Game.tile[16, row] = Game.tile[18, row];
+            Check(PvpTerrain.BreachFace(self, target)?.X == 16 && PvpTerrain.BreachFace(target, self)?.X == 18,
+                "breach did not select the near layer of a double wall from both sides");
+            Game.tile[16, row] = default;
+            var originalPosition = target.position;
+            target.position = new(self.position.X, self.position.Y - 96);
+            Game.tile[13, row - 3] = Game.tile[18, row];
+            Check(PvpTerrain.BreachFace(self, target)?.Y == row - 3 && PvpTerrain.BreachFace(target, self)?.Y == row - 3,
+                "vertical breach missed the ceiling or roof");
+            Game.tile[13, row - 3] = default;
+            target.position = originalPosition;
+            bool mine = false;
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
+            {
+                last = scene;
+                return Task.FromResult(mine && scene["breach_option"] != null
+                    ? new PvpTactics.Decision("", "", Fire: false) { Breach = true } : new("m0", "", Fire: false));
+            }), "terrain decision duel failed to start");
+            PvpDuel.Tick(self);
+            Check(last["breach_option"] == null && last["breach_approach"] == null, "unpermitted breach offered");
+            PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
+                ["constraints"] = new JsonObject { ["allow_mining"] = true } }, fromPlayer: true);
+            for (int tick = 0; tick < 35; tick++) PvpDuel.Tick(self);
+            Check(last["breach_option"]?["x"]?.GetValue<int>() == 18 && !PvpDuel.ExternalAction
+                && last["movement_options"].AsObject().Count == 3, "declining a breach lost movement choices or forced mining");
+            mine = true;
+            PvpDuel.Tick(self);
+            target.position.X = 160;
+            PvpDuel.Tick(self);
+            Check(!PvpDuel.ExternalAction && last["breach_option"] == null, "mined a stale obstacle after target crossed over");
+            target.position.X = 360;
+            PvpDuel.Tick(self); PvpDuel.Tick(self);
+            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == 18
+                && ItemUseCoordinator.LastRequest.Strict, "explicit breach did not start the checked pick action");
+            Console.WriteLine("PASS: PvP terrain choices preserve movement, reject stale walls and require an explicit mining decision");
         }
         finally
         {
             PvpDuel.Stop();
+            Game.projectile[3] = savedShot;
+            Game.tileSolidTop[1] = false;
+            Game.tile[14, floor - 3] = default;
             Terraria.Collision.SolidTest = solid;
             Game.netMode = Terraria.ID.NetmodeID.SinglePlayer; Config.I.AiClient = false;
-            Game.tile[16, row] = Game.tile[16, row - 1] = default;
+            self.inventory[2] = new Terraria.Item();
+            Game.tile[18, row] = Game.tile[16, row] = Game.tile[16, row - 1] = default;
             for (int x = 4; x < 26; x++) Game.tile[x, floor] = default;
             Terraria.ID.ContentSamples.ProjectilesByType.Remove(Terraria.ID.ProjectileID.DeathSickle);
             Terraria.ID.ContentSamples.ProjectilesByType.Remove(Terraria.ID.ProjectileID.Bullet);
@@ -474,11 +1191,9 @@ static class PvpTests
 
     public static async Task Smoke()
     {
-        string configPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library/Application Support/Terraria/tModLoader/ModConfigs/TerraBlind_Config.json");
-        var config = JsonNode.Parse(await System.IO.File.ReadAllTextAsync(configPath));
-        string key = config["TypeSafeKey"]?.GetValue<string>();
-        Check(!string.IsNullOrWhiteSpace(key), "No configured TypeSafe key for live smoke");
+        BotSettings.For(Game.LocalPlayer).Decision = 3;
+        var backend = DecisionBackend.For(Game.LocalPlayer);
+        Check(backend.UsesOpenAi && !string.IsNullOrWhiteSpace(backend.Key), "OpenAI Decisions is required for PvP smoke");
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
         for (int i = 0; i < 3; i++)
         {
@@ -500,10 +1215,10 @@ static class PvpTests
                 ["nearby_projectiles"] = new JsonArray()
             };
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var choice = await PvpTactics.Choose(http, key, scene, default);
+            var choice = await PvpTactics.Choose(http, backend, scene, default);
             Check(scene["movement_options"].AsObject().ContainsKey(choice.Move), "invalid live decision");
             if (i != 1) Check(choice.WeaponMode == "ranged", "Live Jev kept out-of-reach melee despite an attackable ranged weapon");
-            Console.WriteLine($"PVP_SMOKE scene={i} choice={choice.Move} mode={choice.WeaponMode} ms={clock.ElapsedMilliseconds} mock_world=true");
+            Console.WriteLine($"PVP_SMOKE scene={i} provider={backend.Provider} choice={choice.Move} mode={choice.WeaponMode} ms={clock.ElapsedMilliseconds} mock_world=true");
         }
         Console.WriteLine("PVP_SMOKE_COMPLETE checks=3 mock_world=true");
     }

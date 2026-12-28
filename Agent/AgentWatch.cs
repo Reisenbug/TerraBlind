@@ -72,7 +72,8 @@ public sealed class AgentWatch
         kinds.Add(kind);
     }
     internal void EndHandlers(Guid reader) => scriptHandlers.Remove(reader);
-    bool HandledByScript(JsonObject notice) => scriptHandlers.Values.Any(kinds => kinds.Contains(notice["kind"]?.ToString()));
+    internal bool Handles(string kind) => scriptHandlers.Values.Any(kinds => kinds.Contains(kind));
+    bool HandledByScript(JsonObject notice) => Handles(notice["kind"]?.ToString());
     internal JsonArray TakeForScript(string[] kinds) => TakeMatching(1, notice => kinds.Contains(notice["kind"]?.ToString()));
     internal void ReturnToAgent(JsonObject notice)
     {
@@ -161,7 +162,7 @@ public sealed class AgentWatch
         && e["kind"]?.ToString() != "honey_slowdown"
         && e["kind"]?.ToString() != "inventory_full"
         && e["kind"]?.ToString() != "tactical_review"
-        && e["kind"]?.ToString() != "boss_warning"
+        && e["kind"]?.ToString() is not ("boss_warning" or "boss_appeared")
         && e["kind"]?.ToString() != "ammo_low"
         && e["kind"]?.ToString() is not ("action_finished" or "target_acquired")
         && !(e["kind"]?.ToString() == "nearby_chest" && e["key"]?.ToString() == currentChestTarget)
@@ -454,6 +455,7 @@ public sealed class AgentWatch
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
     readonly ConcurrentQueue<JsonObject> scriptReviews = new();
     internal bool HasScriptReviews => !scriptReviews.IsEmpty;
+    internal JsonNode EventById(int id) => history.LastOrDefault(e => e["id"]?.GetValue<int>() == id)?.DeepClone();
     internal JsonArray TakeScriptReviews()
     {
         var result = new JsonArray();
@@ -590,6 +592,14 @@ public sealed class AgentWatch
         }
         EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
         return (JsonObject)value.DeepClone();
+    }
+
+    internal JsonObject RequestActionRepair(string key, string reason, JsonObject evidence, string node)
+    {
+        if (string.IsNullOrWhiteSpace(key) || key.Length > 500)
+            throw new ArgumentException("恢复审阅需要稳定key。");
+        if (!seen.Add("action_repair:" + key)) return new JsonObject { ["status"] = "already_requested" };
+        return RequestForNode(reason, evidence, node, backgroundReview: true);
     }
 
     internal JsonObject RequestTacticalReview(string key, string reason, JsonObject evidence, bool scriptReview = false)

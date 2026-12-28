@@ -98,13 +98,25 @@ public sealed class ScriptProgress
             if (!Settled || last?["value"] is not JsonObject value || !TypedDeferral(value)) return null;
             var blocked = DeferredPayload(value);
             string reason = (blocked["reason"] ?? value["reason"])?.ToString();
-            return new JsonObject { ["outcome"] = blocked["outcome"].DeepClone(),
+            var evidence = new JsonObject { ["outcome"] = blocked["outcome"].DeepClone(),
                 ["reason"] = reason?[..Math.Min(reason.Length, 256)],
                 ["completed_steps"] = new JsonArray(steps.Keys.Take(16).Select(id => (JsonNode)JsonValue.Create(id)).ToArray()) };
+            if (value["local_survey"] is JsonObject survey && survey.ToJsonString().Length <= 4096)
+                evidence["local_survey"] = survey.DeepClone();
+            if (value["recent_stands"] is JsonArray stands)
+                evidence["recent_stands"] = new JsonArray(stands.OfType<JsonObject>()
+                    .Where(stand => stand["x"] is JsonValue x && x.TryGetValue<int>(out _)
+                        && stand["y"] is JsonValue y && y.TryGetValue<int>(out _))
+                    .Take(5).Select(stand => (JsonNode)new JsonObject
+                    { ["x"] = stand["x"].DeepClone(), ["y"] = stand["y"].DeepClone() }).ToArray());
+            return evidence;
         }
     }
 
-    internal static bool Failed(JsonObject result) => result["error"] != null || result["ok"]?.ToString() == "false"
+    internal static bool Rejected(JsonObject result) => result["error"] != null
+        || result["ok"]?.ToString() == "false" || result["accepted"]?.ToString() == "false";
+
+    internal static bool Failed(JsonObject result) => Rejected(result)
         || result["outcome"]?.ToString() is "interrupted" or "interrupted_by_death" or "no_progress" or "invariant_broken";
 
     internal bool IntentContinuationReady(string source)

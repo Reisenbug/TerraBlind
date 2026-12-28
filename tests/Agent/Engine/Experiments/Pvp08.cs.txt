@@ -1,0 +1,660 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using Microsoft.Xna.Framework;
+using MonoMod.Cil;
+using Microsoft.Xna.Framework.Input;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.GameInput;
+using Terraria.ID;
+using Terraria.IO;
+using Terraria.ModLoader;
+using TerraBlind;
+using Port = TerraBlind.JevariaCombat;
+
+namespace Pvp08;
+
+public sealed class Pvp08 : Mod { }
+
+public sealed class Trial : ModSystem
+{
+    const BindingFlags Flags = BindingFlags.Static | BindingFlags.NonPublic;
+    static readonly Action<Player, Action> AsBot = typeof(HostedBot).GetMethod("RunAsActor", Flags, null,
+        new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
+    static readonly string Root = Environment.GetEnvironmentVariable("PVP08");
+    static readonly string Film = Environment.GetEnvironmentVariable("PVP08_FILM");
+    System.Diagnostics.Process encoder;
+    byte[] pixels;
+    int frames, tail;
+    bool advanced;
+    internal static readonly int PursuitDirection = Environment.GetEnvironmentVariable("TB_HOOK_PROBE") switch
+    {
+        "1" => 1, "-1" => -1, _ => 0
+    };
+    internal static bool HookProbe => PursuitDirection != 0;
+    internal static readonly bool BoxProbe = !HookProbe && Film == null && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "box";
+    static readonly bool ContactProbe = !HookProbe && Film == null && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "contact";
+    internal static readonly bool TerrainProbe = BoxProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
+    static readonly bool MirrorRematch = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_REMATCH") == "1";
+    static readonly bool HumanGuard = Film == null && !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "manual";
+    static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
+    internal static bool HoldingCover;
+    static readonly bool Probe = TerrainProbe || ContactProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
+    static readonly bool Rifle = Environment.GetEnvironmentVariable("PVP08_RIFLE") == "1";
+    internal static bool RifleProbe => Rifle && Probe && !TerrainProbe && !ContactProbe && Film == null;
+    static readonly bool ChatStart = Film != null && !Probe && !HookProbe && !Defend
+        && Environment.GetEnvironmentVariable("PVP08_CHAT") == "1";
+    bool awaitingDuel;
+    const BindingFlags PanelFields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    object panel, draft;
+    string challenge;
+    internal static Player Human, Bot;
+    internal static bool Recording;
+    internal static bool Enabled => Root == Main.SavePath && Directory.Exists(Path.Combine(Root, "trial-only"));
+    int settled, tick, elapsed, round;
+    bool opened, done, waitingForRespawn, startHeld;
+    int latches;
+    bool latched, fired;
+    readonly Dictionary<(int, int), (int Type, int Slope, bool Half)> terrain = new();
+
+    public override void Load()
+    {
+        if (!Enabled) return;
+        if (BoxProbe || ContactProbe) IL_Main.DoUpdate += RunProbeInBackground;
+        On_Main.Update += Update;
+        if (Film != null) On_Main.Draw += Draw;
+        On_Player.ItemCheck_MeleeHitPVP += Sword;
+    }
+
+    static void RunProbeInBackground(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.After, instruction => instruction.MatchStsfld<Main>("hasFocus")))
+            throw new InvalidOperationException("focus_boundary_missing");
+        cursor.EmitDelegate<Action>(() => Main.hasFocus = true);
+    }
+
+    void Update(On_Main.orig_Update orig, Main m, GameTime time)
+    {
+        if (advanced) return;
+        orig(m, time);
+        advanced = Film != null && (Recording || tail > 0);
+        if (opened || Main.menuMode != 0 || ++settled < 120) return;
+        opened = true;
+        var keys = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus;
+        foreach (var name in new[] { "Inventory", "Jump", "Grapple", "QuickHeal", "QuickMount", "Hotbar1", "Hotbar2",
+            "Hotbar3", "Hotbar4", "Hotbar5", "Hotbar6", "Hotbar7", "Hotbar8", "Hotbar9", "Hotbar10", "TerraBlind/ToggleManual" })
+            if (keys.TryGetValue(name, out var values)) Console.WriteLine($"KEY {name} {string.Join(",", values)}");
+        if (Terraria.Social.SocialAPI.Cloud != null) Terraria.Social.SocialAPI.Cloud.EnabledByDefault = false;
+        WorldGen.clearWorld();
+        WorldFile.GetAllMetadata(Path.Combine(Root, "Worlds", "11-video.wld"), false).SetAsActive();
+        var file = Player.LoadPlayer(Path.Combine(Root, "Players", "Youmu.plr"), false);
+        if (file.Player.name != "Youmu") throw new InvalidOperationException("Wrong character");
+        file.SetAsActive();
+        WorldGen.playWorld();
+    }
+
+    void Draw(On_Main.orig_Draw orig, Main m, GameTime time)
+    {
+        orig(m, time);
+        bool capture = advanced;
+        advanced = false;
+        if (Main.gameMenu || Human == null || tick < 90) return;
+        if (!capture)
+        {
+            if (!Probe && !waitingForRespawn && !Main.playerInventory && !Main.drawingPlayerChat)
+            {
+                Main.spriteBatch.Begin();
+                Utils.DrawBorderString(Main.spriteBatch, ChatStart ? $"Round {round}     H   Challenge Myon" : $"Round {round}     H   Fight & record",
+                    new Vector2(Main.screenWidth / 2, 115), Color.White, 1.25f, .5f);
+                Main.spriteBatch.End();
+            }
+            return;
+        }
+        if (!Main.hasFocus && !Probe) return;
+        var device = m.GraphicsDevice;
+        var pp = device.PresentationParameters;
+        try
+        {
+            if (!pp.IsFullScreen || pp.BackBufferWidth != 1920 || pp.BackBufferHeight != 1080)
+                throw new InvalidOperationException("Expected fullscreen 1920x1080");
+            if (encoder == null)
+            {
+                var info = new System.Diagnostics.ProcessStartInfo("/opt/homebrew/bin/ffmpeg",
+                    "-nostdin -n -hide_banner -loglevel error -f rawvideo -pixel_format rgba -video_size 1920x1080 -framerate 60 -i pipe:0 -an " +
+                    "-vf scale=out_color_matrix=bt709:flags=fast_bilinear -c:v libx264 -preset ultrafast -crf 13 -threads 5 -g 45 " +
+                    "-pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +frag_keyframe+empty_moov+default_base_moof " +
+                    $"\"{Path.Combine(Film, $"08-{round:D2}.mp4")}\"")
+                    { UseShellExecute = false, RedirectStandardInput = true };
+                encoder = System.Diagnostics.Process.Start(info);
+                frames = 0;
+                Console.WriteLine($"FILM start round={round} tick={Main.GameUpdateCount} 1920x1080");
+            }
+            pixels ??= new byte[1920 * 1080 * 4];
+            device.GetBackBufferData(pixels);
+            encoder.StandardInput.BaseStream.Write(pixels);
+            if (++frames % 60 == 0) Console.WriteLine($"FILM frame={frames} tick={Main.GameUpdateCount} cam={Main.screenPosition}");
+            if (tail > 0 && --tail == 0) CloseFilm();
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine("FILM_FAIL " + e);
+            CloseFilm();
+            done = true;
+            Recording = false;
+        }
+    }
+
+    void CloseFilm()
+    {
+        using var process = encoder;
+        if (process == null) return;
+        encoder = null;
+        process.StandardInput.Close();
+        process.WaitForExit();
+        Console.WriteLine($"FILM end round={round} frames={frames} exit={process.ExitCode}");
+    }
+
+    void Scene()
+    {
+        Main.autoSave = Main.autoPause = Config.I.AgentFreezeWhileThinking = Config.I.AiClient = false;
+        Config.I.AgentEnabled = !HookProbe;
+        Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+        Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+        if (Film != null)
+        {
+            Main.SetDisplayMode(1920, 1080, true);
+            Main.BackgroundEnabled = true;
+            Main.mapStyle = 0;
+        }
+        Main.dayTime = true;
+        Main.time = 24000;
+        Main.StopRain();
+        Main.playerInventory = Main.hideUI = false;
+        Main.musicVolume = 0;
+        Human = Main.LocalPlayer;
+        Bot = (Player)typeof(NativeAgent).GetMethod("CreateHostedBot", Flags).Invoke(null, null);
+        var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+        var data = settings.GetMethod("For", Flags).Invoke(null, new object[] { Bot });
+        settings.GetProperty("Mode").SetValue(data, 0);
+        settings.GetProperty("Talk").SetValue(data, ChatStart ? 1 : 0);
+        settings.GetProperty("Decision").SetValue(data, 3);
+        settings.GetProperty("CustomName").SetValue(data, "Myon");
+        Bot.name = "Myon";
+        Bot.hairColor = Color.LightSkyBlue;
+        Bot.shirtColor = Color.DarkBlue;
+        PrepareRound();
+    }
+
+    void PrepareRound()
+    {
+        round++;
+        HoldingCover = Defend;
+        elapsed = 0;
+        terrain.Clear();
+        int x = Main.spawnTileX, y = Main.spawnTileY - 36;
+        Console.WriteLine($"ARENA {x} {y} probe={Probe} human={Human.whoAmI} bot={Bot.whoAmI} round={round}");
+        foreach (var shot in Main.ActiveProjectiles)
+            if (shot.owner == Human.whoAmI || shot.owner == Bot.whoAmI) shot.Kill();
+        for (int dx = -85; dx <= 85; dx++)
+            for (int dy = -40; dy <= 1; dy++) Main.tile[x + dx, y + dy].ClearEverything();
+        for (int dx = -85; dx <= 85; dx++)
+        {
+            for (int dy = 0; dy <= 1; dy++) WorldGen.PlaceTile(x + dx, y + dy, TileID.WoodBlock, true, true);
+            if (Math.Abs(dx) % 32 < 23) WorldGen.PlaceTile(x + dx, y - 7, TileID.Platforms, true, true);
+            if (Math.Abs(dx) % 32 >= 10) WorldGen.PlaceTile(x + dx, y - 14, TileID.Platforms, true, true);
+            if (Probe && !Rifle && !TerrainProbe && !Defend && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
+        }
+        foreach (int side in new[] { x - 86, x + 86 })
+        {
+            for (int row = y - 90; row <= y + 1; row++)
+            {
+                Main.tile[side, row].ClearEverything();
+                WorldGen.PlaceTile(side, row, TileID.WoodBlock, true, true);
+                var wall = Main.tile[side, row];
+                if (!wall.HasUnactuatedTile || wall.TileType != TileID.WoodBlock)
+                    throw new InvalidOperationException($"Missing side wall at {side},{row}");
+            }
+        }
+        Console.WriteLine($"BOUNDS left={x - 86} right={x + 86} floor={y} top={y - 90} round={round}");
+        if (TerrainProbe || HumanGuard || Defend)
+        {
+            int side = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_MIRROR") == "1" ? -1 : 1;
+            if (MirrorRematch && round == 2) side = -side;
+            int wall = x - 11 * side;
+            if (BoxProbe)
+            {
+                for (int row = y - 1; row >= y - 5; row--)
+                {
+                    WorldGen.PlaceTile(wall, row, TileID.WoodBlock, true, true);
+                    WorldGen.PlaceTile(wall + side * 3, row, TileID.WoodBlock, true, true);
+                }
+                for (int col = 1; col <= 2; col++)
+                    WorldGen.PlaceTile(wall + side * col, y - 5, TileID.WoodBlock, true, true);
+                Equip(Human, wall + 2 * side + (side < 0 ? 1 : 0), y);
+                Equip(Bot, wall - 20 * side, y);
+                Console.WriteLine($"BOX_PROBE wall={wall} side={side} floor={y} human={Human.position} bot={Bot.position}");
+                return;
+            }
+            for (int row = y - 6; row < y; row++)
+                WorldGen.PlaceTile(wall, row, TileID.WoodBlock, true, true);
+            WorldGen.PlaceTile(wall - side, y - 6, TileID.WoodBlock, true, true);
+            for (int dx = 1; dx <= 3; dx++)
+                WorldGen.PlaceTile(wall + dx * side, y - 5, TileID.WoodBlock, true, true);
+            for (int row = y - 1; row >= y - 4; row--)
+            {
+                WorldGen.PlaceTile(wall + side, row, TileID.Platforms, true, true);
+                var tile = Main.tile[wall + side, row];
+                if (row < y - 1) tile.Slope = side > 0 ? SlopeType.SlopeDownLeft : SlopeType.SlopeDownRight;
+            }
+            var defender = Defend ? Bot : Human;
+            Equip(defender, wall + 2 * side, y);
+            defender.position = new Vector2(wall * 16 + 8 + side * 28.01f - defender.width * .5f, (y - 4) * 16 + .01f);
+            Equip(Defend ? Human : Bot, wall + (2 - 40) * side, y);
+            Console.WriteLine($"TERRAIN_PROBE wall={wall} floor={y} human={Human.position} bot={Bot.position} defender={defender.name}");
+            return;
+        }
+        if (ContactProbe)
+        {
+            Equip(Human, x, y);
+            Equip(Bot, x + 3, y);
+            return;
+        }
+        bool close = Probe && !Rifle;
+        Equip(Human, HookProbe ? x - 68 * PursuitDirection : close ? x : x - 12, close ? y - 5 : y);
+        Equip(Bot, HookProbe ? x + 68 * PursuitDirection : close ? x + 2 : x + 12, y);
+    }
+
+    static void AllowArenaTerrain()
+    {
+        int x = Main.spawnTileX, y = Main.spawnTileY - 36;
+        static JsonObject Rect(int left, int top, int width, int height) => new()
+            { ["x"] = left, ["y"] = top, ["w"] = width, ["h"] = height };
+        var constraints = new JsonObject
+        {
+            ["allow_mining"] = true, ["allow_placing"] = true,
+            ["protected_rects"] = new JsonArray(
+                Rect(0, 0, x - 85, Main.maxTilesY), Rect(x + 86, 0, Main.maxTilesX - x - 86, Main.maxTilesY),
+                Rect(0, 0, Main.maxTilesX, y - 40), Rect(0, y, Main.maxTilesX, Main.maxTilesY - y))
+        };
+        var update = PvpDuel.UpdateDirective(new JsonObject
+            { ["session"] = PvpDuel.Session, ["constraints"] = constraints }, fromPlayer: true);
+        if (update["ok"] == null) throw new InvalidOperationException(update.ToJsonString());
+        Console.WriteLine($"ARENA_TERRAIN {constraints}");
+    }
+
+    static void Equip(Player p, int x, int y)
+    {
+        p.RemoveAllGrapplingHooks();
+        foreach (var slots in new[] { p.inventory, p.armor, p.miscEquips })
+            for (int i = 0; i < slots.Length; i++) slots[i] = new Item();
+        p.inventory[0] = new Item(Rifle ? ModContent.Find<ModItem>("Gensokyo/KappaWaterRifle").Type : ItemID.TheUndertaker);
+        p.inventory[1] = new Item(ItemID.BonePickaxe);
+        p.inventory[2] = new Item(ItemID.WoodPlatform, 999);
+        p.inventory[3] = new Item(ItemID.Wood, 999);
+        p.inventory[5] = new Item(ItemID.FieryGreatsword);
+        if (!p.inventory[5].Prefix(PrefixID.Legendary) || p.inventory[5].prefix != PrefixID.Legendary)
+            throw new InvalidOperationException("Volcano prefix failed");
+        for (int i = 0; i < 6; i++)
+            Console.WriteLine($"GEAR {p.whoAmI} {i + 1} {p.inventory[i].type} {p.inventory[i].prefix} {p.inventory[i].AffixName()}");
+        p.inventory[54] = new Item(Rifle ? ModContent.Find<ModItem>("Gensokyo/HydroCharge").Type : ItemID.MusketBall, 999);
+        p.miscEquips[4] = new Item(ItemID.RubyHook);
+        Console.WriteLine($"EQUIP {p.whoAmI} hook={p.miscEquips[4].type} {p.miscEquips[4].Name}");
+        p.armor[3] = new Item(ItemID.CloudinaBottle);
+        p.armor[4] = new Item(ItemID.HermesBoots);
+        if (Rifle)
+        {
+            p.armor[0] = new Item(ItemID.PlatinumHelmet);
+            p.armor[1] = new Item(ItemID.PlatinumChainmail);
+            p.armor[2] = new Item(ItemID.PlatinumGreaves);
+            p.armor[5] = new Item(ItemID.Shackle);
+            for (int i = 3; i <= 5; i++)
+                if (!p.armor[i].Prefix(PrefixID.Warding)) throw new InvalidOperationException("Warding prefix failed");
+            p.armor[10] = new Item(ItemID.FamiliarWig);
+            p.armor[11] = new Item(ItemID.FamiliarShirt);
+            p.armor[12] = new Item(ItemID.FamiliarPants);
+        }
+        p.ConsumedLifeCrystals = 15;
+        p.ConsumedLifeFruit = 0;
+        p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
+        p.difficulty = 0;
+        p.velocity = Vector2.Zero;
+        p.Bottom = new Vector2(x * 16, y * 16);
+        p.fallStart = y;
+        p.selectedItem = p.team = 0;
+        p.hostile = false;
+        p.AddBuff(BuffID.Shine, 36000, true);
+    }
+
+    public override void PostUpdateEverything()
+    {
+        if (!opened || Main.gameMenu || done) return;
+        try
+        {
+            if (++tick == 45) Scene();
+            if (waitingForRespawn)
+            {
+                if (tail > 0 || Human.dead || Bot.dead || Human.immune || Bot.immune) return;
+                waitingForRespawn = false;
+                PrepareRound();
+                tick = 45;
+            }
+            if (tick < 90) return;
+            if (tick == 90)
+            {
+                startHeld = true;
+                if (ContactProbe)
+                    foreach (var weapon in new[] { Bot.inventory[0], Bot.inventory[5] })
+                        Console.WriteLine($"CONTACT {weapon.Name} damage={Bot.GetWeaponDamage(weapon)} use={weapon.useTime} animation={weapon.useAnimation} reuse={weapon.reuseDelay} scale={Bot.GetAdjustedItemScale(weapon)} frame={Bot.GetItemDrawFrame(weapon.type)}");
+                Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight} round={round} defense={(int)Human.statDefense}/{(int)Bot.statDefense}");
+                Console.WriteLine($"DUEL start={Keys.H} humanNoKnockback={Human.noKnockback} botNoKnockback={Bot.noKnockback}");
+                if (Film == null && !Probe && !HookProbe) Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
+                    ? $"第 {round} 局准备就绪，关闭背包后按 H 开战。" : $"Round {round} ready. Close inventory and press H to start.");
+            }
+            if (HookProbe)
+            {
+                ProbePursuit();
+                return;
+            }
+            if (!Recording)
+            {
+                ObserveTerrain(Human);
+                ObserveTerrain(Bot);
+                bool held = Main.keyState.IsKeyDown(Keys.H);
+                bool pressed = held && !startHeld;
+                startHeld = held;
+                if (!Probe && (!Main.hasFocus || Main.drawingPlayerChat || Main.playerInventory || !pressed)) return;
+                Human.hostile = true;
+                if (ChatStart)
+                {
+                    awaitingDuel = true;
+                    challenge = round == 1 ? "Myon, duel me!" : "Duel me again, Myon!";
+                    panel = typeof(AgentPanel).GetField("state", PanelFields).GetValue(ModContent.GetInstance<AgentPanel>());
+                    if (!(bool)panel.GetType().GetProperty("Open", PanelFields).GetValue(panel))
+                        panel.GetType().GetMethod("Toggle", PanelFields).Invoke(panel, null);
+                    draft = panel.GetType().GetField("draft", PanelFields).GetValue(panel);
+                }
+                else if (HoldingCover) Bot.hostile = true;
+                else StartDuel();
+                Recording = true;
+                Console.WriteLine($"START {Main.GameUpdateCount} round={round}");
+            }
+            Frame(Human, Bot);
+            Frame(Bot, Human);
+            if (awaitingDuel && draft != null && elapsed >= 12)
+            {
+                int index = (elapsed - 12) / 4;
+                if (index < challenge.Length && elapsed % 4 == 0)
+                    draft.GetType().GetMethod("SetText", PanelFields | BindingFlags.DeclaredOnly)
+                        .Invoke(draft, new object[] { challenge[..(index + 1)] });
+                if (index == challenge.Length + 6)
+                {
+                    panel.GetType().GetMethod("Send", PanelFields).Invoke(panel, null);
+                    Console.WriteLine($"CHAT_SEND {Main.GameUpdateCount} round={round} {challenge}");
+                    draft = null;
+                }
+            }
+            if (awaitingDuel && Bot.hostile)
+                AsBot(Bot, () =>
+                {
+                    if (!PvpDuel.Active) return;
+                    awaitingDuel = false;
+                    panel.GetType().GetMethod("Close", PanelFields).Invoke(panel, null);
+                    AllowArenaTerrain();
+                    Console.WriteLine($"CHAT_DUEL {Main.GameUpdateCount} round={round} session={PvpDuel.Session}");
+                });
+            if (HoldingCover && !Human.dead && !Bot.dead && (Bot.statLife < Bot.statLifeMax2
+                || Collision.CanHitLine(Human.position, Human.width, Human.height,
+                    Bot.position, Bot.width, Bot.height)))
+            {
+                Console.WriteLine($"BREACH {Main.GameUpdateCount} botHp={Bot.statLife} human={Human.position} bot={Bot.position}");
+                HoldingCover = false;
+                StartDuel();
+            }
+            ObserveTerrain(Human);
+            ObserveTerrain(Bot);
+            elapsed++;
+            if (Human.dead || Bot.dead || (Probe && elapsed >= (TerrainProbe ? 1200 : 480)))
+                Finish(Human.dead ? "human_dead" : Bot.dead ? "bot_dead" : "probe");
+        }
+        catch (Exception e)
+        {
+            done = true;
+            Recording = false;
+            Console.WriteLine("FAIL " + e);
+            if (Probe || HookProbe) Main.instance.Exit();
+        }
+    }
+
+    static void StartDuel() => AsBot(Bot, () =>
+    {
+        string instructions = RifleProbe ? "Use the learned secondary shot when available with a clear shot, primary between uses."
+            : TerrainProbe ? Environment.GetEnvironmentVariable("TB_TERRAIN_INSTRUCTIONS") ?? "" : "";
+        if (ContactProbe) Console.WriteLine("CONTACT fixed ranged intent, no model");
+        if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, instructions, out string reason,
+            decide: ContactProbe ? (_, _) => System.Threading.Tasks.Task.FromResult(new PvpTactics.Decision("m0", "ranged")) : null,
+            untilStopped: true))
+            throw new InvalidOperationException(reason);
+        if (!Probe || TerrainProbe || Defend) AllowArenaTerrain();
+    });
+
+    void ProbePursuit()
+    {
+        if (!Recording)
+        {
+            Human.hostile = Bot.hostile = true;
+            Human.GetModPlayer<ActorTrace>().StartPursuit();
+            Recording = true;
+            Console.WriteLine($"START {Main.GameUpdateCount} round={round} hook_probe");
+        }
+        Frame(Human, Bot);
+        Frame(Bot, Human);
+        if (!latched && Human.grapCount > 0) latches++;
+        latched = Human.grapCount > 0;
+        if (latched && latches >= 3 && !fired)
+        {
+            int id = Projectile.NewProjectile(Bot.GetSource_Misc("Pvp08"), Human.Center + new Vector2(54 * PursuitDirection, 0),
+                new Vector2(-10 * PursuitDirection, 0), ProjectileID.Bullet, 24, 3, Bot.whoAmI);
+            fired = true;
+            Console.WriteLine($"HOOK_BULLET {Main.GameUpdateCount} slot={id} latch={latches}");
+        }
+        if (++elapsed < 480 && Math.Abs(Bot.Center.X - Human.Center.X) > 8 * 16 && !Human.dead) return;
+        done = true;
+        Recording = false;
+        Console.WriteLine($"FINISH {Main.GameUpdateCount} hook_probe frames={elapsed} latches={latches} hp={Human.statLife} round={round}");
+        Main.instance.Exit();
+    }
+
+    void ObserveTerrain(Player p)
+    {
+        var center = p.Center.ToTileCoordinates();
+        for (int x = center.X - 10; x <= center.X + 10; x++)
+        for (int y = center.Y - 10; y <= center.Y + 10; y++)
+        {
+            if (!WorldGen.InWorld(x, y)) continue;
+            var tile = Main.tile[x, y];
+            var current = tile.HasTile ? ((int)tile.TileType, (int)tile.Slope, tile.IsHalfBlock) : (-1, 0, false);
+            if (terrain.TryGetValue((x, y), out var previous))
+            {
+                if (previous == current) continue;
+                Console.WriteLine($"TILE {Main.GameUpdateCount} {x} {y} {previous.Type} {current.Item1} {current.Item2} {current.Item3}");
+            }
+            else if (tile.HasTile) Console.WriteLine($"BASE {Main.GameUpdateCount} {x} {y} {current.Item1} {current.Item2} {current.Item3}");
+            terrain[(x, y)] = current;
+        }
+    }
+
+    void Finish(string reason)
+    {
+        done = Probe && !(MirrorRematch && round == 1);
+        Recording = false;
+        AsBot(Bot, () =>
+        {
+            Console.WriteLine($"FINISH {Main.GameUpdateCount} {reason} frames={elapsed} decisions={PvpDuel.Decisions} outcome={PvpDuel.Outcome} round={round}");
+            PvpDuel.Stop("trial_end");
+        });
+        Human.hostile = Bot.hostile = false;
+        if (done)
+        {
+            CloseFilm();
+            Main.instance.Exit();
+        }
+        else
+        {
+            waitingForRespawn = true;
+            if (Probe) return;
+            if (Film != null) { tail = 100; return; }
+            Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
+                ? $"第 {round} 局结束，复活后重置场地和装备。" : $"Round {round} over. Arena and gear reset after respawn.");
+        }
+    }
+
+    public override void OnWorldUnload()
+    {
+        CloseFilm();
+        if (Recording) Console.WriteLine($"FINISH {Main.GameUpdateCount} unload frames={elapsed} round={round}");
+        Recording = false;
+        Human = Bot = null;
+        done = true;
+    }
+
+    internal static string Controls(Player p) => $"{(p.controlLeft ? "L" : "")}{(p.controlRight ? "R" : "")}{(p.controlUp ? "U" : "")}{(p.controlDown ? "D" : "")}{(p.controlJump ? "J" : "")}{(p.controlHook ? "G" : "")}{(p.controlUseItem ? "A" : "")}{(p.controlUseTile ? "T" : "")}-";
+
+    static void Frame(Player p, Player other)
+    {
+        bool los = Collision.CanHitLine(p.position, p.width, p.height, other.position, other.width, other.height);
+        Console.WriteLine($"FRAME {Main.GameUpdateCount} {p.whoAmI} {p.position.X:F2} {p.position.Y:F2} {p.width} {p.height} {p.velocity.X:F2} {p.velocity.Y:F2} {p.direction} {Controls(p)} {p.selectedItem} {p.HeldItem.type} {p.itemAnimation} {p.itemTime} {p.statLife} {p.grapCount} {p.jump} {p.immuneTime} {los} {p.inventory[2].stack} {p.inventory[3].stack}");
+    }
+
+    static void Sword(On_Player.orig_ItemCheck_MeleeHitPVP orig, Player self, Item item, Rectangle rect, int damage, float knockBack)
+    {
+        if (Recording && (self == Human || self == Bot))
+        {
+            var target = (self == Human ? Bot : Human).Hitbox;
+            Console.WriteLine($"MELEE {Main.GameUpdateCount} {self.whoAmI} {item.type} {rect} {target} {rect.Intersects(target)}");
+        }
+        orig(self, item, rect, damage, knockBack);
+    }
+}
+
+public sealed class ActorTrace : ModPlayer
+{
+    Port.GameSensor sensor;
+    Func<Player, Port.DodgeIntent, Port.CombatSnapshot, bool, Port.ActionResult> apply;
+    int inputFrames;
+
+    internal void StartPursuit()
+    {
+        sensor = new Port.GameSensor();
+        var movement = new Port.GameMovement();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(Port.GameMovement).GetProperty("PvpPursuit", flags).SetValue(movement, true);
+        apply = typeof(Port.GameMovement).GetMethod("Apply", flags, null,
+            new[] { typeof(Player), typeof(Port.DodgeIntent), typeof(Port.CombatSnapshot), typeof(bool) }, null)
+            .CreateDelegate<Func<Player, Port.DodgeIntent, Port.CombatSnapshot, bool, Port.ActionResult>>(movement);
+    }
+
+    public override bool PreItemCheck()
+    {
+        if (Trial.Recording && Trial.HoldingCover && Player == Trial.Bot && Player == Main.LocalPlayer)
+        {
+            FireFromCover(Trial.Human);
+            if (Player.controlUseItem)
+            {
+                Player.releaseUseItem = true;
+                Console.WriteLine($"GUARD {Main.GameUpdateCount} aim={Main.MouseWorld} delay={Player.delayUseItem}");
+            }
+        }
+        return true;
+    }
+
+    public override void SetControls()
+    {
+        if (Trial.Recording && Player == Trial.Human)
+        {
+            if (Trial.HookProbe)
+            {
+                var size = inputFrames < 18 ? Port.Magnitude.Medium : Port.Magnitude.Small;
+                var direction = Trial.PursuitDirection > 0 ? Port.DodgeDirection.Right : Port.DodgeDirection.Left;
+                var intent = new Port.DodgeIntent(direction, size, Port.Magnitude.None, false);
+                var snapshot = sensor.CapturePlayer(Player, Trial.Bot, 1 + (ulong)inputFrames++ / 18, intent, 300);
+                var result = apply(Player, intent, snapshot, true);
+                Console.WriteLine($"HOOK_INPUT {Main.GameUpdateCount} seq={snapshot.Sequence} reason={result.Reason}");
+            }
+            if (Trial.TerrainProbe && !Trial.BoxProbe) FireFromCover(Trial.Bot);
+            if (Trial.RifleProbe)
+            {
+                int t = ++inputFrames;
+                var aim = (t == 450 ? Player.Center + new Vector2(60, 120) : Trial.Bot.Center) - Main.screenPosition;
+                Main.mouseX = (int)aim.X;
+                Main.mouseY = (int)aim.Y;
+                Player.selectedItem = 0;
+                Main.mouseRight = PlayerInput.Triggers.Current.MouseRight = Player.controlUseTile = t is 75 or 180 or 450;
+                foreach (var (key, bindings) in PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus)
+                    if (key.Contains('/') && bindings.Contains("Mouse2") && PlayerInput.Triggers.Current.KeyStatus.ContainsKey(key))
+                        PlayerInput.Triggers.Current.KeyStatus[key] = Player.controlUseTile;
+                PlayerInput.Triggers.Update();
+                PlayerLoader.ProcessTriggers(Player, PlayerInput.Triggers.Current);
+                Main.mouseRightRelease = Player.controlUseTile;
+                Player.controlUseItem = t is 10 or 120 or 255;
+                if (Player.controlUseTile || Player.controlUseItem)
+                    Console.WriteLine($"RIFLE_INPUT {Main.GameUpdateCount} t={t} right={Player.controlUseTile} ammo={Player.inventory[54].stack}");
+            }
+            Console.WriteLine($"INPUT {Main.GameUpdateCount} {Trial.Controls(Player)} {Player.selectedItem} {Main.MouseWorld.X:F2} {Main.MouseWorld.Y:F2} {Player.tileTargetX} {Player.tileTargetY}");
+        }
+    }
+
+    void FireFromCover(Player opponent)
+    {
+        var delta = opponent.Center - Player.Center;
+        float rise = Math.Clamp(delta.Y / Math.Max(1, Math.Abs(delta.X)), -.255f, .003f);
+        var cursor = Player.Center + new Vector2(delta.X > 0 ? 546 : -546, 546 * rise) - Main.screenPosition;
+        Main.mouseX = (int)cursor.X;
+        Main.mouseY = (int)cursor.Y;
+        Player.selectedItem = 0;
+        Player.controlUseItem = Player.itemAnimation == 0 && Player.itemTime == 0;
+    }
+
+    public override void OnHurt(Player.HurtInfo info)
+    {
+        if (!Trial.Recording || (Player != Trial.Human && Player != Trial.Bot)) return;
+        var src = info.DamageSource;
+        Console.WriteLine($"HURT {Main.GameUpdateCount} {Player.whoAmI} {info.PvP} {info.Damage} {src.SourcePlayerIndex} {src.SourceProjectileType} {src.SourceProjectileLocalIndex}");
+    }
+}
+
+public sealed class ShotTrace : GlobalProjectile
+{
+    public override bool OnTileCollide(Projectile p, Vector2 oldVelocity)
+    {
+        if (Trial.Recording && p.owner == Trial.Human.whoAmI && p.damage > 0)
+            Console.WriteLine($"TILE_IMPACT {Main.GameUpdateCount} {p.identity} {p.type} {p.Center.X:F2} {p.Center.Y:F2} {oldVelocity}");
+        return true;
+    }
+
+    public override void OnSpawn(Projectile p, IEntitySource source)
+    {
+        if (Trial.Recording && (p.owner == Trial.Human.whoAmI || p.owner == Trial.Bot.whoAmI))
+            Console.WriteLine($"SHOT {Main.GameUpdateCount} {p.owner} {p.type} {p.identity} {p.whoAmI} {p.Center} {p.velocity} {p.damage} source={source.GetType().Name} alt={Main.player[p.owner].altFunctionUse} right={Main.player[p.owner].controlUseTile} left={Main.player[p.owner].controlUseItem}");
+    }
+
+    public override void PostAI(Projectile p)
+    {
+        if (!Trial.Recording || (p.owner != Trial.Human.whoAmI && p.owner != Trial.Bot.whoAmI)) return;
+        if (p.aiStyle == 7)
+            Console.WriteLine($"HOOK {Main.GameUpdateCount} {p.owner} {p.identity} {p.ai[0]} {p.Center}");
+        else if (p.damage > 0)
+            Console.WriteLine($"PATH {Main.GameUpdateCount} {p.owner} {p.identity} {p.type} {p.Center.X:F2} {p.Center.Y:F2} {p.tileCollide}");
+    }
+}
+
+public sealed class QuietArena : GlobalNPC
+{
+    public override void EditSpawnRate(Player player, ref int spawnRate, ref int maxSpawns)
+    {
+        if (Trial.Enabled) maxSpawns = 0;
+    }
+}

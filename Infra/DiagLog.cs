@@ -7,10 +7,56 @@ namespace TerraBlind
     public static class DiagLog
     {
         private static readonly object _lock = new object();
+        private static readonly Queue<(string path, string line)> _pending = new();
+        private static System.Threading.Tasks.Task _writer;
+
+        internal static void Append(string path, string line)
+        {
+            lock (_lock)
+            {
+                while (_pending.Count >= RingSize) System.Threading.Monitor.Wait(_lock);
+                _pending.Enqueue((path, line));
+                _writer ??= System.Threading.Tasks.Task.Run(Drain);
+            }
+        }
+
+        private static void Drain()
+        {
+            while (true)
+            {
+                string path, line;
+                lock (_lock)
+                {
+                    if (_pending.Count == 0)
+                    {
+                        _writer = null;
+                        return;
+                    }
+                    (path, line) = _pending.Dequeue();
+                    if (_pending.Count > 0 && _pending.Peek().path == path)
+                    {
+                        var batch = new System.Text.StringBuilder(line);
+                        while (_pending.Count > 0 && _pending.Peek().path == path)
+                            batch.Append(_pending.Dequeue().line);
+                        line = batch.ToString();
+                    }
+                    System.Threading.Monitor.PulseAll(_lock);
+                }
+                try { File.AppendAllText(path, line); } catch { }
+            }
+        }
+
+        internal static void Flush()
+        {
+            System.Threading.Tasks.Task writer;
+            lock (_lock) writer = _writer;
+            writer?.Wait();
+        }
         private static string _logPath;
         private static string _eventsPath;
         private static string _runPath;   // when set, Write goes here (one file per execution) instead of the shared log
         private static string _runsDir;
+        private static readonly Dictionary<string, int> _runNumbers = new();
 
         // Begin a per-execution log file. name = caller-built "sx_sy__gx_gy"; collisions get _2, _3, ... suffixes so
         // repeated runs between the same cells stay separate. all subsequent Write() calls land in this file until the
@@ -27,10 +73,13 @@ namespace TerraBlind
                         _runsDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(_logPath), "runs");
                         Directory.CreateDirectory(_runsDir);
                     }
-                    string p = System.IO.Path.Combine(_runsDir, name + ".log");
-                    for (int n = 2; File.Exists(p); n++) p = System.IO.Path.Combine(_runsDir, $"{name}_{n}.log");
-                    _runPath = p;
-                    File.WriteAllText(_runPath, "");
+                    _runNumbers.TryGetValue(name, out int n);
+                    do
+                    {
+                        n++;
+                        _runPath = Path.Combine(_runsDir, n == 1 ? name + ".log" : $"{name}_{n}.log");
+                    } while (File.Exists(_runPath));
+                    _runNumbers[name] = n;
                 }
                 catch { _runPath = null; }
                 return _runPath;
@@ -44,7 +93,14 @@ namespace TerraBlind
         private static int _ringHead = 0;
 
         // 换目录了就把缓存的路径丢掉,下次写日志重新取 --- 不清的话第二局还写第一局的文件
-        internal static void ResetPaths() { _logPath = null; _eventsPath = null; _runsDir = null; _runPath = null; }
+        internal static void ResetPaths()
+        {
+            lock (_lock)
+            {
+                _runNumbers.Clear();
+                _logPath = _eventsPath = _runsDir = _runPath = null;
+            }
+        }
 
         private static string LogPath
         {
@@ -71,7 +127,7 @@ namespace TerraBlind
         {
             string p = _runPath ?? LogPath;
             if (string.IsNullOrEmpty(p)) return;
-            try { lock (_lock) { File.AppendAllText(p, $"{Main.GameUpdateCount} {msg}\n"); } } catch { }
+            Append(p, $"{Main.GameUpdateCount} {msg}\n");
         }
 
         // 高频逐帧诊断走这个。Trace 关着就是一次布尔判断,零 IO、零字符串拼接(调用方用 interpolation 时仍会拼,
@@ -90,7 +146,7 @@ namespace TerraBlind
                 {
                     _ring[_ringHead] = json;
                     _ringHead = (_ringHead + 1) % RingSize;
-                    File.AppendAllText(_eventsPath, json + "\n");
+                    Append(_eventsPath, json + "\n");
                 }
             }
             catch { }

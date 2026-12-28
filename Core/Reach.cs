@@ -31,10 +31,12 @@ namespace TerraBlind
 		// 【手上拿什么就按什么量】。通用光标动作(ActExecutor)挖和放都可能,写死一把尺子必错一半:
 		// 用 CanPlace 会在挖不到的地方放行(宽出 blockRange),用 CanMine 又会把够得着的放置判成够不着。
 		public static bool CanUse(Player p, int tx, int ty)
+			=> CanUse(p, tx, ty, p.HeldItem);
+
+		internal static bool CanUse(Player p, int tx, int ty, Item it)
 		{
-			var it = p.HeldItem;
-			bool placing = it != null && !it.IsAir && it.createTile >= 0;
-			return placing ? CanPlace(p, tx, ty) : CanMine(p, tx, ty);
+			if (it == null || it.IsAir) return CanMine(p, tx, ty, 0);
+			return it.createTile >= 0 || it.createWall > 0 ? CanPlace(p, tx, ty, it) : CanMine(p, tx, ty, it);
 		}
 
 		// 挖:vanilla Player.cs:46562 IsTargetTileInItemRange
@@ -44,6 +46,7 @@ namespace TerraBlind
 
 		// 放:vanilla Player.cs:38990,比挖多一项 blockRange
 		public static bool CanPlace(Player p, int tx, int ty) => Box(p, tx, ty, HeldBoost(p), p.blockRange);
+		internal static bool CanPlace(Player p, int tx, int ty, Item item) => Box(p, tx, ty, item.tileBoost, p.blockRange);
 
 		// 手上那件的 tileBoost。手是空的就按 0。没东西可用,范围谈不上加成
 		static int HeldBoost(Player p)
@@ -53,13 +56,19 @@ namespace TerraBlind
 		}
 
 		static bool Box(Player p, int tx, int ty, int boost, int extra)
+			=> Box(p.position, p.width, p.height, tx, ty, boost, extra);
+
+		internal static bool CanMineFrom(Microsoft.Xna.Framework.Vector2 position, int width, int height, int tx, int ty, int boost)
+			=> Box(position, width, height, tx, ty, boost, 0);
+
+		static bool Box(Microsoft.Xna.Framework.Vector2 position, int width, int height, int tx, int ty, int boost, int extra)
 		{
 			float rx = Player.tileRangeX + boost + extra;
 			float ry = Player.tileRangeY + boost + extra;
-			return p.position.X / 16f - rx <= tx
-				&& (p.position.X + p.width) / 16f + rx - 1f >= tx
-				&& p.position.Y / 16f - ry <= ty
-				&& (p.position.Y + p.height) / 16f + ry - 2f >= ty;
+			return position.X / 16f - rx <= tx
+				&& (position.X + width) / 16f + rx - 1f >= tx
+				&& position.Y / 16f - ry <= ty
+				&& (position.Y + height) / 16f + ry - 2f >= ty;
 		}
 	}
 }

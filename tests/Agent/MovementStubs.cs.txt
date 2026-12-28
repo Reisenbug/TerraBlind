@@ -6,6 +6,11 @@ using Terraria;
 
 namespace TerraBlind.JevariaCombat;
 
+static class ProjectileAim
+{
+    internal static bool WantsUseInput(Player player, Item weapon) => true;
+}
+
 public class GameSensor
 {
     public const int WorldEdgeCells = 40;
@@ -32,15 +37,20 @@ public class GameSensor
 
 public class GameMovement
 {
-    internal bool CommitGrapple { get; init; }
+    internal bool PvpPursuit { get; set; }
     internal bool GrappleActive => false;
     internal static JsonObject GrappleState(Player player, bool findAnchors) => new() { ["equipped_type"] = player.miscEquips[4].type };
     public const int HorizontalReserveCells = 35, UpperReserveCells = 18, LowerReserveCells = 4;
     public static int Calls;
     public static bool ExtraJumpObserved;
-    public ActionResult Apply(Player p, DodgeIntent intent, CombatSnapshot snapshot)
+    public ActionResult Apply(Player p, DodgeIntent intent, CombatSnapshot snapshot, bool recoverAttachment = false)
     {
         Calls++; ExtraJumpObserved = snapshot.CanDoubleJump;
+        if (recoverAttachment && p.grapCount > 0 && intent.Direction != DodgeDirection.Stay)
+        {
+            p.controlJump = p.releaseJump = true;
+            return new(intent, DodgeIntent.Idle, "jump off existing grapple");
+        }
         p.controlRight = intent.Direction is DodgeDirection.Right or DodgeDirection.UpRight;
         p.controlLeft = false; p.controlJump = intent.Direction == DodgeDirection.UpRight;
         return new(intent, intent, "");

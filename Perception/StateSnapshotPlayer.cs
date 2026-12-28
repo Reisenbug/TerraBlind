@@ -8,45 +8,65 @@ namespace TerraBlind
 {
 	public class StateSnapshotPlayer : ModPlayer
 	{
-		// 每间房要一个火把,而火把合不出来(配方要凝胶,这世界不刷怪),只能开箱砸罐。
-		// 沿下丛林的路收会一路走到丛林深处,房子反而没盖成。直接发,别让它成为流程的坎。
-		public override System.Collections.Generic.IEnumerable<Item> AddStartingItems(bool mediumCoreDeath)
-		{
-			yield return new Item(ItemID.Torch, 4);
-		}
-
 		private const int ControlTimeoutTicks = 60;
 		private const int JumpHoldFrames = 15;
 		private const int AutoJumpCooldownFrames = 10;
 		private int _jumpFramesLeft;
 		private int _autoJumpCooldown;
 		private float _prevVy;
-		private static int _bridgeStartTick;   // 测铺路用时:开工那一帧,铺完报一次
-		public static bool JumpPlaceEnabled = false;
-		static bool _uiBlocking;
-		static uint _uiBlockFrom;
-		public static bool WalkTraceEnabled = false;
+		sealed class ActorState
+		{
+		    public int _bridgeStartTick;
+		    public bool JumpPlaceEnabled = false;
+		    public bool _uiBlocking;
+		    public uint _uiBlockFrom;
+		    public bool WalkTraceEnabled = false;
+		    public volatile SiteResult _site;
+		    public (int x, int y)? _pendingHouse;
+		    public int _houseNavTries;
+		    public uint _grabTickedAt;
+		    public bool _hellHouseStarted;
+		    public (int x, int y)? _pendingStand;
+		    public System.Collections.Generic.List<(int x, int y)> _pendingDeck;
+		    public int _deckFrom;
+		    public bool _wofAfterDeck;
+		    public HellConstruction _hellConstruction;
+		    public HellConstruction _pausedConstruction;
+		    public string HellRecoveryFailure;
+		    public bool HellConstructionResumed;
+		    public int _deckStarve;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref int _bridgeStartTick => ref BotState._bridgeStartTick;   // 测铺路用时:开工那一帧,铺完报一次
+		public static ref bool JumpPlaceEnabled => ref BotState.JumpPlaceEnabled;
+		static ref bool _uiBlocking => ref BotState._uiBlocking;
+		static ref uint _uiBlockFrom => ref BotState._uiBlockFrom;
+		public static ref bool WalkTraceEnabled => ref BotState.WalkTraceEnabled;
 		private bool _jumpPlaceFired;
 		// 后台扫房址的结果。画图和 nav 都只能在主线程碰,所以后台只放结论,下一帧再消费。
 		private class SiteResult { public bool Got; public int Bx, By, Scanned, Fx, Fy; }
-		private static volatile SiteResult _site;
+		private static SiteResult _site { get => BotState._site; set => BotState._site = value; }
 		// H 选好的房址:nav 走完就在这儿开工。站位由 HouseBuilder.Ph.Lift 自己对齐,不要求按键时站对。
-		private static (int x, int y)? _pendingHouse;
-		private static int _houseNavTries;
+		private static ref (int x, int y)? _pendingHouse => ref BotState._pendingHouse;
+		private static ref int _houseNavTries => ref BotState._houseNavTries;
 		// [ 测试:导航到桥起点之后,把那一格弄成放得出方块的(四周全空就先造个锚)
 		// 放完第一格之后要站上去的那一格(桥面),站位是它上面一行
-		private static uint _grabTickedAt;
-		private static bool _hellHouseStarted;
-		private static (int x, int y)? _pendingStand;
-		private static System.Collections.Generic.List<(int x, int y)> _pendingDeck;
-		private static int _deckFrom;   // 房子沿线挪过之后,桥要从房子右端接着铺
-		private static bool _wofAfterDeck;   // 桥铺完接着走肉山那一套
+		private static ref uint _grabTickedAt => ref BotState._grabTickedAt;
+		private static ref bool _hellHouseStarted => ref BotState._hellHouseStarted;
+		private static ref (int x, int y)? _pendingStand => ref BotState._pendingStand;
+		private static ref System.Collections.Generic.List<(int x, int y)> _pendingDeck => ref BotState._pendingDeck;
+		private static ref int _deckFrom => ref BotState._deckFrom;   // 房子沿线挪过之后,桥要从房子右端接着铺
+		private static ref bool _wofAfterDeck => ref BotState._wofAfterDeck;   // 桥铺完接着走肉山那一套
 		internal sealed record HellConstruction(List<(int x, int y)> Line, int DeckFrom, int Direction, string Phase,
 			bool Replanned = false, int? DeckCursor = null, (int x, int y)? RecoveryFooting = null);
-		private static HellConstruction _hellConstruction, _pausedConstruction;
-		internal static string HellRecoveryFailure { get; private set; }
-		internal static bool HellConstructionResumed { get; private set; }
-		private static int _deckStarve;      // 铺桥期间 DeckBuilder.Tick 连着几帧没轮到
+		private static ref HellConstruction _hellConstruction => ref BotState._hellConstruction;
+		private static ref HellConstruction _pausedConstruction => ref BotState._pausedConstruction;
+		internal static string HellRecoveryFailure { get => BotState.HellRecoveryFailure; private set => BotState.HellRecoveryFailure = value; }
+		internal static bool HellConstructionResumed { get => BotState.HellConstructionResumed; private set => BotState.HellConstructionResumed = value; }
+		private static ref int _deckStarve => ref BotState._deckStarve;      // 铺桥期间 DeckBuilder.Tick 连着几帧没轮到
 
 		public override void ProcessTriggers(Terraria.GameInput.TriggersSet triggersSet)
 		{
@@ -554,6 +574,7 @@ namespace TerraBlind
 
 		void ApplyAgentControls()
 		{
+			if (Player == Main.LocalPlayer) ItemUseCoordinator.ReleaseInput();
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On && Main.hasFocus
 				&& ((Main.mouseItem != null && !Main.mouseItem.IsAir && !AgentTools.CursorWorldInput)
 					|| Player.mouseInterface && (Main.mouseLeft || Main.mouseRight)))
@@ -563,7 +584,19 @@ namespace TerraBlind
 				Player.controlUseTile &= !Player.mouseInterface && PlayerInput.Triggers.Current.MouseRight;
 				return;
 			}
-			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player)) return;
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player, out bool allowDefense))
+			{
+				Dodge.ObserveWhileMovementOwned(Player, NavigationAirPocket.Recovering ? "Air recovery" : "Survival");
+				if (allowDefense && !PvpDuel.Active && !PlayerCombat.Active
+					&& !ItemUseCoordinator.IsActive && AgentPermissions.CanAttack(delegated: true))
+				{
+					AxisLock.Sweep();
+					bool bossOwnsUse = Combat.Tick(Combat.BossOnField());
+					FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem, allowMovement: false,
+						bossOwnsUse: bossOwnsUse);
+				}
+				return;
+			}
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& AgentTools.ContactEscapeActive && ItemUseCoordinator.IsActive)
 			{
@@ -577,17 +610,22 @@ namespace TerraBlind
 			{
 				Player.controlUseItem = false;
 			}
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On) AxisLock.Sweep();
 			bool frameProgram = Player == Main.LocalPlayer && FrameProgram.Apply(Player);
 			bool feedbackNavigation = !frameProgram && Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& FeedbackControl.ApplyNavigation(Player);
-			if (frameProgram || feedbackNavigation) Dodge.YieldMovement();
-			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls();
+			if (frameProgram || feedbackNavigation)
+				Dodge.ObserveWhileMovementOwned(Player, frameProgram ? "Player script" : "Navigation");
+			bool bossAttack = false;
+			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls(out bossAttack);
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
 			{
 				if (!feedbackNavigation && !frameProgram) FeedbackControl.Apply(Player);
-				if (frameProgram && !Player.controlUseItem && Dodge.Enabled && Combat.Enabled
-					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true))
-					Combat.Tick();
+				bool bossOwnsUse = false;
+				if (bossAttack || (frameProgram || feedbackNavigation) && Dodge.Enabled && Combat.Enabled
+					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true)
+					&& Combat.BossOnField())
+					bossOwnsUse = Combat.Tick(bossFight: true);
 				if ((NativeAgent.Processing || FightCoordinator.IsActive) && (Player.controlUseItem || beforePrimary)
 					&& Player.itemAnimation == 0 && Player.itemTime == 0 && CombatLoadout.Usable(Player.HeldItem)
 					&& Main.GameUpdateCount - _primaryWeaponTraceTick >= 16)
@@ -596,7 +634,8 @@ namespace TerraBlind
 					DiagLog.Write($"[agent_item_input] before_primary={beforePrimary} after_primary={Player.controlUseItem} mouse_left={Main.mouseLeft} focused={Main.hasFocus} fight_use_prev={FightCoordinator.OwnsUseInput} weapon={Player.HeldItem.type} owner={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} act={ActExecutor.IsActive} mine={MineCoordinator.IsActive} use_item={ItemUseCoordinator.IsActive} snapshot={FightCoordinator.NavigationSnapshotPending}");
 				}
 				var beforeFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
-				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem);
+				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem, bossOwnsUse: bossOwnsUse);
+				BossSkills.Daily(Player, frameProgram || feedbackNavigation || bossAttack || bossOwnsUse);
 				if (Dodge.Enabled && Dodge.Snapshot != null && AgentTools.AutonomyActive && !Manual.On)
 					JevariaCombat.GameMovement.PreventHoneyPlatformDrop(Player);
 				if (Dodge.OwnsMovement && !Manual.On)
@@ -618,8 +657,9 @@ namespace TerraBlind
 			}
 		}
 
-		void ApplyPrimaryControls()
+		void ApplyPrimaryControls(out bool bossAttack)
 		{
+			bossAttack = false;
 			MazeWand.MarkMainThread();
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && AgentTools.Control.HasClaims)
 			{
@@ -704,10 +744,6 @@ namespace TerraBlind
 			}
 			_prevVy = Player.velocity.Y;
 
-			// 锁的清算点:所有 Tick 都从这条链上走,所以在链头收回死持有者的锁。
-			// 锁本身【跨帧】,这里不清活着的那些
-			AxisLock.Sweep();
-
 			// 【看门狗】。下面一串原语任一在跑就 return,被截的那个连心跳都不响,整段全黑
 			// 必须埋在链头(所有 return 之前),轮到自己的 Tick 时清零;不清零就是被上游截了
 			if (TreasureGrab.IsRunning && _grabTickedAt > 0 && Main.GameUpdateCount - _grabTickedAt > 120)
@@ -730,11 +766,13 @@ namespace TerraBlind
 			if (PvpDuel.Active)
 			{
 				if (!PvpDuel.ExternalAction) { PvpDuel.ApplyInputs(Player); return; }
+				PvpDuel.ApplyPlacementMovement(Player);
 			}
 			else
 			{
 				Dodge.Tick();
-				Combat.Tick();
+				bossAttack = !PlayerCombat.Active && Combat.BossOnField();
+				if (!bossAttack) Combat.Tick(bossFight: false);
 				if (PlayerCombat.Active) { PlayerCombat.Tick(Player); return; }
 			}
 
@@ -1058,30 +1096,53 @@ namespace TerraBlind
 			// 手动开的观测工具,和自动化无关。所以挂在这条无条件的更新上
 			DynamiteMeter.Tick();
 
-			var snap = new Snapshot
+			if (!HostedBot.IsHosted(Player))
+				HttpServerSystem.LatestSnapshot = BuildSnapshot();
+			PhysicsRecorder.Capture(Player, Player.controlJump);
+		}
+
+		internal static Snapshot ReadSnapshotOnMain()
+		{
+			var snapshot = HttpServerSystem.LatestSnapshot;
+			var player = Main.LocalPlayer;
+			if (!HostedBot.IsHosted(player) || snapshot?.Tick == Main.GameUpdateCount) return snapshot;
+			return HttpServerSystem.LatestSnapshot = player.GetModPlayer<StateSnapshotPlayer>().BuildSnapshot();
+		}
+
+		internal static string ReadPlayerJsonOnMain()
+		{
+			var snapshot = HttpServerSystem.LatestSnapshot;
+			var player = Main.LocalPlayer;
+			return StateSerializer.PlayerToJson(HostedBot.IsHosted(player) && snapshot?.Tick != Main.GameUpdateCount
+				? player.GetModPlayer<StateSnapshotPlayer>().BuildPlayer() : snapshot?.Player);
+		}
+
+		private PlayerSnapshot BuildPlayer() => new()
+		{
+			Hp = Player.statLife,
+			MaxHp = Player.statLifeMax2,
+			Mana = Player.statMana,
+			MaxMana = Player.statManaMax2,
+			PosX = Player.position.X,
+			PosY = Player.position.Y,
+			VelX = Player.velocity.X,
+			VelY = Player.velocity.Y,
+			Width = Player.width,
+			Height = Player.height,
+			Direction = Player.direction >= 0 ? "right" : "left",
+			OnGround = Player.velocity.Y == 0f,
+			InLiquid = Player.wet,
+			Biome = DetectBiome(),
+			Defense = Player.statDefense,
+			MinionSlots = (int)Player.slotsMinions,
+			MaxMinionSlots = Player.maxMinions,
+			Coins = (int)System.Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, Player.inventory)),
+		};
+
+		private Snapshot BuildSnapshot() => new()
 			{
 				Tick = (long)Main.GameUpdateCount,
-				Player = new PlayerSnapshot
-				{
-					Hp = Player.statLife,
-					MaxHp = Player.statLifeMax2,
-					Mana = Player.statMana,
-					MaxMana = Player.statManaMax2,
-					PosX = Player.position.X,
-					PosY = Player.position.Y,
-					VelX = Player.velocity.X,
-					VelY = Player.velocity.Y,
-					Width = Player.width,
-					Height = Player.height,
-					Direction = Player.direction >= 0 ? "right" : "left",
-					OnGround = Player.velocity.Y == 0f,
-					InLiquid = Player.wet,
-					Biome = DetectBiome(),
-					Defense = Player.statDefense,
-					MinionSlots = (int)Player.slotsMinions,
-					MaxMinionSlots = Player.maxMinions,
-					Coins = (int)System.Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, Player.inventory)),
-				},
+				Player = BuildPlayer(),
 				World = BuildWorld(),
 				Equipment = BuildEquipment(),
 				Camera = new CameraSnapshot
@@ -1104,10 +1165,6 @@ namespace TerraBlind
 				AvailableRecipes = BuildAvailableRecipes(),
 				DetectedTiles = BuildDetectedTiles(),
 			};
-
-			HttpServerSystem.LatestSnapshot = snap;
-			PhysicsRecorder.Capture(Player, Player.controlJump);
-		}
 
 		private WorldSnapshot BuildWorld()
 		{

@@ -47,6 +47,20 @@ static class ActionTests
             && failedResult["result"]["detail"].ToString() == failureDetail,
             "action summary lost bounded failure context or changed the full evidence");
         var recovery = new AgentRecovery();
+        var approach = new JsonObject { ["x"] = 12, ["y"] = 14 };
+        for (int i = 0; i < 3; i++)
+            recovery.Record("interact", approach, new JsonObject
+            {
+                ["error"] = "navigation_incomplete",
+                ["arrival"] = new JsonObject { ["check"] = "interaction_reach", ["in_reach"] = false, ["target"] = approach.DeepClone() }
+            }.ToJsonString());
+        Check(recovery.Denied("interact", approach, canInteract: (_, _) => false)
+            && !recovery.Denied("interact", approach, canInteract: (x, y) => x == 12 && y == 14),
+            "interaction guard ignored verified reach change");
+        recovery.Record("interact", approach, "{\"error\":\"locked\"}");
+        Check(recovery.Denied("interact", approach, canInteract: (_, _) => true),
+            "old approach failure bypassed an unrelated interaction failure");
+        recovery.Reset();
         var gatherArgs = JsonNode.Parse("{\"targets\":[{\"item_type\":209,\"count\":9}]}").AsObject();
         void RecordStock(int count) => recovery.Record("gather", gatherArgs, new JsonObject
         {
@@ -105,6 +119,13 @@ static class ActionTests
         Check(running["task_node"].ToString() == "collection-node", "action query omitted owning node");
         Check(running["status"].ToString() == "running" && running["observation"]["stock"].GetValue<int>() == 3,
             "query could not observe inventory while collection was in flight");
+        var review = Signal();
+        var waiting = actions.Query(id, 15000, default, () => review.Task.IsCompleted);
+        await Task.Delay(1100);
+        Check(!waiting.IsCompleted, "a running action woke the model after one second without a review");
+        review.SetResult(true);
+        Check((await waiting.WaitAsync(TimeSpan.FromSeconds(1)))["status"].ToString() == "running",
+            "script review could not interrupt observation without stopping the action");
         var pause = actions.Control(id, "pause", null, default);
         await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Check(!pause.IsCompleted && actions.HasActive, "pause released input before cancellation cleanup finished");
@@ -172,6 +193,66 @@ static class ActionTests
                 "parent cancellation left navigation or fight running");
         }
         Console.WriteLine("PASS: navigation and fight handles honor root cancellation and release owned input");
+
+        bool retried = false;
+        var shortLeg = new JsonObject { ["error"] = "navigation_incomplete", ["status"] = "stopped_short" };
+        Check(AgentTools.ContinueFollow(shortLeg, ref retried) && !AgentTools.ContinueFollow(shortLeg, ref retried),
+            "retry a short follow leg once without spinning");
+        Check(AgentTools.ContinueFollow(new JsonObject { ["done"] = true }, ref retried) && !retried
+            && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_interrupted_by_death" }, ref retried)
+            && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_incomplete", ["outcome"] = "unsafe" }, ref retried),
+            "follow must preserve death and hazard outcomes");
+        var isolated = new JsonObject { ["error"] = "navigation_goal_isolated", ["outcome"] = "no_route" };
+        Check(AgentTools.ContinueFollow(isolated, ref retried) && !AgentTools.ContinueFollow(isolated, ref retried),
+            "isolated follow target must try a shorter trail segment once");
+        Console.WriteLine("PASS: bounded follow recovery");
+
+        var progress = new AgentTools.FollowProgress();
+        Check(!progress.Sample(500, default, 40 * 16) && !progress.Sample(559, default, 40 * 16)
+            && progress.Sample(560, default, 40 * 16) && progress.ShortRoute && !progress.NeedsHelp
+            && !progress.Sample(590, default, 40 * 16) && progress.NeedsHelp,
+            "a stuck follower must refresh once, then ask for help while pursuing");
+        Check(!progress.Sample(591, new(33, 0), 40 * 16) && !progress.NeedsHelp && !progress.ShortRoute
+            && !progress.Sample(693, new(33, 0), 4 * 16) && !progress.NeedsHelp,
+            "movement or a nearby leader must clear stale reunion requests");
+        Console.WriteLine("PASS: stalled follow reacts at 60/90 ticks and clears stale requests");
+
+        using (var root = new CancellationTokenSource())
+        {
+            var follow = new ActionTasks(async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return "{}"; },
+                Observe, _ => Task.CompletedTask);
+            var followId = follow.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, root.Token)["handle"].ToString();
+            follow.SetMiningHelp(true);
+            var result = await follow.DuringFollow(() =>
+            {
+                Check(follow.FollowYielding && !follow.ConflictsWith("mine"), "follow retained input during local tool");
+                return Task.FromResult("removed");
+            }, root.Token);
+            Check(result == "removed" && follow.PrimaryHandle == followId && follow.HelpMining, "lost follow state");
+            await follow.DuringFollow(() => { root.Cancel(); return Task.FromResult("cancelled"); }, default);
+            Check(!follow.HasPrimaryControl && !follow.FollowYielding, "cancelled follow restarted");
+        }
+
+        using (var root = new CancellationTokenSource())
+        {
+            var follow = new ActionTasks(async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return "{}"; },
+                Observe, _ => Task.CompletedTask);
+            var prior = ActionTasks.NodeContext.Value;
+            try
+            {
+                ActionTasks.NodeContext.Value = "travel";
+                var travelHandle = follow.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, root.Token)["handle"].ToString();
+                Task<string> Craft() => Task.FromResult(follow.FollowYielding && !follow.HasPrimaryControl ? "crafted" : "busy");
+                ActionTasks.NodeContext.Value = "other";
+                Check(await follow.DuringFollow(Craft, root.Token, "craft_into_inventory") == null, "another node stole follow input");
+                ActionTasks.NodeContext.Value = "travel";
+                Check(await follow.DuringFollow(Craft, root.Token, "nav_to") == null, "unrelated movement stole follow input");
+                Check(await follow.DuringFollow(Craft, root.Token, "craft_into_inventory") == "crafted"
+                    && follow.PrimaryHandle == travelHandle && follow.PersistentlyFollowing, "same-node craft did not resume follow");
+                Console.WriteLine("PASS: same-node craft temporarily borrows follow input and returns the handle");
+            }
+            finally { ActionTasks.NodeContext.Value = prior; root.Cancel(); }
+        }
 
         var laneStarts = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         var laneStops = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -344,11 +425,14 @@ static class ActionTests
         await detached.Control(sideHandle, "cancel", null, default);
         Console.WriteLine("PASS: vetoing a paused intent finalizes its scope without stopping the inserted action or allowing resume races");
         int allEnded = 0;
+        int duplicateStops = 0;
         var all = new ActionTasks(async (_, _, token) =>
         { await Task.Delay(Timeout.Infinite, token); return "{}"; }, Observe,
-            _ => Task.CompletedTask, (_, valid) => { if (valid()) allEnded++; return Task.CompletedTask; });
+            valid => { if (valid()) duplicateStops++; return Task.CompletedTask; },
+            (_, valid) => { if (valid()) allEnded++; return Task.CompletedTask; });
         string parked = all.Start("nav_to", new JsonObject { ["x"] = 200 }, default)["handle"].ToString();
         await all.Control(parked, "pause", null, default);
+        duplicateStops = 0;
         string inserted = all.Start("fight", new JsonObject(), default)["handle"].ToString();
         all.CancelAll();
         foreach (string handle in new[] { parked, inserted })
@@ -357,6 +441,7 @@ static class ActionTests
             Check(ended["status"].ToString() == "cancelled", "global stop left a parked or inserted intent alive");
         }
         Check(allEnded == 2 && !all.HasActive, "global stop failed to release both action scopes");
+        Check(duplicateStops == 0, "cancelled action released inputs again after global stop");
         Console.WriteLine("PASS: global stop cancels paused originals and active insertions with scope cleanup");
     }
 
@@ -378,6 +463,20 @@ static class ActionTests
                 && approach["args"]["x"].GetValue<int>() == 20 && approach["result"]["outcome"].ToString() == "no_progress"
                 : approach == null, "idle recovery lost the nested failure or acted on a route that never ran");
         }
+        var gather = JsonNode.Parse("""
+            {"ok":false,"failure":{"tool":"gather","args":{"targets":[]},"evidence":{"outcome":"navigation_no_progress",
+             "last_result":{"candidate":{"x":2376,"y":419},"result":{"navigation":{"outcome":"no_progress",
+             "arrival":{"target":{"x":2373,"y":420}}}}}}}}
+            """);
+        var wrapped = new ActionTasks((_, _, _) => Task.FromResult(gather.ToJsonString()),
+            _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+        string script = wrapped.Start("run_script", new JsonObject(), default)["handle"].ToString();
+        while ((await wrapped.Query(script, 100, default))["status"].ToString() == "running") { }
+        var route = wrapped.LastFailedApproach();
+        Check(route?["tool"]?.ToString() == "nav_to" && route["args"]["x"].GetValue<int>() == 2373
+            && route["args"]["y"].GetValue<int>() == 420 && route["result"]["outcome"].ToString() == "no_progress"
+            && (await wrapped.Query(script, 0, default))["tool"].ToString() == "run_script",
+            "nested gathering lost the actual approach stand or exposed the script as a retryable gather");
         var reviewed = new ActionTasks((tool, _, _) => Task.FromResult(tool == "nav_to"
                 ? "{\"done\":false,\"outcome\":\"no_progress\"}"
                 : "{\"ok\":true,\"input_effects\":false,\"value\":{\"status\":\"review_queued\"}}"),
@@ -511,6 +610,9 @@ static class ActionTests
         var previousField = MazeWand.Field; var previousReach = Reach.InteractTest;
         var previousHandler = HttpServerSystem.Handler;
         bool ready = RecedingNav.FieldReady;
+        var oldPosition = Terraria.Main.LocalPlayer.position;
+        var oldLine = Terraria.Collision.LineTest;
+        var oldStart = RecedingNav.OnPositionRouteStarted;
         try
         {
             MazeWand.Field = new() { [(900, 100)] = 0 };
@@ -551,9 +653,155 @@ static class ActionTests
             Check(action.Result["error"]?.ToString() == "navigation_goal_isolated" && stops == 1
                 && action.Result["target"]?["x"]?.GetValue<int>() == 900,
                 "isolated navigation failed without stopping movement and preserving the target evidence");
+
+            var leader = new Terraria.Player { position = new(750 * 16, 272 * 16 - 40) };
+            var bot = Terraria.Main.LocalPlayer;
+            bot.position = new(752 * 16, 269 * 16 - 40);
+            AgentTools.ObserveTeammateTrail(leader);
+            AgentTools.Plan.RequireJointArrival = true;
+            var solo = AgentTools.Navigate(new JsonObject { ["x"] = 750, ["y"] = 362, ["mode"] = "travel" },
+                default, useTaskArrival: true);
+            await Pump(solo);
+            Check(solo.Result["error"]?.ToString() == "regroup_required" && !AgentTools.SeparatesFromLeader(bot, 749, 273),
+                "joint travel left the leader or blocked a nearby route");
+            bot.position.X -= 64 * 16;
+            Check(!AgentTools.SeparatesFromLeader(bot, 720, 271), "joint travel blocked closing the gap");
+            bot.position.X += 64 * 16;
+            Reach.InteractTest = (_, _, _) => true;
+            AgentTools.Guiding = true;
+            int guideStarts = 0, guideStops = 0;
+            HttpServerSystem.Handler = (path, request) =>
+            {
+                if (path == "/nav_recede")
+                {
+                    Check(JsonNode.Parse(request)["gx"].GetValue<int>() == 880, "guide lost the original destination");
+                    guideStarts++;
+                }
+                if (path == "/nav_recede_stop") guideStops++;
+                if (path == "/nav_recede_done" && guideStarts == 1) bot.position.X = 776 * 16;
+                return (200, guideStarts == 2 ? "{\"done\":true}" : "{\"done\":false}");
+            };
+            var destination = new JsonObject { ["x"] = 880, ["y"] = 271, ["mode"] = "travel" };
+            var guided = AgentTools.Navigate(destination, default, seconds: 1, useTaskArrival: true);
+            var waitBy = DateTime.UtcNow.AddSeconds(2);
+            while (guideStops == 0 && !guided.IsCompleted && DateTime.UtcNow < waitBy)
+            {
+                native.PostUpdateEverything(); await Task.Delay(2);
+            }
+            Check(guideStops == 1 && guideStarts == 1, "guide failed to stop for a trailing player");
+            leader.position.X = 760 * 16;
+            for (int i = 0; i < 12; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            Check(guideStarts == 1 && !guided.IsCompleted, "guide resumed before the player caught up");
+            leader.dead = true;
+            AgentTools.ObserveTeammateTrail(leader);
+            leader.position.X = 767 * 16;
+            for (int i = 0; i < 12; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            Check(guideStarts == 1 && !guided.IsCompleted, "guide left a dead player behind");
+            leader.dead = false;
+            AgentTools.ObserveTeammateTrail(leader);
+            await Pump(guided);
+            Check(guideStarts == 2 && guided.Result["done"]?.GetValue<bool>() == true, "guide did not resume after catch-up");
+            leader.position.X = 750 * 16;
+            using var stopGuide = new CancellationTokenSource();
+            var waiting = AgentTools.Navigate(destination, stopGuide.Token, useTaskArrival: true);
+            for (int i = 0; i < 14; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            stopGuide.Cancel();
+            try { await Pump(waiting); } catch (OperationCanceledException) when (stopGuide.IsCancellationRequested) { }
+            Check(waiting.IsCanceled && guideStarts == 2, "cancelling a waiting guide restarted movement");
+            var oldTick = Terraria.Main.GameUpdateCount;
+            leader.position.X = 700 * 16;
+            AgentTools.ObserveTeammateTrail(leader);
+            int regroupStarts = RecedingNav.Starts;
+            HttpServerSystem.Handler = (path, request) =>
+            {
+                if (path == "/nav_recede")
+                {
+                    Check(JsonNode.Parse(request)["gx"].GetValue<int>() == 880, "regroup changed the shared destination");
+                    guideStarts++;
+                }
+                return (200, "{\"done\":true}");
+            };
+            var separated = AgentTools.Navigate(destination, default, useTaskArrival: true);
+            for (int i = 0; i < 15; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            Check(RecedingNav.Starts == regroupStarts && guideStarts == 2, "guide didn't give the human time to catch up");
+            Terraria.Main.GameUpdateCount += 121;
+            await Pump(WaitForRegroup());
+            async Task WaitForRegroup()
+            {
+                while (RecedingNav.Starts == regroupStarts && !separated.IsCompleted) await Task.Delay(2);
+            }
+            Check(RecedingNav.Starts > regroupStarts && guideStarts == 2, "separated guide never turned back");
+            bot.position.X = 706 * 16;
+            await Pump(separated);
+            Check(guideStarts == 3 && separated.Result["done"]?.GetValue<bool>() == true,
+                "regroup falsely completed or lost the original trip");
+            Terraria.Main.GameUpdateCount = oldTick;
+            leader.position.X = 750 * 16;
+            AgentTools.ObserveTeammateTrail(leader);
+            AgentTools.Guiding = false;
+            bot.position.X = 752 * 16;
+            Console.WriteLine("PASS: guide waits through player death, resumes the same destination and honours cancellation");
+            Terraria.Collision.LineTest = (_, _) => false;
+            (int, int, int?) target = default;
+            RecedingNav.OnPositionRouteStarted = (x, y, radius) => target = (x, y, radius);
+            int started = RecedingNav.Starts;
+            int followStops = 0;
+            HttpServerSystem.Handler = (path, _) =>
+            {
+                if (path == "/nav_recede_stop") followStops++;
+                if (path == "/nav_recede_done")
+                {
+                    if (followStops == 0) AgentTools.RefreshFollow();
+                    else cancel.Cancel();
+                }
+                return (200, "{\"done\":false}");
+            };
+            var surface = Terraria.Main.worldSurface;
+            var tiles = Terraria.Main.tile;
+            bool falling = Terraria.ID.TileID.Sets.Falling[1];
+            try
+            {
+                Terraria.Main.worldSurface = 316;
+                Terraria.Main.tile = new Terraria.Tile[1000, 1000];
+                Terraria.ID.TileID.Sets.Falling[1] = true;
+                var sand = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+                int[] sandWidths = { 0, 0, 1, 2, 2, 3, 4, 4, 5 };
+                for (int row = 0; row < sandWidths.Length; row++)
+                    for (int x = 0; x < sandWidths[row]; x++) Terraria.Main.tile[746 + x, 265 + row] = sand;
+                var risk = TerrainInspection.DestinationSandRisk(750, 271);
+                Check(risk?["nearby_falling_tiles"]?.GetValue<int>() == 21 && risk["tallest_falling_column"].GetValue<int>() == 7,
+                    "sand beside a surface trail lost the mining guard");
+                Terraria.Main.tile[750, 266] = sand;
+                Check(TerrainInspection.DestinationSandRisk(750, 271, following: true) != null, "follow ignored overhead sand");
+                Terraria.Main.tile[750, 266] = default;
+                Terraria.Main.worldSurface = 250;
+                Check(TerrainInspection.DestinationSandRisk(750, 271, following: true) != null, "follow ignored underground sand");
+                Terraria.Main.worldSurface = surface > 271 ? surface : 316;
+                var following = AgentTools.Execute("nav_to", new JsonObject { ["persistent_follow"] = true }, cancel.Token);
+                try { await Pump(following); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            }
+            finally
+            {
+                Terraria.Main.worldSurface = surface;
+                Terraria.Main.tile = tiles;
+                Terraria.ID.TileID.Sets.Falling[1] = falling;
+            }
+            Check(RecedingNav.LastMode == RecedingNav.Mode.Reach && target == (750, 271, 2),
+                "obstructed follow must retain airborne leader height instead of snapping to the pit floor");
+            Check(followStops == 1 && RecedingNav.Starts == started + 2,
+                "a fresh follow request must release stale navigation and restart toward the leader");
+            Console.WriteLine("PASS: joint travel guard, live obstructed destination and explicit follow refresh");
         }
         finally
         {
+            AgentTools.Guiding = false;
+            AgentTools.Plan.RequireJointArrival = false;
+            AgentTools.ResetTeammateTrail();
+            Terraria.Main.LocalPlayer.position = oldPosition;
+            Terraria.Collision.LineTest = oldLine;
+            RecedingNav.OnPositionRouteStarted = oldStart;
+            RecedingNav.Stop();
             native.OnWorldUnload(); native.Unload(); MazeWand.Field = previousField;
             Reach.InteractTest = previousReach; HttpServerSystem.Handler = previousHandler;
             RecedingNav.FieldReady = ready;

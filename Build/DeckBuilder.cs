@@ -11,30 +11,64 @@ namespace TerraBlind
 	public static class DeckBuilder
 	{
 		private enum Ph { Idle, Place, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public List<(int x, int y)> _line = new();
+		    public readonly HashSet<(int, int)> _lineSet = new();
+		    public int _idx;
+		    public string _item = "";
+		    public int _frames;
+		    public int _cellFrames;
+		    public bool _tried;
+		    public int _recovers;
+		    public int _skipped;
+		    public int _runAt = -1;
+		    public int _lastDx = int.MaxValue;
+		    public int _blockedFrames;
+		    public int _sameColFrames;
+		    public int _checkedIdx = -1;
+		    public (int, int) _detourAt = (int.MinValue, int.MinValue);
+		    public string _where = "";
+		    public int _heartbeat;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int Placed;
+		    public int Already;
+		    public int _stillHash;
+		    public int _stillCount;
+		    public int _stillAt;
+		    public int _frozen;
+		}
 
-		private static List<(int x, int y)> _line = new();
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref List<(int x, int y)> _line => ref BotState._line;
 		// 桥线上的格【绝不挖】。卡住时挖身前那一格是对的,但上升段身前那格正是下一块桥面,
 		// 挖了等于把刚铺的桥拆断(ClearWay 那条"一格高台阶不挖"的规则本来就是为这个)。
 		// 铺桥期间对外公开这份线,让挖的那一侧问一句
-		static readonly HashSet<(int, int)> _lineSet = new();
+		static HashSet<(int, int)> _lineSet => BotState._lineSet;
 		public static bool OnLine(int x, int y) => _lineSet.Contains((x, y));
-		private static int _idx;
-		private static string _item = "";
-		private static int _frames, _cellFrames;
-		private static bool _tried;   // 这一格我们动过手,用来分清 Placed / Already
-		private static int _recovers;
-		private static int _skipped;   // 连着放不上的格数,断了就清零
-		private static int _runAt = -1;   // 已经在这个下标起过一趟连铺
-		private static int _lastDx = int.MaxValue;   // 离目标最近到过几列。判"推了却没靠近"= 被顶住
-		private static int _blockedFrames;           // 连着几帧没挪窝
-		private static int _sameColFrames;           // 同列却够不着,连着几帧
-		private static int _checkedIdx = -1;         // 前方挖不动的东西查到哪一格了,一格只查一次
-		private static (int, int) _detourAt = (int.MinValue, int.MinValue);   // 上次为哪一格改的线
+		private static ref int _idx => ref BotState._idx;
+		private static ref string _item => ref BotState._item;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _cellFrames => ref BotState._cellFrames;
+		private static ref bool _tried => ref BotState._tried;   // 这一格我们动过手,用来分清 Placed / Already
+		private static ref int _recovers => ref BotState._recovers;
+		private static ref int _skipped => ref BotState._skipped;   // 连着放不上的格数,断了就清零
+		private static ref int _runAt => ref BotState._runAt;   // 已经在这个下标起过一趟连铺
+		private static ref int _lastDx => ref BotState._lastDx;   // 离目标最近到过几列。判"推了却没靠近"= 被顶住
+		private static ref int _blockedFrames => ref BotState._blockedFrames;           // 连着几帧没挪窝
+		private static ref int _sameColFrames => ref BotState._sameColFrames;           // 同列却够不着,连着几帧
+		private static ref int _checkedIdx => ref BotState._checkedIdx;         // 前方挖不动的东西查到哪一格了,一格只查一次
+		private static ref (int, int) _detourAt => ref BotState._detourAt;   // 上次为哪一格改的线
 		// 【每条无声的 return 都留个名字】。人站着不动、日志 500 帧全空的时候,
 		// 唯一能查的就是"每帧走到哪一条就退出了"。60 帧汇报一次,不刷屏
-		private static string _where = "";
-		private static int _heartbeat;
+		private static ref string _where => ref BotState._where;
+		private static ref int _heartbeat => ref BotState._heartbeat;
 		private const int SameColStuck = 30;         // 同列够不着这么多帧 = 横移解决不了,交栈
 
 		// 竖直差这么多就不是走两步能解决的,说明人掉下去了,交寻路
@@ -65,9 +99,10 @@ namespace TerraBlind
 		private const int MaxCellFrames = 180;
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
-		public static int Placed, Already;
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
+		public static ref int Placed => ref BotState.Placed;
+		public static ref int Already => ref BotState.Already;
 
 		// 从 i 起【同一行、列连着走】有多少格。桥面有起伏,变行处就断段
 		static int RunLen(int i)
@@ -86,7 +121,7 @@ namespace TerraBlind
 		// 【要先挖才能铺的格子必须断开连续段】。BridgeBuilder 只会放不会挖:段里混着
 		// 地狱石砖(76)/平台/罐子,它就对着那格空挥到超时,那两格永远换不掉
 		static bool NeedsDig(int x, int y)
-			=> Predicates.IsPlatform(x, y) || IsHotTile(x, y) || Predicates.IsClutter(x, y);
+			=> Predicates.IsPlatform(x, y) || IsHotTile(x, y) || Predicates.IsClutter(x, y) && PlaceSpot.Blocks(x, y);
 
 		// 桥面用任何方块都行:挑存量最多的那种,一种铺光自动换下一种(平台不算,要站得住)
 		public static int PickBlock()
@@ -223,10 +258,7 @@ namespace TerraBlind
 				}
 				return;
 			}
-			// 平台/地狱石砖/占位物(罐子、草、藤)都挖掉换方块。罐子原来直接跳过,桥面就留了洞;
-			// 占位物敲不动就别死磕,落到下面那条跳过
-			bool clutterGaveUp = Predicates.IsClutter(x, y) && _cellFrames > MaxCellFrames;
-			if (NeedsDig(x, y) && !clutterGaveUp)
+			if (NeedsDig(x, y))
 			{
 				if (ItemUseCoordinator.IsActive) { Mark("挖平台中"); return; }
 				int ppk = ClearWay.PickSlot(p);
@@ -246,20 +278,12 @@ namespace TerraBlind
 					if (_blockedFrames >= BlockedAt && ClearAhead(p)) { _blockedFrames = 0; Mark("清身前的墙"); }
 					return;
 				}
-				// 平台/石砖换不掉是真失败(那是路);占位物由上面 clutterGaveUp 接走
+				if (ItemUseCoordinator.Outcome == "no_progress" && ItemUseCoordinator.Reason == "blocked"
+					&& ItemUseCoordinator.SnappedWx == x && ItemUseCoordinator.SnappedWy == y && !WorldGen.CanKillTile(x, y))
+				{ Detour(_idx); return; }
 				if (++_cellFrames > MaxCellFrames) { Fail($"({x},{y})换不掉,卡了{_cellFrames}帧"); return; }
 				ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = x, TargetWy = y, Slot = ppk, Strict = true });
 				DiagLog.Write($"[deck] ({x},{y})挖掉换方块");
-				return;
-			}
-			// 【兜底】:上面那条挖不掉才走到这儿(挖不动的占位物)。放置那边判"已经有东西"
-			// 直接 done,这边判"还没好",不跳过就每帧对撞死循环
-			if (Predicates.IsClutter(x, y))
-			{
-				DiagLog.Write($"[deck] ({x},{y})有占位物但站不住,跳过");
-				if (++_skipped > MaxSkips) { Fail($"连着{_skipped}格站不住,最后({x},{y})"); return; }
-				_idx++; _cellFrames = 0; _tried = false; _frozen = 0;
-				_lastDx = int.MaxValue; _blockedFrames = 0;
 				return;
 			}
 
@@ -419,7 +443,10 @@ namespace TerraBlind
 		const int StillEvery = 10;                       // 每这么多帧采一次样,别每帧扫 61x61
 		const int StillMax = 60 * StillSeconds / StillEvery;
 		const int MaxFrozen = 5;                         // 同一格救这么多次还是不动,才真判死
-		static int _stillHash, _stillCount, _stillAt, _frozen;
+		static ref int _stillHash => ref BotState._stillHash;
+		static ref int _stillCount => ref BotState._stillCount;
+		static ref int _stillAt => ref BotState._stillAt;
+		static ref int _frozen => ref BotState._frozen;
 
 		static bool Frozen(Player p)
 		{

@@ -1,7 +1,7 @@
 displayName = TerraBlind
 author = Stardust
-version = 2.0.0
+version = 2.1.0
 dllReferences = Jint, Acornima
 homepage = https://github.com/Reisenbug/TerraBlind
 includeSource = true
-buildIgnore = *.csproj, *.user, *.sh, *.md, .git*, .vs*, .claude*, .DS_Store, .env, obj\*, bin\*, docs\*, tests\*
+buildIgnore = *.csproj, *.user, *.sh, *.md, *.legacy, .git*, .vs*, .claude*, .DS_Store, .env, .env.*, obj\*, bin\*, docs\*, tests\*

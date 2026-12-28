@@ -1,5 +1,6 @@
 using Microsoft.Xna.Framework;
 using System.Collections.Generic;
+using System.Threading;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -130,13 +131,14 @@ namespace TerraBlind
         {
             if (_mazeBusy) { DiagLog.Write("[maze] busy, ignored"); return; }
             _mazeBusy = true;
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
                 try
                 {
                     DiagLog.StartRun($"{start.x}_{start.y}__{goal.x}_{goal.y}");
                     var sw = System.Diagnostics.Stopwatch.StartNew();
-                    var field = BuildField(goal.x, goal.y, start.x, start.y, bigMargin: true);
+                    cancellation.ThrowIfCancellationRequested();
+                    var field = BuildField(goal.x, goal.y, start.x, start.y, true, false, ReadMiningTool(), cancellation: cancellation);
                     _cachedField = field; _cachedGoal = (goal.x, goal.y);   // reuse on J (GetField(p2) hits this)
                     var (path, breaks) = DescendPath(field, start.x, start.y, goal.x, goal.y);
                     DiagLog.Write($"[maze] start=({start.x},{start.y}) goal=({goal.x},{goal.y}) path={path.Count} breaks={breaks} field={field.Count} ms={sw.Elapsed.TotalMilliseconds:0} startInField={field.ContainsKey(start)}");
@@ -146,6 +148,7 @@ namespace TerraBlind
                     PathVisSystem.SetTiles(tiles);
                     DiagLog.EndRun();
                 }
+                catch (System.OperationCanceledException) when (cancellation.IsCancellationRequested) { DiagLog.EndRun(); }
                 catch (System.Exception e) { DiagLog.Write($"[maze] EXC {e.Message}"); DiagLog.EndRun(); }
                 finally { _mazeBusy = false; }
             });
@@ -162,11 +165,64 @@ namespace TerraBlind
         // 后台线程动 p.inventory 会和主线程撞车。IsBackground 判的是线程池属性,不是这个语义。
         public static bool OnMainThread => System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
 
-        static (int gx, int gy) _cachedGoal = (int.MinValue, int.MinValue);
-        static Dictionary<(int, int), int> _cachedField;
-        sealed class CostField((int power, float swingFrames) miningTool) : Dictionary<(int, int), int>
+        sealed class ActorState
+        {
+            public (int gx, int gy) _cachedGoal = (int.MinValue, int.MinValue);
+            public Dictionary<(int, int), int> _cachedField;
+            public (int gx, int gy) _prevGoal = (int.MinValue, int.MinValue);
+            public Dictionary<(int, int), int> _prevField;
+            public long _controlRevision = -1;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        static ref (int gx, int gy) _cachedGoal => ref BotState._cachedGoal;
+        static ref Dictionary<(int, int), int> _cachedField => ref BotState._cachedField;
+        sealed class CostField((int power, float swingFrames) miningTool, bool dry = false) : Dictionary<(int, int), int>
         {
             internal readonly (int power, float swingFrames) MiningTool = miningTool;
+            internal readonly bool Dry = dry;
+            internal bool OpenSurface;
+        }
+
+        readonly record struct InitialFieldKey(int StartX, int StartY, int GoalX, int GoalY,
+            (int Power, float SwingFrames) Tool, bool Dry, bool OpenSurface, bool Vanilla, bool Regions);
+        static readonly Dictionary<InitialFieldKey, System.Threading.Tasks.Task<Dictionary<(int, int), int>>> initialFields = new();
+        static readonly AgentControlPolicy unrestrictedField = new();
+        static Terraria.IO.WorldFileData initialFieldWorld;
+        static ulong initialFieldTick;
+
+        internal static void ExpireInitialFields()
+        {
+            if (!ReferenceEquals(initialFieldWorld, Main.ActiveWorldFileData) || initialFieldTick != Main.GameUpdateCount)
+                initialFields.Clear();
+        }
+
+        internal static void ClearInitialFields()
+        {
+            initialFields.Clear();
+            initialFieldWorld = null;
+        }
+
+        internal static bool CanShareInitialField() => !AgentTools.Control.HasSpatial(ControlBehavior.Navigation)
+            && !AgentTools.Control.HasSpatial(ControlBehavior.Mining);
+
+        internal static System.Threading.Tasks.Task<Dictionary<(int, int), int>> ShareInitialField(int gx, int gy,
+            int sx, int sy, (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface)
+        {
+            if (!OnMainThread || !HostedBot.IsActor || Main.ActiveWorldFileData == null || !CanShareInitialField()
+                || ReuseField(gx, gy, miningTool, dry, preferOpenSurface) != null) return null;
+            ExpireInitialFields();
+            initialFieldWorld = Main.ActiveWorldFileData;
+            initialFieldTick = Main.GameUpdateCount;
+            var key = new InitialFieldKey(sx, sy, gx, gy, miningTool, dry, preferOpenSurface,
+                VanillaNavBridge.Enabled, VanillaNavBridge.RegionsEnabled);
+            if (!initialFields.TryGetValue(key, out var work))
+                initialFields[key] = work = WorldNavigationWork.Run(cancellation =>
+                    BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, unrestrictedField, cancellation));
+            else DiagLog.Write($"[field-batch] reused goal=({gx},{gy}) start=({sx},{sy})");
+            return work;
         }
 
         // 不重建就读活场。H 是唯一能解释路由决策的数,以前只有日志碰巧打印的地方看得见
@@ -181,9 +237,9 @@ namespace TerraBlind
         }
         // 第二个槽:同时有两个目标是活的(receding 朝承诺点、执行器问真目标)。单槽的话两边互相驱逐,
         // 每二十帧就在主线程重建一次 500ms 的场,永远停不下来。
-        static (int gx, int gy) _prevGoal = (int.MinValue, int.MinValue);
-        static Dictionary<(int, int), int> _prevField;
-        static long _controlRevision = -1;
+        static ref (int gx, int gy) _prevGoal => ref BotState._prevGoal;
+        static ref Dictionary<(int, int), int> _prevField => ref BotState._prevField;
+        static ref long _controlRevision => ref BotState._controlRevision;
 
         static void RefreshControlRevision()
         {
@@ -193,20 +249,30 @@ namespace TerraBlind
             _controlRevision = revision;
         }
 
-        public static Dictionary<(int, int), int> GetField(int gx, int gy)
+        public static Dictionary<(int, int), int> GetField(int gx, int gy) => GetField(gx, gy, default(CancellationToken));
+
+        internal static Dictionary<(int, int), int> GetField(int gx, int gy, CancellationToken cancellation)
         {
             var p = Main.LocalPlayer;
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
-            return GetField(gx, gy, sx, sy);
+            return GetField(gx, gy, sx, sy, cancellation: cancellation);
         }
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames)? miningTool = null)
+            (int power, float swingFrames)? miningTool = null, bool dry = false, bool preferOpenSurface = false,
+            CancellationToken cancellation = default)
+            => ReuseField(gx, gy, miningTool, dry, preferOpenSurface)
+                ?? StoreInitialField(gx, gy, BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface,
+                    cancellation: cancellation));
+
+        static Dictionary<(int, int), int> ReuseField(int gx, int gy,
+            (int power, float swingFrames)? miningTool, bool dry, bool preferOpenSurface)
         {
             RefreshControlRevision();
-            bool Matches(Dictionary<(int, int), int> candidate) => candidate != null
-                && (miningTool == null || candidate is CostField priced && priced.MiningTool == miningTool.Value);
+            bool Matches(Dictionary<(int, int), int> candidate) => candidate is CostField priced
+                && priced.Dry == dry && (miningTool == null || priced.MiningTool == miningTool.Value
+                    || preferOpenSurface && priced.OpenSurface);
             if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
             if (_prevGoal == (gx, gy) && Matches(_prevField))
             {
@@ -216,17 +282,24 @@ namespace TerraBlind
                 _cachedField = f; _cachedGoal = g;
                 return _cachedField;
             }
+            return null;
+        }
+
+        internal static Dictionary<(int, int), int> StoreInitialField(int gx, int gy, Dictionary<(int, int), int> field)
+        {
             _prevField = _cachedField; _prevGoal = _cachedGoal;
-            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool());
+            _cachedField = field;
             _cachedGoal = (gx, gy);
-            return _cachedField;
+            return field;
         }
         // 只读地问缓存,【绝不】就地建场。后台预扫要用。建场是秒级的,不能顺手触发
-        public static Dictionary<(int, int), int> PeekFieldOrNull(int gx, int gy)
+        public static Dictionary<(int, int), int> PeekFieldOrNull(int gx, int gy, bool? dry = null)
         {
             RefreshControlRevision();
-            if (_cachedField != null && _cachedGoal == (gx, gy)) return _cachedField;
-            if (_prevField != null && _prevGoal == (gx, gy)) return _prevField;
+            bool Matches(Dictionary<(int, int), int> field) => field != null
+                && (!dry.HasValue || field is CostField priced && priced.Dry == dry.Value);
+            if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
+            if (_prevGoal == (gx, gy) && Matches(_prevField)) return _prevField;
             return null;
         }
 
@@ -238,29 +311,45 @@ namespace TerraBlind
 
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
-        internal static void Rebuild(int gx, int gy, int sx, int sy, (int power, float swingFrames) miningTool)
+        internal static Dictionary<(int, int), int> Rebuild(int gx, int gy, int sx, int sy,
+            (int power, float swingFrames) miningTool, bool dry = false, bool preferOpenSurface = false,
+            CancellationToken cancellation = default)
         {
-            var f = BuildCachedField(gx, gy, sx, sy, miningTool);
+            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation: cancellation);
             _cachedField = f; _cachedGoal = (gx, gy);
+            return f;
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool)
+            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, AgentControlPolicy control = null,
+            CancellationToken cancellation = default)
         {
+            cancellation.ThrowIfCancellationRequested();
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
-            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool);
+            if (preferOpenSurface && miningTool.power > 0 && ColumnOpen(gx, gy)
+                && BuildField(gx, gy, sx, sy, false, directed, default, dry: dry,
+                    startFrontierAllowance: FlatTripH(8), control: control, cancellation: cancellation) is CostField open
+                && open.TryGetValue((sx, sy), out int cost))
+            {
+                open.OpenSurface = true;
+                DiagLog.Write($"[recede-open-surface] from=({sx},{sy}) goal=({gx},{gy}) cost={cost}");
+                return open;
+            }
+            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry, control: control, cancellation: cancellation);
             if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
             if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry, control: control, cancellation: cancellation);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry, control: control, cancellation: cancellation);
             return field;
         }
 
         // the field priced digs with the pick power captured at build time, a pick upgrade mid-nav makes those
         // prices lies (walls it now chews through still priced near-impassable).
         internal static bool FieldPickStale(Dictionary<(int, int), int> field)
-            => field is CostField priced && ReadMiningTool() != priced.MiningTool;
+            => field is CostField priced && !priced.OpenSurface && ReadMiningTool() != priced.MiningTool;
+
+        internal static bool UsesOpenSurface(Dictionary<(int, int), int> field) => field is CostField { OpenSurface: true };
 
         static (int power, float swingFrames) MiningToolFor(Dictionary<(int, int), int> field)
             => field is CostField priced ? priced.MiningTool : ReadMiningTool();
@@ -269,6 +358,26 @@ namespace TerraBlind
         // 已经是"从【现在这儿】出发的最优路",不是冻结在出发点的老线。
         public static List<(int, int)> TraceFrom(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy)
             => DescendPath(field, sx, sy, gx, gy, quiet: true).Item1;
+
+        internal static List<(int, int)> TraceFrom(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy, int maxSteps)
+            => DescendPath(field, sx, sy, gx, gy, quiet: true, maxSteps: maxSteps).Item1;
+
+        internal static (int Cells, int MiningFrames) UpcomingExcavation(Dictionary<(int, int), int> field,
+            (int X, int Y) start, (int X, int Y) goal)
+        {
+            if (field == null || !field.ContainsKey(start)) return default;
+            var path = TraceFrom(field, start.X, start.Y, goal.X, goal.Y, maxSteps: 128);
+            var tool = MiningToolFor(field);
+            int mining = 0;
+            for (int i = 1; i < path.Count; i++)
+            {
+                var (x, y) = path[i];
+                var cost = PrepareStepCost(x, y, tool);
+                int frames = cost.Mining(x != path[i - 1].Item1, y < path[i - 1].Item2);
+                if (frames < DigTable.Unmineable) mining += frames;
+            }
+            return (path.Count - 1, mining);
+        }
 
         // 场推荐的下一格 = 使 StepCost(这一步) + field[邻居] 最小的那个,也就是 Dijkstra 最优跳。
         // 不是"H 最低的邻居"。那个判据会被诱上一根很贵的柱子掉进井里。没有更好的邻居返回 (0,0)。
@@ -292,9 +401,14 @@ namespace TerraBlind
         public static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin = false, bool stopAtStart = false)
             => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
 
+        internal static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, CancellationToken cancellation)
+            => BuildField(gx, gy, sx, sy, false, false, ReadMiningTool(), cancellation: cancellation);
+
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
-            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin)
+            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false, int startFrontierAllowance = 0,
+            AgentControlPolicy control = null, CancellationToken cancellation = default)
         {
+            control ??= AgentTools.Control;
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
             // 边距按段长缩放:固定 120 时相隔 10 格的两个宝藏也要 flood 250x250,串起来就是好几秒。
@@ -303,12 +417,31 @@ namespace TerraBlind
             int minX = System.Math.Max(0, System.Math.Min(sx, gx) - m), maxX = System.Math.Min(Main.maxTilesX - 1, System.Math.Max(sx, gx) + m);
             int minY = System.Math.Max(0, System.Math.Min(sy, gy) - m), maxY = System.Math.Min(Main.maxTilesY - 1, System.Math.Max(sy, gy) + m);
 
-            var dist = new Dictionary<(int, int), int>();
-            var standCosts = new Dictionary<(int, int), int>();
+            var dist = new CostField(miningTool, dry);
+            var cellKinds = new Dictionary<(int, int), Cell>();
+            int miningStride = maxX - minX + 3;
+            int miningCacheSize = miningStride * (maxY - minY + 4);
+            const int MiningCacheLimit = 1 << 18;
+            var miningCosts = miningTool.power > 0 && miningCacheSize <= MiningCacheLimit
+                ? new int[miningCacheSize] : null;
+            int MineFrames(int x, int y)
+            {
+                int index = (y - minY + 3) * miningStride + x - minX + 1;
+                ref int price = ref miningCosts[index];
+                if (price == 0) price = DigTable.NominalMineFrames(x, y, miningTool.power, miningTool.swingFrames) + 1;
+                return price - 1;
+            }
+            System.Func<int, int, int> mineFrames = miningCosts == null ? null : MineFrames;
             int standCacheHits = 0;
             var closed = new HashSet<(int, int)>();
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
-            int Estimate(int x, int y) => stopAtStart ? System.Math.Abs(x - sx) * MoveSide + System.Math.Abs(y - sy) * MoveDown : 0;
+            bool openSurface = startFrontierAllowance > 0;
+            int Estimate(int x, int y)
+            {
+                if (!stopAtStart) return 0;
+                int verticalCost = openSurface && y < sy ? MoveUp : MoveDown;
+                return System.Math.Abs(x - sx) * MoveSide + System.Math.Abs(y - sy) * verticalCost;
+            }
             dist[(gx, gy)] = 0;
             pq.Enqueue((gx, gy), (Estimate(gx, gy), gx, gy));
 
@@ -319,15 +452,24 @@ namespace TerraBlind
             double cpuStart = NavigationLatency.ThreadCpuMilliseconds();
             var pauseStart = System.GC.GetTotalPauseDuration();
             long stepTicks = 0, standTicks = 0;
+            int dominatedEdges = 0;
+            int frontierLimit = int.MaxValue;
             while (pq.Count > 0)
             {
+                cancellation.ThrowIfCancellationRequested();
                 pq.TryDequeue(out var cur, out var priority);
+                if (priority.cost > frontierLimit) break;
                 var (cx, cy) = cur;
                 int cost = dist[cur];
                 if (!closed.Add((cx, cy))) continue;
-                if (stopAtStart && cx == sx && cy == sy) break;
+                if (stopAtStart && cx == sx && cy == sy)
+                {
+                    if (startFrontierAllowance == 0) break;
+                    frontierLimit = priority.cost + startFrontierAllowance;
+                }
 
-                (int fixedCost, int digFrames, int extraDigFrames) cellCost = default;
+                StepPrice cellCost = default;
+                Cell? cellKind = null;
                 bool cellPrepared = false;
 
                 for (int i = 0; i < 4; i++)
@@ -335,28 +477,42 @@ namespace TerraBlind
                     int nx = cx + dxs[i], ny = cy + dys[i];
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
                     if (closed.Contains((nx, ny))) continue;
+                    bool known = dist.TryGetValue((nx, ny), out int old);
+                    if (known && openSurface && cellKinds.TryGetValue((nx, ny), out var knownKind)
+                        && cost + (i < 2 ? MoveSide : cy > ny ? MoveDown : MoveUp) + StandPenalty(knownKind) >= old)
+                    {
+                        dominatedEdges++;
+                        continue;
+                    }
+                    if (dry && (nx != sx || ny != sy) && HeadInLiquid(nx, ny)) continue;
                     long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (!cellPrepared)
                     {
-                        cellCost = PrepareStepCost(cx, cy, miningTool);
+                        cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames, control);
+                        if (cellCost.fixedCost < 0 && cellCost.digFrames == 0 && !VanillaNavBridge.Enabled)
+                        {
+                            if (!cellKinds.TryGetValue(cur, out var kind))
+                                cellKinds[cur] = kind = CellKind.Of(cx, cy);
+                            cellKind = kind;
+                        }
                         cellPrepared = true;
                     }
-                    int sc = StepCost(cx, cy, nx, ny, cellCost);
+                    int sc = StepCost(cx, cy, nx, ny, cellCost, cellKind);
                     stepTicks += System.Diagnostics.Stopwatch.GetTimestamp() - stepStarted;
                     if (sc == Impassable) continue;   // 挖不动 → 这条边不存在,别入队(直接相加会溢出)
                     // H = 站在 (nx,ny) 还要多少,先问站不站得住。悬空格照发 H 会在空中连成
                     // 一条 H 递减的假路把人吸进死角(腐化区 1341..1343 那次)
-                    if (!standCosts.TryGetValue((nx, ny), out int stand))
+                    if (!cellKinds.TryGetValue((nx, ny), out var destinationKind))
                     {
                         long standStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                        stand = StandPenalty(nx, ny);
+                        cellKinds[(nx, ny)] = destinationKind = CellKind.Of(nx, ny);
                         standTicks += System.Diagnostics.Stopwatch.GetTimestamp() - standStarted;
-                        standCosts[(nx, ny)] = stand;
                     }
                     else standCacheHits++;
+                    int stand = StandPenalty(destinationKind);
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
-                    if (dist.TryGetValue((nx, ny), out int old) && nc >= old) continue;
+                    if (known && nc >= old) continue;
                     dist[(nx, ny)] = nc;
                     pq.Enqueue((nx, ny), (nc + Estimate(nx, ny), nx, ny));
                 }
@@ -389,42 +545,70 @@ namespace TerraBlind
             }
             catch { }
             bool mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
-            EventLog.W(Ev.Field, $"goal=({gx},{gy}) {sw.Elapsed.TotalMilliseconds:0}ms cells={dist.Count} {(mainThread ? "MAIN" : "bg")}");
-            DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={standCosts.Count} stand_cache_hits={standCacheHits} main={mainThread}");
+            EventLog.W(Ev.Field, $"goal=({gx},{gy}) {sw.Elapsed.TotalMilliseconds:0}ms cells={dist.Count} {(mainThread ? "MAIN" : "bg")} dry={dry} caller={who}");
+            DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={cellKinds.Count} stand_cache_hits={standCacheHits} dominated_edges={dominatedEdges} main={mainThread}");
             return dist;
         }
 
         // 多源 Dijkstra,每个源 cost 0。下地狱的代价是拓扑的不是逐列的:S 形洞穴从顶上进,
         // 比任何一处直挖都便宜。
         public static Dictionary<(int, int), int> BuildFieldMulti(System.Collections.Generic.List<(int x, int y)> sources, int minX, int maxX, int minY, int maxY)
-        {
-            var miningTool = ReadMiningTool();
+            => BuildFieldMulti(sources, minX, maxX, minY, maxY, ReadMiningTool());
 
+        internal static Dictionary<(int, int), int> BuildFieldMulti(List<(int x, int y)> sources,
+            int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,
+            System.Func<(int x, int y), int, bool> stopBefore = null, bool dry = false)
+        {
             var dist = new CostField(miningTool);
-            var closed = new HashSet<(int, int)>();
+            int stride = maxX - minX + 3;
+            int rows = maxY - minY + 4;
+            int Index(int x, int y) => (y - minY + 3) * stride + x - minX + 1;
+            var closed = new bool[stride * rows];
+            var kinds = new byte[closed.Length];
+            var digCosts = new int[closed.Length];
+            Cell KindAt(int x, int y)
+            {
+                ref byte kind = ref kinds[Index(x, y)];
+                if (kind == 0) kind = (byte)((int)CellKind.Of(x, y) + 1);
+                return (Cell)(kind - 1);
+            }
+            int MineFrames(int x, int y)
+            {
+                ref int cached = ref digCosts[Index(x, y)];
+                if (cached == 0) cached = DigTable.NominalMineFrames(x, y, miningTool.power, miningTool.swingFrames) + 1;
+                return cached - 1;
+            }
+            System.Func<int, int, int> mineFrames = MineFrames;
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
             foreach (var (sx0, sy0) in sources) { dist[(sx0, sy0)] = 0; pq.Enqueue((sx0, sy0), (0, sx0, sy0)); }
 
             int[] dxs = { 1, -1, 0, 0 };
             int[] dys = { 0, 0, 1, -1 };
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool truncated = false;
             while (pq.Count > 0)
             {
                 pq.TryDequeue(out var cur, out var priority);
                 var (cx, cy) = cur;
                 int cost = priority.cost;
-                if (!closed.Add((cx, cy))) continue;
+                int index = Index(cx, cy);
+                if (closed[index]) continue;
+                if (stopBefore?.Invoke(cur, cost) == true) { truncated = true; break; }
+                closed[index] = true;
 
-                var cellCost = PrepareStepCost(cx, cy, miningTool);
+                var cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames);
+                Cell? cellKind = cellCost.fixedCost < 0 && cellCost.digFrames == 0 && !VanillaNavBridge.Enabled
+                    ? KindAt(cx, cy) : null;
                 for (int i = 0; i < 4; i++)
                 {
                     int nx = cx + dxs[i], ny = cy + dys[i];
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-                    if (closed.Contains((nx, ny))) continue;
-                    int sc = StepCost(cx, cy, nx, ny, cellCost);
+                    if (closed[Index(nx, ny)]) continue;
+                    if (dry && HeadInLiquid(nx, ny)) continue;
+                    int sc = StepCost(cx, cy, nx, ny, cellCost, cellKind);
                     if (sc == Impassable) continue;   // 挖不动 → 这条边不存在,别入队(直接相加会溢出)
                     // 和 BuildField 同一条:站不住的格不该发 H
-                    int stand = StandPenalty(nx, ny);
+                    int stand = StandPenalty(KindAt(nx, ny));
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
                     if (dist.TryGetValue((nx, ny), out int old) && nc >= old) continue;
@@ -432,8 +616,21 @@ namespace TerraBlind
                     pq.Enqueue((nx, ny), (nc, nx, ny));
                 }
             }
+            if (truncated)
+            {
+                var unsettled = new List<(int, int)>();
+                foreach (var cell in dist.Keys) if (!closed[Index(cell.Item1, cell.Item2)]) unsettled.Add(cell);
+                foreach (var cell in unsettled) dist.Remove(cell);
+            }
             DiagLog.Write($"[descent-field] sources={sources.Count} dist={dist.Count} ms={sw.Elapsed.TotalMilliseconds:0}");
             return dist;
+        }
+
+        internal static bool HeadInLiquid(int x, int standY)
+        {
+            if (!WorldGen.InWorld(x, standY - 2, 1)) return true;
+            var tile = Main.tile[x, standY - 2];
+            return tile.LiquidAmount >= 128 && (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType]);
         }
 
         // exposed for /descent_route to price a traced detour path edge by edge in BOTH directions
@@ -443,9 +640,9 @@ namespace TerraBlind
         public static int StepCostPublic(int cx, int cy, int nx, int ny, int pickPower)
             => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool(pickPower)));
 
-        internal static List<(int x, int y)> TraceDescent(Dictionary<(int, int), int> field, int x, int y)
+        internal static List<(int x, int y)> TraceDescent(Dictionary<(int, int), int> field, int x, int y,
+            (int power, float swingFrames) miningTool)
         {
-            var miningTool = ReadMiningTool();
             var line = new List<(int x, int y)>();
             var cell = (x, y);
             var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
@@ -471,48 +668,75 @@ namespace TerraBlind
         }
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
-            IReadOnlyList<(int x, int y)> spine, int budget)
+            IReadOnlyList<(int x, int y)> spine, int budget, IReadOnlyCollection<(int x, int y)> destinations = null,
+            CancellationToken token = default, bool dry = false)
+            => ResourceApproaches(spine, budget, null, destinations, token, dry);
+
+        internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
+            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool, CancellationToken token = default)
+            => ResourceApproaches(new[] { origin }, budget, miningTool, token: token);
+
+        static Dictionary<(int x, int y), (int junction, int cost)> ResourceApproaches(
+            IReadOnlyList<(int x, int y)> spine, int budget, (int power, float swingFrames)? miningTool,
+            IReadOnlyCollection<(int x, int y)> destinations = null, CancellationToken token = default, bool dry = false)
         {
             var costs = new Dictionary<(int x, int y), (int junction, int cost)>();
+            var pending = destinations == null ? null : new HashSet<(int x, int y)>(destinations);
+            var settled = destinations == null ? null : new Dictionary<(int x, int y), (int junction, int cost)>();
             var queue = new PriorityQueue<(int x, int y), int>();
-            var open = new Dictionary<(int, int), bool>();
-            bool Passable((int x, int y) cell)
+            var terrainCosts = new Dictionary<(int, int), StepPrice>();
+            StepPrice Terrain((int x, int y) cell)
             {
-                if (open.TryGetValue(cell, out bool cached)) return cached;
+                if (terrainCosts.TryGetValue(cell, out var cached)) return cached;
                 var (x, y) = cell;
-                var terrain = WorldGen.InWorld(x, y, 4) ? PrepareStepCost(x, y, default) : (Impassable, 0, 0);
-                return open[cell] = terrain.Item1 < 0 && terrain.Item2 == 0
-                    && !TerrainInspection.UndergroundDesertWall(x, y);
+                bool eligible = WorldGen.InWorld(x, y, 4) && !TerrainInspection.UndergroundDesertWall(x, y);
+                if (eligible && dry) eligible = !HeadInLiquid(x, y);
+                if (eligible && miningTool.HasValue)
+                    eligible = !Predicates.IsAnyLiquid(x, y) && !Predicates.IsAnyLiquid(x, y - 1)
+                        && !Predicates.IsAnyLiquid(x, y - 2);
+                return terrainCosts[cell] = eligible ? PrepareStepCost(x, y, miningTool.GetValueOrDefault()) : new StepPrice(Impassable);
             }
+            bool Passable(StepPrice terrain)
+                => terrain.fixedCost < 0 && (miningTool.HasValue || terrain.digFrames == 0);
             for (int i = 0; i < spine.Count; i++)
-                if (Passable(spine[i]) && costs.TryAdd(spine[i], (i, 0))) queue.Enqueue(spine[i], 0);
+                if (Passable(Terrain(spine[i])) && costs.TryAdd(spine[i], (i, 0))) queue.Enqueue(spine[i], 0);
 
             var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
             while (queue.TryDequeue(out var cell, out int cost))
             {
+                token.ThrowIfCancellationRequested();
                 var source = costs[cell];
                 if (source.cost != cost) continue;
+                if (pending?.Remove(cell) == true)
+                {
+                    settled.Add(cell, source);
+                    if (pending.Count == 0) break;
+                }
                 foreach (var (dx, dy) in neighbors)
                 {
                     var next = (x: cell.x + dx, y: cell.y + dy);
-                    if (!Passable(next)) continue;
-                    int nextCost = cost + (dx != 0 ? MoveSide + AirCost(next.x, next.y, dx) : MoveDown + MoveUp)
-                        + MediumExtra(next.x, next.y);
+                    var terrain = Terrain(next);
+                    if (!Passable(terrain)) continue;
+                    int edge = terrain.digFrames > 0 ? StepCost(next.x, next.y, cell.x, cell.y, terrain)
+                        : (dx != 0 ? MoveSide + AirCost(next.x, next.y, dx) : MoveDown + MoveUp) + MediumExtra(next.x, next.y);
+                    if (edge == Impassable) continue;
+                    int nextCost = cost + edge;
                     if (nextCost > budget || costs.TryGetValue(next, out var previous) && previous.cost <= nextCost) continue;
                     costs[next] = (source.junction, nextCost);
                     queue.Enqueue(next, nextCost);
                 }
             }
+            if (settled != null) return settled;
             foreach (var cell in new List<(int x, int y)>(costs.Keys))
-                if (!CellKind.Stands(cell.x, cell.y)) costs.Remove(cell);
+                if (Terrain(cell).digFrames > 0 || !CellKind.Stands(cell.x, cell.y)) costs.Remove(cell);
             return costs;
         }
 
         // 人要【站在】这一格得先付多少。站得住=0;站不住就得自己造落脚点,那是真代价。
         // 判据只此一份(CellKind),不在这儿另编。
-        static int StandPenalty(int x, int y)
+        static int StandPenalty(Cell kind)
         {
-            switch (CellKind.Of(x, y))
+            switch (kind)
             {
                 case Cell.Stand: return 0;
                 case Cell.Build: return JPlaceUp;
@@ -547,20 +771,27 @@ namespace TerraBlind
             return (power, swingFrames);
         }
 
-        static (int fixedCost, int digFrames, int extraDigFrames) PrepareStepCost(
-            int cx, int cy, (int power, float swingFrames) miningTool)
+        readonly record struct StepPrice(int fixedCost, int digFrames = 0, int top = 0, int bottom = 0)
         {
+            public int Mining(bool horizontal, bool up) => horizontal ? digFrames : up ? top : bottom;
+        }
+
+        static StepPrice PrepareStepCost(
+            int cx, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames = null,
+            AgentControlPolicy control = null)
+        {
+            control ??= AgentTools.Control;
             for (int row = 0; row < 3; row++)
             {
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return (Impassable, 0, 0);
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, cx, cy - row)
-                    && SolidAnyShape(cx, cy - row)) return (Impassable, 0, 0);
+                if (control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return new(Impassable);
+                if (control.ForbiddenAt(ControlBehavior.Mining, cx, cy - row)
+                    && SolidAnyShape(cx, cy - row)) return new(Impassable);
             }
             // 岩浆=重开,所以是【真禁行】不是"贵"。以前记的是有限高价,绕路一贵线就直接从岩浆里穿过去。
             // 而且人有 3 格高:只看脚下那格,贴着岩浆面走(头胸泡在里面)照样算干燥。
             for (int r = 0; r < 3; r++)
             for (int dx = -1; dx <= 1; dx++)
-                if (IsLava(cx + dx, cy - r)) return (Impassable, 0, 0);
+                if (IsLava(cx + dx, cy - r)) return new(Impassable);
             // 压力板踩下去就触发,有的连着岩浆陷阱。能绕就绕,绕不开也别当免费。
             for (int r = 0; r < 3; r++)
             {
@@ -568,7 +799,7 @@ namespace TerraBlind
                 if (py2 < 0 || py2 >= Main.maxTilesY || cx < 0 || cx >= Main.maxTilesX) continue;
                 var pt = Main.tile[cx, py2];
                 if (pt.HasTile && (pt.TileType == TileID.PressurePlates || pt.TileType == TileID.WeightedPressurePlate))
-                    return (PlateCost, 0, 0);
+                    return new(PlateCost);
             }
             // 人 3 行高,只看脚下会把烟囱当免费爬。斜砖只在脚那行豁免(胸口一块斜砖就卡住);
             // 上锁的门另判:MineableWith 说能挖,可神庙门没钥匙砸不开
@@ -576,47 +807,56 @@ namespace TerraBlind
             {
                 int dy2 = cy - r;
                 if (dy2 < 0 || dy2 >= Main.maxTilesY || cx < 0 || cx >= Main.maxTilesX) continue;
-                if (WorldGen.IsLockedDoor(cx, dy2)) return (Impassable, 0, 0);
+                if (WorldGen.IsLockedDoor(cx, dy2)) return new(Impassable);
             }
 
             // 数出到底要挖几格,不只是"要不要挖":身体 3 行高,横着进一格得挖 1~3 格,价钱差 3 倍。
             // 一律按一格收费的话,一层薄壳和三层实心同价,场就分不出该从哪儿破。
-            int digFrames = 0;
+            int digFrames = 0, top = 0, bottom = 0;
             int height = PartialFooting(cx, cy) ? 4 : 3;
             for (int r = 0; r < height; r++)
             {
                 bool solid = r == 0 ? PathPlanner.IsBlockPublic(cx, cy) : SolidAnyShape(cx, cy - r);
                 if (!solid) continue;
-                int frames = DigTable.NominalMineFrames(cx, cy - r, miningTool.power, miningTool.swingFrames);
-                if (frames >= DigTable.Unmineable) return (Impassable, 0, 0);
+                int frames = mineFrames?.Invoke(cx, cy - r)
+                    ?? DigTable.NominalMineFrames(cx, cy - r, miningTool.power, miningTool.swingFrames);
+                if (frames >= DigTable.Unmineable) return new(Impassable);
+                if (r >= 2) top += frames;
+                if (r == 0) bottom = frames;
                 digFrames += frames;
             }
             if (digFrames > 0 || !ColumnOpen(cx - 1, cy) && !ColumnOpen(cx + 1, cy))
             {
-                int sideFrames = System.Math.Min(ColumnMiningFrames(cx - 1, cy, miningTool), ColumnMiningFrames(cx + 1, cy, miningTool));
-                if (digFrames > 0) return (-1, digFrames, sideFrames);
-                if (sideFrames < DigTable.Unmineable) return (-1, sideFrames, 0);
-                if (!CellKind.Stands(cx, cy)) return (Impassable, 0, 0);
+                var left = ColumnMiningFrames(cx - 1, cy, miningTool, mineFrames, control);
+                var right = ColumnMiningFrames(cx + 1, cy, miningTool, mineFrames, control);
+                var side = left.total <= right.total ? left : right;
+                if (side.total < DigTable.Unmineable)
+                    return new(-1, digFrames > 0 ? digFrames : side.total, top + side.top, bottom + side.bottom);
+                if (digFrames > 0) return new(-1, digFrames, DigTable.Unmineable, DigTable.Unmineable);
+                if (!CellKind.Stands(cx, cy)) return new(Impassable);
             }
-            return (-1, 0, 0);
+            return new(-1);
         }
 
-        static int StepCost(int cx, int cy, int nx, int ny, (int fixedCost, int digFrames, int extraDigFrames) cellCost)
+        static int StepCost(int cx, int cy, int nx, int ny, StepPrice cellCost, Cell? cellKind = null)
         {
             if (cellCost.fixedCost >= 0) return cellCost.fixedCost;
             bool horizontal = cx != nx;
             bool wall = cellCost.digFrames > 0;
             if (wall)
             {
-                if (!horizontal && cellCost.extraDigFrames >= DigTable.Unmineable) return Impassable;
-                return cellCost.digFrames + (horizontal ? 0 : cellCost.extraDigFrames + (cy < ny ? DigUpLift : 0))
-                    + MediumExtra(cx, cy);
+                if (cy <= ny && NavigationHazards.ReleasesFallingBlock(cx, cy - (PartialFooting(cx, cy) ? 3 : 2))) return Impassable;
+                int mining = cellCost.Mining(horizontal, cy < ny);
+                if (mining >= DigTable.Unmineable) return Impassable;
+                if (cy < ny && NavigationHazards.ReleasesFallingBlock(cx - 1, cy - 2)
+                    && NavigationHazards.ReleasesFallingBlock(cx + 1, cy - 2)) return Impassable;
+                return mining + (horizontal ? 0 : cy < ny ? DigUpLift : MoveDown) + MediumExtra(cx, cy);
             }
             if (VanillaNavBridge.Enabled)
                 return (horizontal ? MoveSide : cy > ny ? MoveDown : MoveUp) + MediumExtra(cx, cy);
             // 进这一格要不要自己造落脚点,由 CellKind 一处说了算。原来三个方向各判各的
             // (往下 DropLands、往上 nearSupport、横向不判),同一格在不同方向价钱不一样。
-            var kind = CellKind.Of(cx, cy);
+            var kind = cellKind ?? CellKind.Of(cx, cy);
             // 造落脚点的价和方向无关:铺一块平台就是一块平台的钱
             int buildCost = kind == Cell.Build ? JPlaceUp : kind == Cell.Pillar ? PillarUp : 0;
 
@@ -662,7 +902,7 @@ namespace TerraBlind
         const int DropProbe = 24;   // 比一次自由落体够用的深度;探太深每格都做会拖垮 110 万格的场
 
         // 放得住吗。【判据跟着料走】:
-        //   平台 -> PlatformAnchor:本格背景墙,或四邻背景墙/可附着方块
+        //   平台 -> PlatformAnchor:原版还允许借周围有前景图格的地方落台。
         //   方块 -> BlockAnchor:只认【四邻】的实心,背景墙【也认】(严格在邻域,不在墙)
         public static bool AnchorFor(int x, int y)
             => !IsLava(x, y) && PlatformAnchor(x, y);
@@ -691,25 +931,37 @@ namespace TerraBlind
             return false;
         }
 
-        public static bool PlatformAnchor(int x, int y) => VanillaTerrainPlan.HasPlatformAnchor(x, y);
+        public static bool PlatformAnchor(int x, int y)
+        {
+            if (!WorldGen.InWorld(x, y, 1)) return false;
+            if (VanillaTerrainPlan.HasPlatformAnchor(x, y)) return true;
+            for (int nx = x - 1; nx <= x + 1; nx++)
+                for (int ny = y - 1; ny <= y + 1; ny++)
+                    if (Main.tile[nx, ny].HasTile) return true;
+            return false;
+        }
 
         // 3 body rows of column c are open at stand height cy (feet row keeps the slope/half footing exemption)
         static bool ColumnOpen(int c, int cy)
             => !PathPlanner.IsBlockPublic(c, cy) && !SolidAnyShape(c, cy - 1) && !SolidAnyShape(c, cy - 2);
 
-        static int ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool)
+        static (int total, int top, int bottom) ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool,
+            System.Func<int, int, int> mineFrames, AgentControlPolicy control)
         {
-            int total = 0;
+            int total = 0, top = 0, bottom = 0;
             for (int r = 0; r < 3; r++)
             {
                 int y = cy - r;
                 if (!SolidAnyShape(c, y)) continue;
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, c, y)) return DigTable.Unmineable;
-                int frames = DigTable.NominalMineFrames(c, y, miningTool.power, miningTool.swingFrames);
-                if (frames >= DigTable.Unmineable) return DigTable.Unmineable;
+                if (control.ForbiddenAt(ControlBehavior.Mining, c, y)) return (DigTable.Unmineable, 0, 0);
+                int frames = mineFrames?.Invoke(c, y)
+                    ?? DigTable.NominalMineFrames(c, y, miningTool.power, miningTool.swingFrames);
+                if (frames >= DigTable.Unmineable) return (DigTable.Unmineable, 0, 0);
+                if (r == 2) top = frames;
+                if (r == 0) bottom = frames;
                 total += frames;
             }
-            return total;
+            return (total, top, bottom);
         }
 
         // solid of ANY shape (full, slope, half-brick), what the body envelope collides with above the feet row
@@ -761,7 +1013,8 @@ namespace TerraBlind
             return (int)(depthW + spanExtra);
         }
 
-        static (List<(int, int)>, int) DescendPath(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy, bool quiet = false)
+        static (List<(int, int)>, int) DescendPath(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy,
+            bool quiet = false, int maxSteps = 20000)
         {
             var path = new List<(int, int)>();
             int breaks = 0;
@@ -770,17 +1023,18 @@ namespace TerraBlind
             var miningTool = MiningToolFor(field);
 
             var seen = new HashSet<(int, int)>();
-            for (int step = 0; step < 20000; step++)
+            var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
+            for (int step = 0; step < maxSteps; step++)
             {
                 path.Add(cur);
-                if (cur == (gx, gy)) break;
+                if (cur == (gx, gy) || step + 1 == maxSteps) break;
                 if (!seen.Add(cur)) break;
                 // pick the neighbor that reconstructs the Dijkstra-optimal path: minimize (cost OF this step) +
                 // (neighbor's remaining cost to goal). Using only field[n] ignores the step cost, so the greedy walk
                 // can slide onto a cheap-looking neighbor via an expensive edge (e.g. a horizontal hop into deep air)
                 //, drawing a route the field never actually priced that way.
                 int bestTotal = int.MaxValue; var best = cur;
-                foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                foreach (var (dx, dy) in neighbors)
                 {
                     var n = (cur.Item1 + dx, cur.Item2 + dy);
                     if (!field.TryGetValue(n, out int dn)) continue;
@@ -841,6 +1095,11 @@ namespace TerraBlind
     // 而它只在铺完桥那一处作废 -- 于是"必须 /build 一次才正常"
     public class MazeWandSystem : Terraria.ModLoader.ModSystem
     {
-        public override void OnWorldUnload() => MazeWand.InvalidateField();
+        public override void PostUpdateEverything() => MazeWand.ExpireInitialFields();
+        public override void OnWorldUnload()
+        {
+            MazeWand.ClearInitialFields();
+            MazeWand.InvalidateField();
+        }
     }
 }

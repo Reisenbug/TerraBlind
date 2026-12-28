@@ -12,16 +12,29 @@ namespace TerraBlind
 	// No frame count, the fall takes as long as it takes at whatever gravity is in effect.
 	public static class DropDown
 	{
-		private static bool _running;
-		private static int _frames;
-		private static int _startCy;
-		private static int _stopCy = int.MaxValue;
+		sealed class ActorState
+		{
+		    public bool _running;
+		    public int _frames;
+		    public int _startCy;
+		    public int _stopCy = int.MaxValue;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref bool _running => ref BotState._running;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _startCy => ref BotState._startCy;
+		private static ref int _stopCy => ref BotState._stopCy;
 
 		private const int MaxFrames = 240;
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";   // idle running done timeout
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done timeout
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(out string why) => Start(int.MaxValue, out why);
 

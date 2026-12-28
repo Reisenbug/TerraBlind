@@ -11,6 +11,15 @@ namespace Terraria.Utilities
     public struct FastRandom { public FastRandom(ulong seed) { } }
 }
 
+namespace Terraria.Localization
+{
+    public static class Language
+    {
+        public static System.Globalization.CultureInfo ActiveCulture { get; set; } = new("en-US");
+        public static string GetTextValue(string key) => key;
+    }
+}
+
 namespace Terraria.Graphics.Light
 {
     public class TileLightScanner
@@ -91,6 +100,7 @@ namespace Terraria.UI
 
 namespace Terraria.DataStructures
 {
+    public struct TileReachCheckSettings { public static TileReachCheckSettings Simple => default; }
     public record struct Point16(short X, short Y);
     public struct ContainerTransferContext { public static ContainerTransferContext FromUnknown(Terraria.Player player) => default; }
 }
@@ -142,6 +152,7 @@ namespace Terraria
         public static Terraria.IO.PlayerFileData ActivePlayerFileData = new();
         public static Terraria.IO.WorldFileData ActiveWorldFileData = new();
         public static int worldID;
+        public static int GameMode;
         public static int invasionType, invasionSize, invasionSizeStart, invasionDelay;
         public static double invasionX;
         public static int netMode, myPlayer, maxPlayers = 8, maxTilesX = 1000, maxTilesY = 1000;
@@ -195,6 +206,7 @@ namespace Terraria
     public class Player
     {
         public int statDefense;
+        public bool[] buffImmune = new bool[400];
         public float endurance;
         public (float Value, int unused) DefenseEffectiveness = (.5f, 0);
         public (bool isSleeping, int unused) sleeping;
@@ -223,11 +235,16 @@ namespace Terraria
         public void AdjTiles() { }
         public static int tileTargetX, tileTargetY;
         public static int tileRangeX = 5, tileRangeY = 4;
+        public Func<int, int, bool> TileInteractionTest;
+        public bool IsInTileInteractionRange(int x, int y, DataStructures.TileReachCheckSettings settings)
+            => TileInteractionTest?.Invoke(x, y) ?? TerraBlind.Reach.CanInteract(this, x, y);
         public Item trashItem = new();
+        public int dashType, dashDelay;
         public Item[] armor = Enumerable.Range(0, 20).Select(_ => new Item()).ToArray();
         public Item[] miscEquips = Enumerable.Range(0, 5).Select(_ => new Item()).ToArray();
         public bool IsItemSlotUnlockedAndUsable(int slot) => slot < 8 || slot >= 10 && slot < 18;
-        public bool active = true, dead, suffocating, gills, hostile, controlUseItem, controlLeft, controlRight, controlJump, releaseUseItem;
+        public bool active = true, dead, suffocating, gills, accMerman, hostile, controlUseItem, controlLeft, controlRight, controlJump, releaseUseItem;
+        public int numberOfDeathsPVE;
         public bool HasAmmunition = true;
         public bool noFallDmg;
         public bool lavaImmune;
@@ -241,7 +258,7 @@ namespace Terraria
         public int[] grappling = { -1 };
         public float gravDir = 1, maxFallSpeed = 10;
         public int fallStart, extraFall;
-        public bool delayUseItem, mouseInterface;
+        public bool delayUseItem, mouseInterface, cursed, CCed;
         public bool ZoneSkyHeight, ZoneOverworldHeight, ZoneDirtLayerHeight, ZoneRockLayerHeight, ZoneUnderworldHeight;
         public bool ZoneJungle, ZoneDesert, ZoneSnow, ZoneBeach, ZoneDungeon, ZoneCorrupt, ZoneCrimson, ZoneHallow, ZoneLihzhardTemple, ZoneUndergroundDesert;
         public Func<Item, bool> ItemSpaceHandler;
@@ -259,7 +276,7 @@ namespace Terraria
         public bool AnyExtraJumpUsable() => ExtraJump;
         public bool PickAmmo(Item item, out int shot, out float speed, out int damage, out float knockback, out int ammo, bool dontConsume)
         { shot = item.shoot; speed = item.shootSpeed; damage = item.damage; knockback = 0; ammo = 1; return HasAmmunition; }
-        public int itemAnimation, potionDelay, chest = -1, grapCount;
+        public int itemAnimation, potionDelay, chest = -1, grapCount, blockRange;
         public int statLife = 100, whoAmI, team, selectedItem, direction, width = 20, height = 40;
         public int SpawnX = -1, SpawnY = -1;
         public int lifeRegen, lifeRegenCount;
@@ -287,12 +304,13 @@ namespace Terraria
     }
     public class NPC
     {
+        public static bool downedQueenBee, downedMechBoss1, downedMechBoss2, downedMechBoss3, downedPlantBoss, downedGolemBoss, downedMoonlord;
         public static Func<int, int> InvasionGroup = _ => 0;
         public static int GetNPCInvasionGroup(int type) => InvasionGroup(type);
         public bool homeless;
         public int homeTileX, homeTileY;
         public int whoAmI;
-        public int type, life = 100, lifeMax = 100, damage = 10, defense, width = 20, height = 20;
+        public int type, life = 100, lifeMax = 100, damage = 10, defense, width = 20, height = 20, aiStyle;
         public bool active, friendly, townNPC, boss, dontTakeDamage, immortal, noTileCollide, noGravity, chaseable = true;
         public bool CanBeChasedBy(object attacker = null, bool ignoreDontTakeDamage = false)
             => active && chaseable && lifeMax > 5 && (!dontTakeDamage || ignoreDontTakeDamage) && !friendly && !immortal;
@@ -321,6 +339,7 @@ namespace Terraria
     {
         public Microsoft.Xna.Framework.Rectangle Hitbox => new((int)position.X, (int)position.Y, width, height);
         public bool active, consumable;
+        public int noGrabDelay;
         public bool buyOnce;
         public int shopSpecialCurrency = -1;
         public bool favorited, accessory, material;
@@ -376,6 +395,7 @@ namespace Terraria
     }
     public static class WorldGen
     {
+        public static bool crimson;
         public static bool CanKillTile(int x, int y) => true;
         public static bool spawnEye;
         public static int spawnHardBoss;
@@ -406,6 +426,7 @@ namespace Terraria
     public static class Collision
     {
         public static bool up, down;
+        public static bool DrownCollision(Microsoft.Xna.Framework.Vector2 position, int width, int height, float gravDir) => false;
         public static bool LavaCollision(Microsoft.Xna.Framework.Vector2 position, int width, int height) => false;
         public static bool LavaCollision(System.Numerics.Vector2 position, int width, int height)
             => LavaCollision(new Microsoft.Xna.Framework.Vector2(position.X, position.Y), width, height);
@@ -480,7 +501,8 @@ namespace Terraria.ID
             public static bool[] Explosive = new bool[1200], RocketsSkipDamageForPlayers = new bool[1200];
         }
     }
-    public static class BuffID { public const int ObsidianSkin = 1; }
+    public static class BuffID { public const int ObsidianSkin = 1, Poisoned = 20; }
+    public static class NPCAIStyleID { public const int Slime = 1; }
     public static class ItemUseStyleID { public const int DrinkLiquid = 9; }
     public static class LiquidID { public const int Water = 0, Lava = 1, Honey = 2, Shimmer = 3; }
     public static class TileID
@@ -493,6 +515,7 @@ namespace Terraria.ID
         public const int SandstoneBrick = 151, RollingCactus = 484, BouncyBoulder = 664, LifeCrystalBoulder = 665;
         public static class Sets
         {
+            public static bool[] Platforms = new bool[1000];
             public static bool[] Falling = new bool[1000], Suffocate = new bool[1000], CrackedBricks = new bool[1000];
             public static bool[] IsATreeTrunk = new bool[1000];
             public static bool[] TouchDamageHot = new bool[1000];
@@ -596,8 +619,25 @@ namespace TerraBlind
         internal static bool Active => false;
     }
 
+    public partial class NativeAgent
+    {
+        string respawnIntent;
+        System.Threading.Tasks.Task ReplyDuringPlay(Terraria.Player bot, string text) => System.Threading.Tasks.Task.CompletedTask;
+        internal static class Companion
+        {
+            internal static bool AutomaticFollow(NativeAgent s) => false;
+            internal static void TakeControl(Terraria.Player p) { }
+            internal static void Tick(Terraria.Player p) { }
+            internal static void Stop(Terraria.Player p) { }
+            internal static void ChangeMode(Terraria.Player p, int previous) { }
+        }
+    }
     public static class HostedBot
     {
+        internal static IEnumerable<Terraria.Player> Players => Array.Empty<Terraria.Player>();
+        internal static bool CanJoinHuman(Terraria.Player bot, Terraria.Player human) => false;
+        internal static bool CanAssistHuman(Terraria.Player bot, Terraria.Player human) => false;
+        internal static bool JoinHuman(Terraria.Player human) => false;
         public static Terraria.Player Player => null;
         public static bool Piloting => false;
         public static Terraria.Player ViewedPlayer => null;
@@ -624,27 +664,44 @@ namespace TerraBlind
         public static int LastOverflow;
         public static int Craft(int item, int amount) => Handler?.Invoke(item, amount) ?? 0;
     }
+    public sealed class BossSkills
+    {
+        public record Choice;
+        public bool WeaponPending => false;
+        public string LastInput => null;
+        public void Reset() { }
+        public void Gear(Terraria.Player player, int target) { }
+        public void Select(Choice choice, int ticks) { }
+        public JsonObject Options(Terraria.Player player, Terraria.NPC boss, Dictionary<string, Choice> choices, ref string facts, Terraria.Player opponent, JsonObject pvpSecondary = null) => null;
+        public bool Attack(Terraria.Player player, int id, out Microsoft.Xna.Framework.Vector2 target, Terraria.Player opponent) { target = default; return false; }
+        public static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() => throw new NotSupportedException();
+    }
     public static class ModInputSystem
     {
         public static JsonObject List(string mod, int offset) => new() { ["keys"] = new JsonArray() };
-        public static Task<JsonObject> Press(string key, int frames, CancellationToken token)
+        public static Task<JsonObject> Press(string key, int frames, CancellationToken token,
+            JsonNode when = null, JsonNode releaseWhen = null, int waitFrames = 120)
             => Task.FromResult(new JsonObject { ["ok"] = true, ["key"] = key, ["frames"] = frames, ["outcome"] = "dispatched" });
     }
     public static class TerrainMap
     {
         public static JsonObject Read(JsonObject args) => new() { ["stub"] = true };
+        internal static System.Threading.Tasks.Task<JsonObject> ReadAsync(JsonObject args)
+            => System.Threading.Tasks.Task.FromResult(Read(args));
     }
     public class TerraBlind : Terraria.ModLoader.Mod { }
     public class Config
     {
         public class AgentApiProfile
         {
-            public string BaseUrl = "", ApiKey = "", Model = "";
+            public string Name = "", BaseUrl = "", ApiKey = "", Model = "";
         }
 
         public static readonly Config I = new();
         public bool AiClient, AgentEnabled = true;
         public bool AgentUseCodex;
+        public bool AgentCodexFast = true, AgentDecisionEnabled = true, BossDecisionEnabled = true;
+        public string OpenAiDecisionKey = "";
         public string AgentCodexPath = "", AgentCodexModel = "";
         public string AgentApiKey = "test-key", AgentModel = "test-model", AgentBaseUrl = "http://localhost/v1", AgentPersona = "test", TypeSafeKey = "test-jev-key";
         public List<AgentApiProfile> AgentApiProfiles = new();
@@ -653,16 +710,22 @@ namespace TerraBlind
     public static class AgentChat
     {
         public static readonly List<string> Messages = new();
-        public static void Say(string text) => Messages.Add(text);
+        public static void Say(string text, bool bot = false, bool attention = false) => Messages.Add(text);
         public static void Display(string text) => Terraria.Main.NewText(text);
+    }
+    public static class CharacterControl
+    {
+        public static bool AsAI => Terraria.Main.netMode == Terraria.ID.NetmodeID.MultiplayerClient && Config.I.AiClient;
     }
     public static class AgentPanel
     {
+        public static void RestoreChat(int slot, IEnumerable<(bool, string)> entries) { }
         public static int RosterRefreshes;
+        public static string DescribeStatus(Terraria.Player player, string status) => status;
         public static void ScheduleRosterRefresh() => RosterRefreshes++;
-        public static void Record(int bot, bool sent, string text) { }
+        public static void Record(int bot, bool sent, string text, bool conversation = false) { }
         public static bool MatchesReply(string text, string request, int bot) => true;
-        public static bool Receive(string text, string request) => false;
+        public static bool Receive(string text, string request, bool attention = false) => false;
         public static void RequestTimeout() { }
         public static void Notice(string text) { }
     }
@@ -677,6 +740,7 @@ namespace TerraBlind
     public static class ItemUseCoordinator
     {
         internal static bool TrySnapTree(ref int x, ref int y) => false;
+        internal static string PlatformPlacementBlocker(Terraria.Item item, int x, int y) => null;
         public static bool IsActive;
         public static ItemUseRequest LastRequest;
         public static void Start(ItemUseRequest request) { LastRequest = request; IsActive = true; }
@@ -709,21 +773,36 @@ namespace TerraBlind
     {
         public static bool IsActive;
         public static bool PreserveTerrain, ReservesItemUse;
+        internal static (bool Known, int MovementFrames, int MiningTiles, int MiningFrames) RemainingRouteWork => default;
         public static int[] MovementControls = Array.Empty<int>();
         internal static (int X, int Y) StandCell(float x, float y) => ((int)x / 16, (int)y / 16);
         internal static int[] PeekMovementControls(int maxFrames, bool traceUnavailable = true) => MovementControls.Take(maxFrames).ToArray();
         internal static (int Direction, float TargetX, float ArrivalPixels)? PeekWalkIntent() => null;
     }
+    public static class AgentProjectileEvidence
+    {
+        public const int AccelerationHorizon = 48;
+        public static Microsoft.Xna.Framework.Vector2 Acceleration(Terraria.Projectile projectile) => Microsoft.Xna.Framework.Vector2.Zero;
+        public static Microsoft.Xna.Framework.Vector2 Project(Microsoft.Xna.Framework.Vector2 center,
+            Microsoft.Xna.Framework.Vector2 velocity, Microsoft.Xna.Framework.Vector2 acceleration, int ticks) => center + velocity * ticks;
+    }
+
     public static class CombatForecast
     {
         public static bool ReservesRoutePrefix;
         public static long CompletionVersion;
         public static Func<JsonObject, CancellationToken, Task<JsonObject>> RefreshHandler;
         public static Func<JsonObject, JsonObject> PrepareHandler;
+        public static Func<JsonObject, JsonObject> ValidatePreparedHandler;
         public static void Reset() { }
         public static JsonObject Poll(JsonObject args, JsonObject scene) => new() { ["status"] = "unavailable", ["reason"] = "engine_not_linked" };
         public static JsonObject Prepare(JsonObject args) => PrepareHandler?.Invoke(args) ?? new() { ["error"] = "engine_not_linked" };
+        internal static JsonObject ValidatePrepared(JsonObject args) => ValidatePreparedHandler?.Invoke(args);
         public static Task<JsonObject> CheckLavaAct(JsonObject args, CancellationToken token) => Task.FromResult<JsonObject>(null);
+        public static bool BindActReplay(JsonObject args) => false;
+        public static void ClearActReplay() { }
+        internal static Task<JsonObject> PreviewMovement(JsonObject args, CancellationToken token)
+            => Task.FromResult(new JsonObject { ["status"] = "unavailable", ["reason"] = "engine_not_linked" });
         public static Task<JsonObject> Refresh(JsonObject args, Func<JsonObject> observe, CancellationToken token) => RefreshHandler?.Invoke(args, token) ?? Task.FromResult(args);
         public static JsonObject Receipt(JsonObject args, JsonObject result) => result;
     }
@@ -749,7 +828,13 @@ namespace TerraBlind
         public static void AimPx(float x, float y) { X = x; Y = y; Terraria.Main.mouseX = (int)x; Terraria.Main.mouseY = (int)y; }
         public static void AimTile(int x, int y) => AimPx(x * 16 + 8, y * 16 + 8);
     }
-    public static class DigTable { public const int Unmineable = 100000; public static int CostFrames(int x, int y) => 1; }
+    public static class DigTable
+    {
+        public const int Unmineable = 100000;
+        public static Func<int, int, int> TestFrames;
+        public static int CostFrames(int x, int y) => 1;
+        public static int NominalMineFrames(int x, int y, int power, float swingFrames) => TestFrames?.Invoke(x, y) ?? CostFrames(x, y);
+    }
     public static class Shop
     {
         public static long Money(Terraria.Player player) => player.coins;
@@ -762,6 +847,9 @@ namespace TerraBlind
     }
     public static class StateSnapshotPlayer
     {
+        internal static object ReadSnapshotOnMain() => HttpServerSystem.LatestSnapshot;
+        internal static string ReadPlayerJsonOnMain() =>
+            (HttpServerSystem.LatestSnapshot as JsonObject)?["player"]?.ToJsonString() ?? "null";
         public static Func<bool> HellStart;
         public static Action ResumeConstruction;
         public static object ActiveConstruction, HeldConstruction;
@@ -797,8 +885,15 @@ namespace TerraBlind
         public static JevariaCombat.CombatSnapshot Snapshot; public static void Stop() { Last = "stopped"; } }
     public static class Equipment
     {
+        internal const int GrappleSlot = 10;
+        internal static Func<Terraria.Item, bool> GrappleTest;
+        internal static Func<JsonObject, JsonObject> SwapTest;
+        internal static bool IsGrapple(Terraria.Item item) => GrappleTest?.Invoke(item) == true;
+        internal static JsonObject EmptyGrappleSlot() => Terraria.Main.LocalPlayer.miscEquips[4].IsAir
+            ? new JsonObject { ["type"] = 0, ["prefix"] = 0, ["stack"] = 0 } : null;
+        internal static JsonArray CarriedGrapples() => new();
         public static JsonArray Snapshot() => new();
-        public static JsonObject Swap(JsonObject args) => new() { ["error"] = "equipment_requires_engine" };
+        public static JsonObject Swap(JsonObject args) => SwapTest?.Invoke(args) ?? new() { ["error"] = "equipment_requires_engine" };
     }
     public static class NpcDialogue
     {
@@ -831,28 +926,79 @@ namespace TerraBlind
             => vy * player.gravDir <= 0 ? (int)(position.Y / 16) : fallStart;
     }
 
+    internal sealed class NavigationHazards
+    {
+        internal readonly record struct Trap(int X, int Y, int Type, int FrameX, int FrameY);
+        internal NavigationHazards(JsonArray accepted) { }
+        internal void Observe(Terraria.Player player) { }
+        internal bool TryDisarm(Terraria.Player player, out Trap plate, out int slot, Trap? required = null)
+        {
+            plate = default;
+            slot = -1;
+            return false;
+        }
+    }
+
+    public static class NavigationAirPocket
+    {
+        public const int EscapeReserveFrames = 150;
+        public static int BreathBudget(Terraria.Player player) => player.breath * 7;
+        public static int Recoveries => 0;
+        public static void Cancel(Terraria.Player player) { }
+    }
+
+    public static class NavigationMotionTrace
+    {
+        internal static JsonObject Read(Terraria.Player player, uint since) => null;
+    }
+
     public static class RecedingNav
     {
-        public enum Mode { Reach, Snap }
+        public enum Mode { Reach, Snap, Stand, Mine }
+        internal static Func<Terraria.Player, int, int, bool> StandMatchTest =
+            (_, x, y) => x == ActExecutor.TestOriginCx && y == ActExecutor.TestOriginCy;
+        internal static bool IsStandingAt(Terraria.Player player, int x, int y) => StandMatchTest(player, x, y);
+        internal static (int X, int Y, Mode Mode)? DisplayGoal => null;
+        internal static (int Cells, int MiningFrames) UpcomingExcavation(Terraria.Player player) => default;
         public static bool Active;
         public static bool FieldReady = true;
         public static string LastStop = "";
         internal static bool ComputingRoute;
         internal static JsonObject PressurePlateStop;
         internal static bool HazardRecoveryActive => false;
+        internal static (int, int)? TestSegmentLanding;
+        internal static bool ExecutingSegmentInto(IReadOnlyDictionary<(int, int), int> field)
+            => TestSegmentLanding is { } landing && field.ContainsKey(landing);
         internal static JsonArray NavigationAcceptedTraps;
         internal static void TrackHazards(JsonArray accepted) => NavigationAcceptedTraps = accepted;
+        internal static void TrackLeader(Action refresh) { }
         public static int Interrupts;
         internal static void InterruptForSurvival() => Interrupts++;
         public static int Starts;
         public static Mode LastMode;
-        public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null)
-        { Active = true; Starts++; LastMode = mode; }
+        internal static int? LastArrivalRadius;
+        internal static Action<int, int, int?> OnPositionRouteStarted;
+        public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null,
+            int? arrivalRadius = null, bool dryField = false, Dictionary<(int, int), int> surveyField = null)
+        {
+            Active = true; Starts++; LastMode = mode; LastArrivalRadius = arrivalRadius;
+            if (arrivalRadius.HasValue) OnPositionRouteStarted?.Invoke(x, y, arrivalRadius);
+        }
         public static void Stop() => Active = false;
         internal static bool RetargetFollow(int x, int y) => Active;
     }
+    internal static class CellKind
+    {
+        internal static bool Stands(int x, int y) => false;
+    }
+    static class WorldNavigationWork
+    {
+        internal static Task<T> Run<T>(Func<CancellationToken, T> work) => Task.Run(() => work(default));
+    }
+
     public static class MazeWand
     {
+        internal static (int power, float swingFrames) ReadMiningTool() => default;
         public static bool BlockAnchor(int x, int y) => Terraria.Main.tile[x,y].WallType > 0
             || new[] { (x-1,y), (x+1,y), (x,y-1), (x,y+1) }.Any(cell =>
             {
@@ -864,9 +1010,18 @@ namespace TerraBlind
         public static Dictionary<(int, int), int> PeekFieldOrNull(int x, int y) => Field;
         internal static Func<IReadOnlyList<(int x, int y)>, int, Dictionary<(int x, int y), (int junction, int cost)>> ResourceApproachTest;
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
-            IReadOnlyList<(int x, int y)> spine, int budget)
+            IReadOnlyList<(int x, int y)> spine, int budget, IReadOnlyCollection<(int x, int y)> destinations = null,
+            CancellationToken token = default, bool dry = false)
             => ResourceApproachTest?.Invoke(spine, budget) ?? spine.Select((cell, index) => (cell, index)).DistinctBy(entry => entry.cell)
                 .ToDictionary(entry => entry.cell, entry => (entry.index, 0));
+        internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
+            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool, CancellationToken token = default) => new();
+        internal static bool HeadInLiquid(int x, int y) => false;
+        internal static Dictionary<(int x, int y), int> BuildFieldMulti(List<(int x, int y)> sources,
+            int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,
+            Func<(int x, int y), int, bool> stopBefore = null, bool dry = false) => new();
+        internal static List<(int x, int y)> TraceDescent(Dictionary<(int x, int y), int> field, int x, int y,
+            (int power, float swingFrames) miningTool) => new();
     }
     public static class StateSerializer { public static string ToJson(object snapshot) => snapshot is JsonObject json ? json.ToJsonString() : "{}"; }
     public static class ActExecutor
@@ -897,6 +1052,7 @@ namespace TerraBlind
     public static class HouseBuilder
     {
         public static bool TestHasTorches = true;
+        public static bool PrepareSiteTorches(int x, int y, int dir, int rooms, out string why) => PrepareTorches(rooms, out why);
         public static bool PrepareTorches(int rooms, out string why)
         {
             why = TestHasTorches ? "" : $"missing_torches: have 0, need {rooms}";
@@ -907,14 +1063,45 @@ namespace TerraBlind
     {
         public static bool CanPlace(Terraria.Player player, int x, int y) => true;
         public static Func<Terraria.Player, int, int, bool> MineTest;
+        public static Func<Terraria.Player, int, int, Terraria.Item, bool> MineItemTest;
         public static Func<Terraria.Player, int, int, bool> InteractTest;
         public static bool CanInteract(Terraria.Player player, int x, int y) => InteractTest?.Invoke(player, x, y) ?? true;
         public static bool CanMine(Terraria.Player player, int x, int y) => MineTest?.Invoke(player, x, y) ?? true;
-        public static bool CanMine(Terraria.Player player, int x, int y, Terraria.Item item) => CanMine(player, x, y);
+        public static bool CanMine(Terraria.Player player, int x, int y, Terraria.Item item)
+            => MineItemTest?.Invoke(player, x, y, item) ?? CanMine(player, x, y);
         public static bool CanMine(Terraria.Player player, int x, int y, int boost) => CanMine(player, x, y);
     }
+    internal static class ExplorationOpportunities
+    {
+        internal static Action TrackGather(JsonObject candidate) => null;
+        internal static bool TileBusy;
+        internal static bool HasPendingAction => false;
+        internal static bool TakingDetour => false;
+        internal static long ActionVersion => 0;
+        internal static bool TryClaimTile(int x, int y, int type, out Action<bool> finish)
+        {
+            finish = null;
+            return !TileBusy;
+        }
+        internal static bool Active => false;
+        internal static void Tick(Terraria.Player player, string objective, System.Net.Http.HttpClient http,
+            CancellationToken token, bool allowActions, JsonNode followStartChest = null) { }
+        internal static void Reset() { }
+        internal static JsonArray Snapshot(Terraria.Player player) => new();
+        internal static JsonObject Take(AgentScript.Reactions scope) => new();
+        internal static JsonObject Finish(string id, JsonNode result) => new();
+    }
+
+    internal enum Ax { Use }
+
+    internal static class AxisLock
+    {
+        internal static string Held(Ax axis) => "";
+    }
+
     public static class TreasureGrab
     {
+        public static bool TrapConnected(int x, int y) => false;
         public static bool IsRunning;
         public static Func<int, int, int> OpenHandler;
         public static int OpenAt(int x, int y, out string why) { why = "test"; return OpenHandler?.Invoke(x,y) ?? -1; }

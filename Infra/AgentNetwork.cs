@@ -9,7 +9,7 @@ namespace TerraBlind
 {
 	public class AgentNetwork : ModSystem
 	{
-		enum Message : byte { Register, Request, Execute, Result, Reply, Unregister, RosterChanged }
+		enum Message : byte { Register, Request, Execute, Result, Reply, Unregister, RosterChanged, AttentionResult, AttentionReply }
 		static readonly Dictionary<int, int> Owners = new();
 		static bool rosterChanged;
 		static bool _registered;
@@ -29,7 +29,7 @@ namespace TerraBlind
 			ModContent.GetInstance<TerraBlind>().Logger.Info("[ai-net] " + text);
 		}
 		public static bool CanAutomate => !Main.dedServ && !InputLabWorld.Active
-			&& (Main.netMode == NetmodeID.SinglePlayer ? NativeAgent.CanControlHostedActor : Config.I.AiClient);
+			&& (Main.netMode == NetmodeID.SinglePlayer ? NativeAgent.CanControlHostedActor : CharacterControl.AsAI);
 
 		static ModPacket Packet(Message type)
 		{
@@ -93,7 +93,7 @@ namespace TerraBlind
 				if (_fromPanel) AgentPanel.RequestTimeout();
 				else AgentChat.Display("AI 请求已发出，但10秒内未收到服务器回复。请检查双方日志中的 [ai-net]。");
 			}
-			if (!Config.I.AiClient)
+			if (!CharacterControl.AsAI)
 			{
 				if (_registered)
 				{
@@ -136,23 +136,23 @@ namespace TerraBlind
 			var packet = Packet(Message.Execute);
 			packet.Write(owner); packet.Write(command); packet.Send(bot);
 		}
-		static void Reply(int player, string text)
+		static void Reply(int player, string text, bool attention = false)
 		{
 			Log($"reply to={player} chars={text.Length}");
-			var packet = Packet(Message.Reply);
+			var packet = Packet(attention ? Message.AttentionReply : Message.Reply);
 			packet.Write(text); packet.Send(player);
 		}
-		static void Report(string text)
+		static void Report(string text, bool attention = false)
 		{
-			var packet = Packet(Message.Result);
+			var packet = Packet(attention ? Message.AttentionResult : Message.Result);
 			packet.Write(text); packet.Send();
 		}
 
-		public static bool RelayAgentReply(string text)
+		public static bool RelayAgentReply(string text, bool attention = false)
 		{
-			if (Main.netMode != NetmodeID.MultiplayerClient || !Config.I.AiClient || _owner < 0) return false;
+			if (Main.netMode != NetmodeID.MultiplayerClient || !CharacterControl.AsAI || _owner < 0) return false;
 			for (int offset = 0; offset < text.Length; offset += 900)
-				Report(text.Substring(offset, System.Math.Min(900, text.Length - offset)));
+				Report(text.Substring(offset, System.Math.Min(900, text.Length - offset)), attention && offset == 0);
 			return true;
 		}
 
@@ -178,11 +178,11 @@ namespace TerraBlind
 					}
 					return;
 				}
-				if (type == Message.Result)
+				if (type is Message.Result or Message.AttentionResult)
 				{
 					string result = reader.ReadString();
 					if (result.Length <= 1024 && Owners.TryGetValue(sender, out int owner) && owner >= 0)
-						Reply(owner, $"AI[{sender}] {result}");
+						Reply(owner, $"AI[{sender}] {result}", type == Message.AttentionResult);
 					return;
 				}
 				if (type != Message.Request) return;
@@ -199,7 +199,7 @@ namespace TerraBlind
 					return;
 				}
 				if (bot == sender || !Owners.TryGetValue(bot, out int current) || !Main.player[bot].active)
-				{ Reply(sender, "目标 AI 不在线。先 /ai list。"); return; }
+				{ Reply(sender, "目标 AI 不在线。"); return; }
 				if (command == "bind" && current == -1)
 				{
 					Owners[bot] = sender;
@@ -218,14 +218,14 @@ namespace TerraBlind
 				return;
 			}
 			if (Main.netMode != NetmodeID.MultiplayerClient) return;
-			if (type == Message.RosterChanged && !Config.I.AiClient)
+			if (type == Message.RosterChanged && !CharacterControl.AsAI)
 				Main.QueueMainThreadAction(AgentPanel.ScheduleRosterRefresh);
-			if (type == Message.Reply)
+			if (type is Message.Reply or Message.AttentionReply)
 			{
 				string text = reader.ReadString();
-				Main.QueueMainThreadAction(() => ReceiveReply(text));
+				Main.QueueMainThreadAction(() => ReceiveReply(text, type == Message.AttentionReply));
 			}
-			if (type == Message.Execute && Config.I.AiClient)
+			if (type == Message.Execute && CharacterControl.AsAI)
 			{
 				_owner = reader.ReadInt32();
 				string command = reader.ReadString();
@@ -233,17 +233,17 @@ namespace TerraBlind
 			}
 		}
 
-		static void ReceiveReply(string text)
+		static void ReceiveReply(string text, bool attention)
 		{
 			if (Main.netMode != NetmodeID.MultiplayerClient || Main.gameMenu) return;
 			string request = "";
 			bool fromPanel = false;
-			if (_awaitingReply && AgentPanel.MatchesReply(text, _requestAction, _requestBot))
+			if (!attention && _awaitingReply && AgentPanel.MatchesReply(text, _requestAction, _requestBot))
 			{
 				_awaitingReply = false;
 				request = _requestAction; fromPanel = _fromPanel;
 			}
-			bool handled = AgentPanel.Receive(text, request);
+			bool handled = AgentPanel.Receive(text, request, attention);
 			if (!handled && fromPanel) AgentPanel.Notice(text);
 			else if (!handled || request == "list" && !fromPanel) AgentChat.Display(text);
 		}
@@ -256,6 +256,7 @@ namespace TerraBlind
 			{
 				case "status": return Status();
 				case "task":
+					Manual.On = false;
 					NativeAgent.Submit(command.Length > 5 ? command.Substring(5) : "");
 					return "指令已交给内置 agent。";
 				case "rules":

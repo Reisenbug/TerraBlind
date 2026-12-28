@@ -43,7 +43,15 @@ internal static partial class NavigationGrapple
         }
     }
 
-    static Corridor corridor;
+    sealed class ActorStateCorridor
+    {
+        public Corridor corridor;
+    }
+
+    static readonly HostedAgentState<ActorStateCorridor> actorStatesCorridor = new();
+    static ActorStateCorridor BotStateCorridor => actorStatesCorridor.For(NativeAgent.TaskActor);
+
+    static ref Corridor corridor => ref BotStateCorridor.corridor;
     readonly record struct CorridorAction(Movement? Shot, int Direction, bool Jump);
     readonly record struct CorridorSetup(PhysicsSimulator.State Pose, CorridorAction First, int Frames,
         int FallStart, bool ExtraJump, float Score);
@@ -215,7 +223,8 @@ internal static partial class NavigationGrapple
             }
             foreach (var (anchor, aim, time) in PlannedAnchors(Position(pose) + offset, range, item.shootSpeed).DistinctBy(c => c.Anchor))
             {
-                if (time > flight.Count || (second ? setup.First.Shot?.Anchor == anchor : route.Tried.Contains((cell, anchor)))) continue;
+                if (time > flight.Count || (second ? setup.First.Shot?.Anchor == anchor : route.Tried.Contains((cell, anchor)))
+                    || FailedShot(player, item.shoot, Position(pose) + offset, anchor, pose.Vx, pose.Vy)) continue;
                 var pulling = flight[time - 1];
                 var target = AnchorCenter(anchor);
                 for (int hold = 1; hold <= flightLimit; hold++)

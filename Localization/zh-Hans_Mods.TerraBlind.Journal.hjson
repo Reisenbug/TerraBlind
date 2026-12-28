@@ -1,0 +1,29 @@
+Mode0: 经典
+Mode1: 专家
+Mode2: 大师
+Mode3: 旅途
+Unknown: 未知
+None: 暂无记录
+Hit:
+	'''
+	伤害来源 · {0}
+	Boss 当前目标 · {1}
+	Bot 速度 · {2} 像素/刻
+	'''
+Live: 战斗中
+Death: Bot 阵亡
+Kill: Boss 已被击败
+BossGone: 失去 Boss 踪迹
+Interrupted: 观察结束
+Switches: Boss 更换目标 · {0} 次
+Prediction: 时机预测 · 命中 {0}/{1}
+Damage: 受击来源
+Record: 交手 {0} 次 · 击败 {1} 次 · 阵亡 {2} 次
+Speed: 推测冲刺速度 · {0:0.0} 像素/刻
+Before: 受击前 {0} 刻 · {1} · {2}
+Observed: 观察到的事件
+Taught: 玩家指导 · 未验证
+Evidence: 最近预测 · 提前 12 刻，误差允许 1 刻
+Correct: 命中
+Miss: 失误
+Charge: 冲刺

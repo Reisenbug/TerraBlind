@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 
@@ -16,14 +17,105 @@ namespace TerraBlind;
 
 public static partial class AgentTools
 {
-    static (int Type, int Prefix)? cursorWorldItem;
+    sealed class ActorState
+    {
+        public (int Type, int Prefix)? cursorWorldItem;
+        public RailBoost railBoost;
+        public FollowMeasurements Follow;
+        public bool Guiding;
+        public volatile TaskPolicyInstance taskPolicy;
+        public readonly object combatPreparationGate = new();
+        public CombatPreparation combatPreparation;
+        public long combatPreparationVersion;
+        public int taskPolicyRevision;
+        public int taskPolicyEpoch;
+        public readonly HashSet<string> continuedActions = new();
+        public readonly Dictionary<string, string> recoveredActions = new();
+        public readonly Dictionary<string, int> deferredNodes = new();
+        public Task continuation = Task.CompletedTask;
+        public int executingScripts;
+        public int actionScripts;
+        public string pendingNode;
+        public (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement;
+        public JsonObject LastContinuation;
+        public PreparedFollowup preparedFollowup;
+        public (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
+        public int uncoveredActionFrames;
+        public int consecutiveUncoveredActionFrames;
+        public int longestUncoveredActionRun;
+        public ulong? lastAuditedActionFrame;
+        public long? lastActionFrameAt;
+        public bool lastActionFrameOpening;
+        public long? actionGapStartedAt;
+        public bool actionGapOverOneSecond;
+        public bool actionGapOverBudget;
+        public int actionGapsOverOneSecond;
+        public int actionGapsOverTwoSeconds;
+        public double longestActionGapMs;
+        public long gapPreviousEnd;
+        public long gapNextReady;
+        public long gapNextDispatch;
+        public long gapNextStart;
+        public bool previousFrameComputingRoute;
+        public bool previousFrameAwaitingModel;
+        public long gapModelTicks;
+        public long gapRouteTicks;
+        public long gapMissingFrameTicks;
+        public long closedGapModelTicks;
+        public long closedGapRouteTicks;
+        public long closedGapMissingFrameTicks;
+        public double totalLongActionGapMs;
+        public readonly HashSet<(int, int)> routeChests = new();
+        public readonly Dictionary<(int, int), long> routeChestRetries = new();
+        public bool routeLootEnabled;
+        public JsonObject LastRouteLoot;
+        public JsonObject ExecutionContinuity;
+        public ulong? gapStarted;
+        public long gapTimestamp;
+        public bool gapReported;
+        public bool gapLimitExceeded;
+        public bool primaryObserved;
+        public long emptyIdleGap;
+        public readonly HashSet<(string Node, int X, int Y)> idleWalks = new();
+        public readonly HashSet<(int X, int Y)> idleCrystalAttempts = new();
+        public readonly HashSet<(string Node, int Health, int Inventory)> idleCrystalUses = new();
+        public ulong nextIdleCrystalScan;
+        public JsonObject LastDamage;
+        public JsonObject LastProjectileDamage;
+        public JsonObject LastDeath;
+        public JsonObject LastContactEscape;
+        public JsonObject LastAutomaticHeal;
+        public bool ContactEscapeActive;
+        public volatile bool AllowTaskRecall = true;
+        public bool PlayerForbidsRecall;
+        public bool PreserveSelfDefense;
+        public (bool Attack, bool Dodge, float Reserve)? bossBefore;
+        public bool? requestedBossControl;
+        public (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
+        public (int Actor, string Node, string Notes)? bossTactics;
+        public (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
+        public readonly Dictionary<string, int> Tracking = new();
+        public readonly Dictionary<string, HashSet<int>> PreparationMaterials = new();
+        public int WorldFramesRequired;
+        public int QueriesInFlight;
+        public readonly object idleInputGate = new();
+        public TaskCompletionSource<bool> idleInput;
+        public int pendingPrimaryActions;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref (int Type, int Prefix)? cursorWorldItem => ref BotState.cursorWorldItem;
     internal static bool CursorWorldInput => cursorWorldItem is { } expected && Main.playerInventory
         && !Main.mouseItem.IsAir && Main.mouseItem.type == expected.Type && Main.mouseItem.prefix == expected.Prefix;
-    internal static bool AutonomyActive => NativeAgent.Processing || Actions.HasPrimaryControl || ControlSession.Active;
+    internal static bool AutonomyActive => NativeAgent.Processing || NativeAgent.GuardingWait || Actions.HasPrimaryControl || ControlSession.Active
+        || Volatile.Read(ref actionScripts) > 0;
     internal static readonly System.Text.Json.JsonSerializerOptions ModelJson = new(System.Text.Json.JsonSerializerOptions.Default)
     { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal const int ApiRevision = 2;
     internal static Func<JsonObject> BeginActObservation, EndActObservation;
+    internal static Func<string> HeldWeaponKey;
     sealed class RailBoost(int world, int direction, float beforeSpeed, ulong started)
     {
         internal readonly TaskCompletionSource<JsonObject> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,7 +125,7 @@ public static partial class AgentTools
         internal float BeforeSpeed { get; } = beforeSpeed;
         internal ulong Started { get; } = started;
     }
-    static RailBoost railBoost;
+    static ref RailBoost railBoost => ref BotState.railBoost;
 
     internal static void ApplyRailBoost(Player player)
     {
@@ -60,6 +152,7 @@ public static partial class AgentTools
         }
         if (outcome == null) return;
         bool ok = outcome == "rail_boost_observed";
+        if (ok && BotState.Follow is { Active: true } follow) follow.Boosts++;
         var result = new JsonObject { ["outcome"] = outcome, ["verified"] = ok,
             ["error"] = ok ? null : outcome, ["interact_tick"] = attempt.Started, ["jump_tick"] = attempt.JumpTick,
             ["vx_before"] = attempt.BeforeSpeed, ["vx_after"] = player.velocity.X };
@@ -101,6 +194,7 @@ public static partial class AgentTools
         public readonly CancellationTokenSource Lifetime = new();
         public readonly TaskCompletionSource<bool> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Code;
+        public JsonArray Programs;
         public AgentScript.Reactions Reactions;
         public JsonObject Watch, Report;
         public bool KeepAlive;
@@ -118,17 +212,18 @@ public static partial class AgentTools
             if (Reactions == null) Finish(); else Reactions.Retire(Finish);
         }
     }
-    static volatile TaskPolicyInstance taskPolicy;
+    static TaskPolicyInstance taskPolicy { get => BotState.taskPolicy; set => BotState.taskPolicy = value; }
     sealed record CombatPreparation(string Key, CancellationTokenSource Lifetime, Task<JsonObject> Work, AgentScript.Reactions Owner);
-    static readonly object combatPreparationGate = new();
-    static CombatPreparation combatPreparation;
-    static long combatPreparationVersion;
-    internal static readonly ScriptDecisionChannels DecisionChannels = new();
-    static int taskPolicyRevision, taskPolicyEpoch;
+    static object combatPreparationGate => BotState.combatPreparationGate;
+    static ref CombatPreparation combatPreparation => ref BotState.combatPreparation;
+    static ref long combatPreparationVersion => ref BotState.combatPreparationVersion;
+    internal static ScriptDecisionChannels DecisionChannels => Execution.Decisions;
+    static ref int taskPolicyRevision => ref BotState.taskPolicyRevision;
+    static ref int taskPolicyEpoch => ref BotState.taskPolicyEpoch;
     internal static bool TaskPolicyKeepsAlive
         => taskPolicy is { KeepAlive: true, Reactions: { Active: true } reactions } && reactions.Has("tick");
 
-    internal static JsonObject TaskPolicyStatus(bool includeCode = false)
+    internal static JsonObject TaskPolicyStatus(bool includeCode = false, bool includeSkills = false)
     {
         var policy = taskPolicy;
         var result = new JsonObject { ["revision"] = taskPolicyRevision, ["active"] = policy?.Reactions?.Active == true,
@@ -137,21 +232,51 @@ public static partial class AgentTools
             ["watch"] = policy?.Watch?.DeepClone(), ["last_reaction"] = policy?.LastReaction?.DeepClone(),
             ["last_tick"] = policy?.LastTick?.DeepClone(), ["last_idle_action"] = policy?.LastIdleAction?.DeepClone() };
         if (includeCode) result["code"] = policy?.Code;
+        if ((includeCode || includeSkills) && policy?.Programs != null)
+        {
+            var revisions = new JsonObject();
+            foreach (var program in policy.Programs)
+                if (program["revision"].GetValue<int>() > 0)
+                    revisions[program["name"].ToString()] = program["revision"].DeepClone();
+            result["loaded_skill_revisions"] = revisions;
+        }
         return result;
     }
 
     internal static ScriptDecisionChannels.Display LatestDecision => DecisionChannels.Latest;
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(Player Actor, int X, int Y),
+        (string Choice, string Reason, long Tick)> chestDecisions = new();
+
+    internal static bool TryGetChestDecision(Player actor, int x, int y, out string choice, out string reason)
+    {
+        choice = reason = null;
+        if (!chestDecisions.TryGetValue((actor, x, y), out var decision)
+            || Main.GameUpdateCount < decision.Tick || Main.GameUpdateCount - decision.Tick > 600) return false;
+        (choice, reason) = (decision.Choice, decision.Reason);
+        return true;
+    }
 
     internal static void RecordDecisionExecution(string diagnostic)
     {
         if (!diagnostic.StartsWith("{\"decision\":", StringComparison.Ordinal)) return;
         try
         {
-            if (JsonNode.Parse(diagnostic) is not JsonObject record || record["request"] is not JsonValue request
+            if (JsonNode.Parse(diagnostic) is not JsonObject record) return;
+            string channel = record["decision"]?.ToString();
+            if (channel == "chest" && NativeAgent.TaskActor is Player actor
+                && record["x"] is JsonValue tileX && tileX.TryGetValue<int>(out int x)
+                && record["y"] is JsonValue tileY && tileY.TryGetValue<int>(out int y)
+                && record["choice"]?.ToString() is ("take" or "pass") and var choice)
+            {
+                string reason = record["reason"]?.ToString() ?? "";
+                chestDecisions[(actor, x, y)] = (choice, reason[..Math.Min(reason.Length, 120)], Main.GameUpdateCount);
+                return;
+            }
+            if (record["request"] is not JsonValue request
                 || !request.TryGetValue<long>(out long id) || record["applied"] is not JsonValue applied
                 || !applied.TryGetValue<bool>(out bool success)) return;
-            string channel = record["decision"]?.ToString();
-            if (channel is "combat" or "loadout")
+            if (channel is "combat" or "loadout" or "follow_motion")
                 DecisionChannels.RecordExecution(channel, id, success ? "applied" : "rejected");
         }
         catch (System.Text.Json.JsonException) { }
@@ -165,15 +290,20 @@ public static partial class AgentTools
         foreach (string kind in policy.Reactions.Kinds) Watches.RegisterHandler(policy.Id, kind);
     }
 
+    internal static void InvalidateScene()
+    {
+        ClearCombatPreparation();
+        AgentNavigationIntent.Reset();
+        CombatForecast.Reset();
+        DecisionChannels.Reset();
+    }
+
     internal static void ClearTaskPolicy(bool resetRevision = false)
     {
         FeedbackControl.Clear();
         FrameProgram.Clear();
-        ClearCombatPreparation();
+        InvalidateScene();
         if (resetRevision) AgentScript.ResetIntents();
-        AgentNavigationIntent.Reset();
-        CombatForecast.Reset();
-        DecisionChannels.Reset();
         var previous = taskPolicy; taskPolicy = null;
         taskPolicyEpoch++;
         taskPolicyRevision = resetRevision ? 0 : taskPolicyRevision + 1;
@@ -236,12 +366,13 @@ public static partial class AgentTools
     static async Task RunTaskPolicy(TaskPolicyInstance policy)
     {
         string savePath = Main.SavePath, world = Main.worldName + ":" + Main.worldID;
+        var library = new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs"));
         try
         {
             policy.Report = await AgentScript.Run("(function(){\n" + policy.Code + "\n})();return tool('__task_policy_wait');", 120,
                 (name, args) =>
                 {
-                    if (name is not ("__task_policy_wait" or "__inventory_maintenance"))
+                    if (name is not ("__task_policy_wait" or "__inventory_maintenance" or "__exploration_opportunity" or "__follow_experience"))
                         NativeAgent.ValidateTool(name, args);
                 },
                 async (name, args, token) =>
@@ -257,19 +388,13 @@ public static partial class AgentTools
                         return "{}";
                     }
                     if (name == "__inventory_maintenance")
+                        return "{}";
+                    if (name == "__exploration_opportunity")
                     {
-                        if (!scope.Handling) throw new InvalidOperationException("Inventory maintenance requires an active task policy event.");
-                        return await NativeAgent.OnMain(() =>
-                        {
-                            if (ReferenceEquals(taskPolicy, policy))
-                            {
-                                var backend = DecisionBackend.Select();
-                                if (!string.IsNullOrWhiteSpace(backend.Key))
-                                    NativeAgent.RequestInventoryMaintenance(policy.Id,
-                                        (request, ct) => ScriptDecision.Judge(HarvestHttp, backend, request, ct), policy.Lifetime.Token);
-                            }
-                            return "{}";
-                        }, token);
+                        if (!scope.Handling) throw new InvalidOperationException("Opportunity execution requires an active task policy event.");
+                        return await NativeAgent.OnMain(() => !ReferenceEquals(taskPolicy, policy) ? "{}"
+                            : (args["id"]?.ToString() is string id ? ExplorationOpportunities.Finish(id, args["result"])
+                                : ExplorationOpportunities.Take(scope)).ToJsonString(), token);
                     }
                     if (name == "watch")
                     {
@@ -285,14 +410,25 @@ public static partial class AgentTools
                             throw new InvalidOperationException("策略初始化阶段只注册on、设置watch和读取资料；动作写在事件处理函数中。");
                         return await Execute(name, args, token);
                     }
+                    if (name == "__follow_experience")
+                    {
+                        try { return library.FollowExperience(args).ToJsonString(); }
+                        catch (Exception error) { DiagLog.Write("[follow_motion] experience unavailable: " + error.Message); }
+                        return "{}";
+                    }
                     return await ExecuteScriptTool(name, args, token, token);
-                }, _ => Task.CompletedTask, policy.Lifetime.Token, programs:
-                    new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs")).Callable(),
+                }, _ => Task.CompletedTask, policy.Lifetime.Token, programs: policy.Programs,
                 onResult: report =>
                 {
                     policy.Report = report;
-                    if (report["skill_calls"] is JsonArray { Count: > 0 } calls)
-                        new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs")).RecordCalls(calls, world);
+                    if (report["skill_calls"] is not JsonArray { Count: > 0 } calls) return;
+                    var remaining = calls.Where(c => c["motion_replay"] == null && c["motion"] == null || c["status"]?.ToString() != "returned");
+                    library.RecordCalls(new JsonArray(remaining.Select(c => c.DeepClone()).ToArray()), world);
+                },
+                onMotionReturn: call =>
+                {
+                    try { library.RecordCalls(new JsonArray(call.DeepClone()), world); }
+                    catch (Exception error) { DiagLog.Write("[follow_motion] save failed: " + error.Message); }
                 });
         }
         catch (OperationCanceledException) when (policy.Lifetime.IsCancellationRequested) { }
@@ -328,12 +464,23 @@ public static partial class AgentTools
                 throw new InvalidOperationException("任务或策略版本已改变，请重新读取。");
             ClearTaskPolicy(); return TaskPolicyStatus();
         }, token);
-        if (operation is not ("set" or "patch")) throw new ArgumentException("operation需要get/set/patch/clear。");
-        bool keepAlive = args["keep_alive"]?.GetValue<bool>() ??
-            (operation == "patch" && await NativeAgent.OnMain(() => taskPolicy?.KeepAlive == true, token));
+        if (operation is not ("set" or "patch" or "reload")) throw new ArgumentException("operation需要get/set/patch/reload/clear。");
+        bool reload = operation == "reload";
+        bool keepAlive = args["keep_alive"]?.GetValue<bool>() ?? false;
         string code = Text(args, "code");
+        if (reload)
+        {
+            if (args.ContainsKey("code") || args.ContainsKey("keep_alive") || args.ContainsKey("old_text") || args.ContainsKey("new_text"))
+                throw new ArgumentException("reload只接受expected_revision，修改源码请用set或patch。");
+            (code, keepAlive) = await NativeAgent.OnMain(() =>
+            {
+                var current = taskPolicy ?? throw new InvalidOperationException("没有可重载的任务策略。");
+                return (current.Code, current.KeepAlive);
+            }, token);
+        }
         if (operation == "patch")
         {
+            keepAlive = args["keep_alive"]?.GetValue<bool>() ?? await NativeAgent.OnMain(() => taskPolicy?.KeepAlive == true, token);
             string oldText = Text(args, "old_text"), newText = args["new_text"]?.GetValue<string>();
             if (oldText.Length == 0 || newText == null) throw new ArgumentException("patch需要非空old_text和new_text。");
             code = await NativeAgent.OnMain(() =>
@@ -348,16 +495,19 @@ public static partial class AgentTools
             }, token);
         }
         if (string.IsNullOrWhiteSpace(code) || code.Length > 15000) throw new ArgumentException("策略code需要1..15000字符。");
+        string savePath = await NativeAgent.OnMain(() => Main.SavePath, token);
+        var programs = new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs")).Callable();
         var unchanged = await NativeAgent.OnMain(() =>
         {
             if (expected != taskPolicyRevision || epoch != taskPolicyEpoch)
                 throw new InvalidOperationException("任务或策略版本已改变，请重新读取。");
             var current = taskPolicy;
-            if (current?.Code != code || current.Reactions?.Active != true || current.KeepAlive != keepAlive) return null;
-            var status = TaskPolicyStatus(); status["unchanged"] = true; return status;
+            if (current?.Code != code || current.Reactions?.Active != true || current.KeepAlive != keepAlive
+                || !JsonNode.DeepEquals(current.Programs, programs)) return null;
+            var status = TaskPolicyStatus(includeSkills: reload); status["unchanged"] = true; return status;
         }, token);
         if (unchanged != null) return unchanged;
-        var candidate = new TaskPolicyInstance { Code = code, KeepAlive = keepAlive };
+        var candidate = new TaskPolicyInstance { Code = code, KeepAlive = keepAlive, Programs = programs };
         candidate.Worker = RunTaskPolicy(candidate);
         try
         {
@@ -378,71 +528,142 @@ public static partial class AgentTools
                 taskPolicy = candidate; taskPolicyRevision++;
                 RestoreTaskPolicyWatch();
                 previous?.Retire();
-                return TaskPolicyStatus();
+                return TaskPolicyStatus(includeSkills: reload);
             }, token);
         }
         catch { candidate.Retire(); throw; }
     }
-    internal static readonly AgentTaskPlan Plan = new();
-    internal static readonly Dictionary<string, ScriptProgress> Workflows = new();
-    static readonly HashSet<string> continuedActions = new();
-    static readonly Dictionary<string, string> recoveredActions = new();
-    static readonly Dictionary<string, int> deferredNodes = new();
-    static Task continuation = Task.CompletedTask;
-    static int executingScripts;
-    static int actionScripts;
+    sealed class ActorExecution
+    {
+        public readonly AgentTaskPlan Plan = new();
+        public readonly Dictionary<string, ScriptProgress> Workflows = new();
+        public readonly AgentWatch Watches = new(AssessNotice);
+        public readonly AgentRecovery Recovery = new();
+        public readonly AgentControlPolicy Control = new(() => housingAreas);
+        public readonly AgentControlSession ControlSession;
+        public readonly ActionTasks Actions = CreateActions();
+        public readonly ScriptDecisionChannels Decisions = new();
+
+        public ActorExecution() => ControlSession = new(Control);
+    }
+
+    static readonly HostedAgentState<ActorExecution> executions = new();
+    static ActorExecution Execution => executions.For(NativeAgent.TaskActor);
+    internal static AgentTaskPlan Plan => Execution.Plan;
+    internal static Dictionary<string, ScriptProgress> Workflows => Execution.Workflows;
+    static HashSet<string> continuedActions => BotState.continuedActions;
+    static Dictionary<string, string> recoveredActions => BotState.recoveredActions;
+    static Dictionary<string, int> deferredNodes => BotState.deferredNodes;
+    static ref Task continuation => ref BotState.continuation;
+    static ref int executingScripts => ref BotState.executingScripts;
+    static ref int actionScripts => ref BotState.actionScripts;
     internal static bool HasRunningScriptOrAction => Actions.HasActive || ControlSession.PrimaryActive
         || !continuation.IsCompleted || Volatile.Read(ref executingScripts) > 0;
     static readonly AsyncLocal<(string Id, ScriptProgress Progress)?> recoveryContext = new();
     static readonly AsyncLocal<bool> preparedDispatch = new();
-    static string pendingNode;
-    static (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement;
-    internal static JsonObject LastContinuation;
+    static ref string pendingNode => ref BotState.pendingNode;
+    static ref (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement => ref BotState.recoveryReplacement;
+    internal static ref JsonObject LastContinuation => ref BotState.LastContinuation;
     sealed record PreparedFollowup(string ActionKey, string Node, string Revision, string Code, string OnFailure, long PublishedAt);
-    static PreparedFollowup preparedFollowup;
-    static (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
-    static int uncoveredActionFrames, consecutiveUncoveredActionFrames, longestUncoveredActionRun;
-    static ulong? lastAuditedActionFrame;
-    static long? lastActionFrameAt;
-    static bool lastActionFrameOpening;
-    static long? actionGapStartedAt;
-    static bool actionGapOverOneSecond;
-    static bool actionGapOverBudget;
-    static int actionGapsOverOneSecond, actionGapsOverTwoSeconds;
-    static double longestActionGapMs;
-    static long gapPreviousEnd, gapNextReady, gapNextDispatch, gapNextStart;
-    static bool previousFrameComputingRoute, previousFrameAwaitingModel;
-    static long gapModelTicks, gapRouteTicks, gapMissingFrameTicks;
-    static long closedGapModelTicks, closedGapRouteTicks, closedGapMissingFrameTicks;
-    static double totalLongActionGapMs;
-    static readonly HashSet<(int, int)> routeChests = new();
-    static readonly Dictionary<(int, int), long> routeChestRetries = new();
-    static bool routeLootEnabled;
-    internal static JsonObject LastRouteLoot;
+    static ref PreparedFollowup preparedFollowup => ref BotState.preparedFollowup;
+    static ref (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff => ref BotState.lastInlineHandoff;
+    static ref int uncoveredActionFrames => ref BotState.uncoveredActionFrames;
+    static ref int consecutiveUncoveredActionFrames => ref BotState.consecutiveUncoveredActionFrames;
+    static ref int longestUncoveredActionRun => ref BotState.longestUncoveredActionRun;
+    static ref ulong? lastAuditedActionFrame => ref BotState.lastAuditedActionFrame;
+    static ref long? lastActionFrameAt => ref BotState.lastActionFrameAt;
+    static ref bool lastActionFrameOpening => ref BotState.lastActionFrameOpening;
+    static ref long? actionGapStartedAt => ref BotState.actionGapStartedAt;
+    static ref bool actionGapOverOneSecond => ref BotState.actionGapOverOneSecond;
+    static ref bool actionGapOverBudget => ref BotState.actionGapOverBudget;
+    static ref int actionGapsOverOneSecond => ref BotState.actionGapsOverOneSecond;
+    static ref int actionGapsOverTwoSeconds => ref BotState.actionGapsOverTwoSeconds;
+    static ref double longestActionGapMs => ref BotState.longestActionGapMs;
+    static ref long gapPreviousEnd => ref BotState.gapPreviousEnd;
+    static ref long gapNextReady => ref BotState.gapNextReady;
+    static ref long gapNextDispatch => ref BotState.gapNextDispatch;
+    static ref long gapNextStart => ref BotState.gapNextStart;
+    static ref bool previousFrameComputingRoute => ref BotState.previousFrameComputingRoute;
+    static ref bool previousFrameAwaitingModel => ref BotState.previousFrameAwaitingModel;
+    static ref long gapModelTicks => ref BotState.gapModelTicks;
+    static ref long gapRouteTicks => ref BotState.gapRouteTicks;
+    static ref long gapMissingFrameTicks => ref BotState.gapMissingFrameTicks;
+    static ref long closedGapModelTicks => ref BotState.closedGapModelTicks;
+    static ref long closedGapRouteTicks => ref BotState.closedGapRouteTicks;
+    static ref long closedGapMissingFrameTicks => ref BotState.closedGapMissingFrameTicks;
+    static ref double totalLongActionGapMs => ref BotState.totalLongActionGapMs;
+    static HashSet<(int, int)> routeChests => BotState.routeChests;
+    static Dictionary<(int, int), long> routeChestRetries => BotState.routeChestRetries;
+    static ref bool routeLootEnabled => ref BotState.routeLootEnabled;
+    internal static ref JsonObject LastRouteLoot => ref BotState.LastRouteLoot;
+    const int ChestSurveyTravelTiles = 32;
+    const int ChestSurveyInterval = 30;
+    static readonly Dictionary<Player, (int Budget, long Tick, List<(Chest Chest, int Cost)> Chests)> chestSurveys = new();
 
-    static bool PassingChestEligible(Chest chest)
+    internal static bool PassingChestEligible(Chest chest)
         => chest != null && WorldGen.InWorld(chest.x, chest.y) && chest.item.Any(i => !i.IsAir)
+            && chest != HumanOpenChest()
             && !ControlSession.TargetsChest(chest.x, chest.y) && !Control.InHousing(chest.x, chest.y)
-            && !Chest.IsLocked(chest.x, chest.y)
+            && !Chest.IsLocked(chest.x, chest.y) && !TreasureGrab.TrapConnected(chest.x, chest.y)
             && Main.tile[chest.x, chest.y].TileType is not (TileID.FakeContainers or TileID.FakeContainers2);
 
-    static JsonArray PassingChestCandidates(Player player)
+    internal static List<(Chest Chest, int Cost)> SurveyChests(Player player, int travelTiles = ChestSurveyTravelTiles)
+    {
+        long now = Main.GameUpdateCount;
+        int budget = MazeWand.FlatTripH(Math.Max(travelTiles, ChestSurveyTravelTiles));
+        if (chestSurveys.TryGetValue(player, out var cached) && cached.Budget == budget
+            && now >= cached.Tick && now - cached.Tick < ChestSurveyInterval) return cached.Chests;
+        var origin = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+        int radius = budget + Math.Max(Player.tileRangeX, Player.tileRangeY) + 2;
+        var nearby = Main.chest.Where(chest => chest != null && WorldGen.InWorld(chest.x, chest.y, 2)
+            && Math.Abs(chest.x - origin.Item1) <= radius && Math.Abs(chest.y - origin.Item2) <= radius);
+        var reached = new List<(Chest Chest, int Cost)>();
+        var approaches = new List<(Chest Chest, (int x, int y) Stand)>();
+        foreach (var chest in nearby)
+        {
+            if (Reach.CanInteract(player, chest.x, chest.y))
+            {
+                reached.Add((chest, 0));
+                continue;
+            }
+            for (int x = chest.x - Player.tileRangeX; x <= chest.x + Player.tileRangeX + 1; x++)
+            for (int y = chest.y - Player.tileRangeY; y <= chest.y + Player.tileRangeY + 1; y++)
+            {
+                int feetY = (int)MathF.Ceiling(((y + .5f) * 16 + player.height * .5f) / 16) - 1;
+                if (Math.Abs(x - origin.Item1) + Math.Abs(feetY - origin.Item2) <= budget)
+                    approaches.Add((chest, (x, feetY)));
+            }
+        }
+        if (approaches.Count != 0)
+        {
+            var stands = MazeWand.OpenResourceApproaches(new[] { origin }, budget,
+                approaches.Select(approach => approach.Stand).ToHashSet());
+            foreach (var group in approaches.GroupBy(approach => approach.Chest))
+            {
+                var chest = group.Key;
+                var target = new Microsoft.Xna.Framework.Vector2(chest.x * 16 + 16, chest.y * 16 + 16);
+                int best = int.MaxValue;
+                foreach (var (_, cell) in group)
+                    if (stands.TryGetValue(cell, out var route) && route.cost < best
+                        && Collision.CanHitLine(new Microsoft.Xna.Framework.Vector2(cell.x * 16 + 8,
+                            (cell.y + 1) * 16 - player.height * .5f), 1, 1, target, 1, 1))
+                        best = route.cost;
+                if (best != int.MaxValue) reached.Add((chest, best));
+            }
+        }
+        reached.Sort((a, b) => a.Cost.CompareTo(b.Cost));
+        chestSurveys[player] = (budget, now, reached);
+        return reached;
+    }
+
+    static JsonArray PassingChestCandidates(Player player, int radius)
     {
         var result = new JsonArray();
-        if (!Watches.LootChestsInReach || player.dead || Manual.On
-            || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || player.chest >= 0) return result;
-        var center = player.Center / 16f;
-        int radius = Math.Min(Watches.Radius, 60);
-        foreach (var chest in Main.chest.Where(c => c != null)
-            .Select(c => (Chest: c, Distance: Microsoft.Xna.Framework.Vector2.DistanceSquared(center,
-                new Microsoft.Xna.Framework.Vector2(c.x + 1, c.y + 1))))
-            .Where(c => c.Distance <= radius * radius).OrderBy(c => c.Distance))
-        {
-            var c = chest.Chest;
-            if (PassingChestEligible(c))
-                result.Add(new JsonObject { ["x"] = c.x, ["y"] = c.y,
-                    ["in_reach"] = Reach.CanInteract(player, c.x, c.y) });
-        }
+        if (!player.active || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer) return result;
+        foreach (var (chest, cost) in SurveyChests(player, radius))
+            if (PassingChestEligible(chest))
+                result.Add(new JsonObject { ["x"] = chest.x, ["y"] = chest.y, ["route_cost"] = cost,
+                    ["in_reach"] = Reach.CanInteract(player, chest.x, chest.y) });
         return result;
     }
 
@@ -451,58 +672,87 @@ public static partial class AgentTools
         if (!Watches.LootChestsInReach)
         { routeLootEnabled = false; return; }
         if (!routeLootEnabled) { routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = true; }
+        if (!CanLootPassingChest(allowIdle)) return;
+        var p = Main.LocalPlayer;
+        foreach (var chest in Main.chest)
+        {
+            if (!PassingChestEligible(chest) || !Reach.CanInteract(p, chest.x, chest.y)
+                || routeChests.Contains((chest.x, chest.y))
+                || routeChestRetries.TryGetValue((chest.x, chest.y), out long retry) && Main.GameUpdateCount < retry) continue;
+            routeChestRetries[(chest.x, chest.y)] = Main.GameUpdateCount + 120L;
+            TransferPassingChest(chest);
+            return;
+        }
+    }
+
+    static bool CanLootPassingChest(bool allowIdle)
+    {
         var p = Main.LocalPlayer;
         bool canLootWhileIdle = allowIdle && !ControlSession.PrimaryActive && !ActExecutor.IsActive && !RecedingNav.Active
             && !Watches.HasRecoveryBlocker && !Actions.CurrentNodeWork().Paused && p.itemAnimation == 0;
         bool navigating = ControlSession.PrimaryActive && ControlSession.Tool == "nav_to";
-        if (!(Actions.HasPrimaryControl || navigating || canLootWhileIdle) || !Plan.Incomplete || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer
-            || p.dead || Manual.On || p.chest >= 0 || TreasureGrab.IsRunning || ContactEscapeActive
-            || !ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)) return;
-        foreach (var chest in Main.chest)
-        {
-            if (chest == null || !Reach.CanInteract(p, chest.x, chest.y) || routeChests.Contains((chest.x, chest.y))
-                || !PassingChestEligible(chest)
-                || routeChestRetries.TryGetValue((chest.x, chest.y), out long retry) && Main.GameUpdateCount < retry) continue;
-            routeChestRetries[(chest.x, chest.y)] = Main.GameUpdateCount + 120L;
-            var before = AgentTaskEvidence.ObserveChest(chest.x, chest.y);
-            bool inventoryOpen = Main.playerInventory;
-            int opened = TreasureGrab.OpenAt(chest.x, chest.y, out string reason);
-            bool verified = false;
-            try
-            {
-                if (opened >= 0)
-                {
-                    Terraria.UI.ChestUI.LootAll();
-                    verified = AgentTaskEvidence.VerifyChest(before);
-                    reason = !verified ? "no_inventory_transfer" : chest.item.Any(i => !i.IsAir) ? "partial" : "looted";
-                }
-            }
-            finally
-            {
-                if (opened >= 0) TreasureGrab.CloseChest();
-                Main.playerInventory = inventoryOpen;
-            }
-            LastRouteLoot = new JsonObject { ["x"] = chest.x, ["y"] = chest.y,
-                ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = (ulong)Main.GameUpdateCount,
-                ["route_handle"] = Actions.ActiveHandle };
-            DiagLog.Write("[route_loot] " + LastRouteLoot.ToJsonString());
-            if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
-            return;
-        }
+        return (Actions.HasPrimaryControl || navigating || canLootWhileIdle) && (Plan.Incomplete || FollowingHuman)
+            && Main.netMode == Terraria.ID.NetmodeID.SinglePlayer && !p.dead && !Manual.On
+            && p.chest < 0 && !TreasureGrab.IsRunning && !ContactEscapeActive
+            && !ControlSession.ProtectFishingSpot(p)
+            && ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true);
     }
-    internal static JsonObject ExecutionContinuity;
-    static ulong? gapStarted;
-    static long gapTimestamp;
-    static bool gapReported, gapLimitExceeded, primaryObserved;
+
+    internal static JsonObject TryLootObservedChest(int x, int y)
+    {
+        var player = Main.LocalPlayer;
+        if (!CanLootPassingChest(allowIdle: true) || player.itemAnimation > 0 || player.itemTime > 0 || player.chest != -1
+            || ItemUseCoordinator.IsActive || CombatForecast.ReservesRoutePrefix || StateSpacePlanner.ReservesItemUse
+            || ControlSession.OwnsItemUse && ControlSession.Tool != "nav_to"
+            || AxisLock.Held(Ax.Use).Length != 0 || !Reach.CanInteract(player, x, y)) return null;
+        var chest = Main.chest.FirstOrDefault(c => c != null && c.x == x && c.y == y);
+        return PassingChestEligible(chest) ? TransferPassingChest(chest) : null;
+    }
+
+    static JsonObject TransferPassingChest(Chest chest)
+    {
+        var p = Main.LocalPlayer;
+        var before = AgentTaskEvidence.ObserveChest(chest.x, chest.y);
+        bool inventoryOpen = Main.playerInventory;
+        int opened = TreasureGrab.OpenAt(chest.x, chest.y, out string reason);
+        bool verified = false;
+        try
+        {
+            if (opened >= 0)
+            {
+                Terraria.UI.ChestUI.LootAll();
+                verified = AgentTaskEvidence.VerifyChest(before);
+                reason = !verified ? "no_inventory_transfer" : chest.item.Any(i => !i.IsAir) ? "partial" : "looted";
+            }
+        }
+        finally
+        {
+            if (opened >= 0) TreasureGrab.CloseChest();
+            Main.playerInventory = inventoryOpen;
+        }
+        LastRouteLoot = new JsonObject { ["x"] = chest.x, ["y"] = chest.y,
+            ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = (ulong)Main.GameUpdateCount,
+            ["route_handle"] = Actions.ActiveHandle };
+        if (verified) chestDecisions[(p, chest.x, chest.y)] = ("looted", "verified_transfer", Main.GameUpdateCount);
+        DiagLog.Write("[route_loot] " + LastRouteLoot.ToJsonString());
+        if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
+        return LastRouteLoot;
+    }
+    internal static ref JsonObject ExecutionContinuity => ref BotState.ExecutionContinuity;
+    static ref ulong? gapStarted => ref BotState.gapStarted;
+    static ref long gapTimestamp => ref BotState.gapTimestamp;
+    static ref bool gapReported => ref BotState.gapReported;
+    static ref bool gapLimitExceeded => ref BotState.gapLimitExceeded;
+    static ref bool primaryObserved => ref BotState.primaryObserved;
     const int ExecutionGapLimitMs = 2000;
     internal static bool BossMovementHasControl => Dodge.Enabled && AgentPermissions.Dodge
         && Dodge.OwnsMovement;
     sealed record IdleOption(string Node, string Description, Action<CancellationToken> Start);
-    static long emptyIdleGap;
-    static readonly HashSet<(string Node, int X, int Y)> idleWalks = new();
-    static readonly HashSet<(int X, int Y)> idleCrystalAttempts = new();
-    static readonly HashSet<(string Node, int Health, int Inventory)> idleCrystalUses = new();
-    static ulong nextIdleCrystalScan;
+    static ref long emptyIdleGap => ref BotState.emptyIdleGap;
+    static HashSet<(string Node, int X, int Y)> idleWalks => BotState.idleWalks;
+    static HashSet<(int X, int Y)> idleCrystalAttempts => BotState.idleCrystalAttempts;
+    static HashSet<(string Node, int Health, int Inventory)> idleCrystalUses => BotState.idleCrystalUses;
+    static ref ulong nextIdleCrystalScan => ref BotState.nextIdleCrystalScan;
 
     internal static void ContinueActionFrame(CancellationToken token, bool allowIdleAction)
     {
@@ -764,16 +1014,18 @@ public static partial class AgentTools
             receipt["prepare_before_handoff"] = new JsonObject
             {
                 ["nodes"] = nodes,
+                ["needs_primary"] = new JsonArray(nodes.Where(node => Plan.NeedsPreparation(node.ToString(), AgentTaskEvidence.Measure))
+                    .Select(node => node.DeepClone()).ToArray()),
                 ["expected_revision"] = Plan.Revision,
-                ["instruction"] = "Start or retain the current action, then use task_plan_patch to prepare script and on_failure for these nodes while it runs."
+                ["instruction"] = "Keep the current action running. First publish missing conditions or primary scripts for needs_primary. Other listed nodes only need optional recovery. A prepared primary can hand off after verified prerequisites."
             };
         return receipt;
     }
 
     internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
     {
-        if (!HasGoalActionPolicy(node, previous))
-            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要预写可执行的 script 和 on_failure。后者必须能依据实时状态发出另一项推进目标的动作。");
+        if (!AgentScript.ContainsInput((node["script"] ?? previous?["script"])?.ToString()))
+            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要可执行的 script。");
     }
 
     internal static bool HasGoalActionPolicy(JsonObject node, JsonObject previous = null)
@@ -913,7 +1165,7 @@ public static partial class AgentTools
         if (workflow?.Running == true) return;
         if (previous["status"]?.ToString() != "completed" && !plan["ready_steps"].AsArray().Any(n => n?.ToString() == owner)) return;
         bool verified = previous["status"]?.ToString() == "completed"
-            || Plan.Advance(owner, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() == true;
+            || Plan.Advance(owner, AgentTaskEvidence.Measure, preparingHandoff: true)["verified"]?.GetValue<bool>() == true;
         if (!verified && workflow?.HasRevisedDeferredContinuation(previous["script"].ToString()) == true)
         {
             StartUntriedReadyNode(token);
@@ -1064,7 +1316,8 @@ public static partial class AgentTools
             || BossMovementHasControl || Combat.Enabled && Combat.AimTarget != null) return;
         if (StartUntriedReadyNode(token)) return;
         var plan = Plan.Snapshot();
-        var healthNodes = plan["ready_steps"].AsArray().Select(step => step.ToString());
+        var healthNodes = plan["ready_steps"].AsArray().Select(step => step.ToString())
+            .OrderByDescending(node => Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure) > p.statLifeMax);
         var option = healthNodes.Select(node => IdleHealthOption(node, p)).FirstOrDefault(candidate => candidate != null)
             ?? IdleWalkOptions(plan, p).FirstOrDefault();
         if (option == null)
@@ -1098,7 +1351,8 @@ public static partial class AgentTools
     {
         if (Watches.BlocksPreparedHandoffFor(node)) return null;
         int goal = Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure);
-        if (goal <= player.statLifeMax || goal > 400) return null;
+        if (player.statLifeMax >= 400 || goal <= player.statLifeMax && Plan.ReservesItem(ItemID.LifeCrystal)) return null;
+        int targetHealth = Math.Min(400, goal > player.statLifeMax ? goal : player.statLifeMax + 20);
         int inBag = player.inventory.Take(50).Where(i => !i.IsAir && i.type == ItemID.LifeCrystal).Sum(i => i.stack);
         var useKey = (node, player.statLifeMax, inBag);
         PassingCrystal crystal = null;
@@ -1114,7 +1368,7 @@ public static partial class AgentTools
             crystal = FindPassingCrystal(player, node, idleCrystalAttempts, arrived: false, ref blocked, idle: true);
             if (crystal == null) return null;
         }
-        var config = new JsonObject { ["target_health"] = crystal == null ? goal : Math.Min(goal, player.statLifeMax + 20) };
+        var config = new JsonObject { ["target_health"] = crystal == null ? targetHealth : Math.Min(targetHealth, player.statLifeMax + 20) };
         if (crystal != null)
             config["gather_args"] = new JsonObject
             {
@@ -1409,20 +1663,7 @@ public static partial class AgentTools
                     }, token);
                     recoveryProgress = new ScriptProgress();
                     recoveryContext.Value = (recoveryWorkflow, recoveryProgress);
-                    string failureSource = recoveryReceipt == null
-                        ? "tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "})"
-                        : new JsonObject { ["handle"] = handle, ["tool"] = "run_script", ["status"] = "failed",
-                            ["result"] = new JsonObject { ["error"] = recoveryReceipt["error"]?.DeepClone(),
-                                ["value"] = recoveryReceipt["value"]?.DeepClone(),
-                                ["failure"] = recoveryReceipt["failure"]?.DeepClone() } }.ToJsonString();
-                    args["code"] = "const failure=(()=>{const action=" + failureSource + ";"
-                        + "const child=action.tool==='run_script'?action.result?.failure:null;"
-                        + "if(child?.evidence?.executed!==false&&child?.args&&child?.evidence)"
-                        + "return {...action,tool:child.tool,args:child.args,result:child.evidence,script_action:action};"
-                        + "if(action.tool!=='run_script'||!action.result)return action;"
-                        + "const {trace,reactions,skill_calls,task_plan,...result}=action.result;"
-                        + "return {...action,result};})();\n"
-                        + recovery;
+                    args["code"] = "const failure=" + RecoveryScriptFailure(failedAction).ToJsonString(ModelJson) + ";\n" + recovery;
                     args["workflow"] = recoveryWorkflow;
                 }
                 string result = await Execute("run_script", args, token);
@@ -1449,6 +1690,18 @@ public static partial class AgentTools
                         result = await Execute("run_script", args, token);
                         returned = JsonNode.Parse(result) as JsonObject;
                     }
+                }
+                if (failedAction != null && RequiresContinuousGoal
+                    && returned?["error"]?.ToString() is "script_failed" or "script_timeout"
+                    && taskPolicy?.Reactions is { } repairPolicy && repairPolicy.Has("action_failed"))
+                {
+                    string detail = Text(returned, "detail");
+                    await DispatchActionFailure(repairPolicy, next, "run_script",
+                        new JsonObject { ["phase"] = "saved_recovery" }, new JsonObject
+                        {
+                            ["error"] = returned["error"].DeepClone(), ["detail"] = detail[..Math.Min(detail.Length, 700)],
+                            ["original_failure"] = RecoveryScriptFailure(failedAction)
+                        }, token, waitForHandler: true);
                 }
                 await NativeAgent.OnMain(() =>
                 {
@@ -1501,7 +1754,7 @@ public static partial class AgentTools
                     {
                         if (recovery == null && returned?["error"]?.ToString() == "action_handoff_required"
                             && (PlainHandoff(value) || FinishedActionNeedsContinuation(returned)
-                                || Text(value, "status") == "review_queued" && Bool(value, "continue_script"))
+                                || value?["status"]?.ToString() == "review_queued" && Bool(value, "continue_script"))
                             && !Actions.HasPrimaryControl && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
                             && !Watches.BlocksPreparedHandoffFor(next))
                         {
@@ -1537,7 +1790,7 @@ public static partial class AgentTools
                         var step = plan["steps"].AsArray().FirstOrDefault(n => n["id"]?.ToString() == next);
                         bool continuing = step != null && Workflows.TryGetValue(step["workflow"].ToString(), out var workflow)
                             && workflow.IntentContinuationReady(step["script"].ToString());
-                        if (plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) plan = Plan.Advance(next, AgentTaskEvidence.Measure);
+                        if (plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) plan = Plan.Advance(next, AgentTaskEvidence.Measure, preparingHandoff: true);
                         if (plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed"))
                             pendingNode = NextPreparedNode(plan);
                         else if (Bool(returned, "resume_saved_node") && step?["workflow"] is JsonValue verifiedWorkflow)
@@ -1600,6 +1853,104 @@ public static partial class AgentTools
         }, token);
     }
 
+    internal static JsonObject RecoveryScriptFailure(JsonObject action)
+    {
+        const int maximum = 5800;
+        const int budget = maximum - 64;
+        var failure = new JsonObject();
+        foreach (string key in new[] { "handle", "tool", "status", "attempt", "task_node" })
+            failure[key] = action[key]?.DeepClone();
+        var result = action["result"] as JsonObject;
+        var child = Text(action, "tool") == "run_script" ? result?["failure"] as JsonObject : null;
+        var evidence = child?["evidence"] as JsonObject;
+        bool wrapped = evidence != null && evidence["executed"]?.ToString() != "false"
+            && child?["args"] is JsonObject;
+        JsonNode originalArgs = action["args"];
+        if (wrapped)
+        {
+            failure["script_action"] = failure.DeepClone();
+            failure["tool"] = child["tool"]?.DeepClone();
+            originalArgs = child["args"];
+            result = evidence;
+        }
+        bool truncated = false;
+        void Add(string key, JsonNode value, int allowance)
+        {
+            if (value == null) return;
+            int available = Math.Min(allowance, budget - failure.ToJsonString(ModelJson).Length - key.Length - 5);
+            var copy = CopyRecoveryEvidence(value, available, key, ref truncated);
+            if (copy != null) failure[key] = copy;
+        }
+        Add("args", originalArgs, 1000);
+        Add("result", result, 4900);
+        Add("observation", action["observation"], 600);
+        if (truncated || wrapped)
+            failure["evidence_truncated"] = true;
+        return failure;
+    }
+
+    static JsonNode CopyRecoveryEvidence(JsonNode source, int available, string key, ref bool truncated)
+    {
+        if (available < 4) { truncated = true; return null; }
+        if (source is JsonObject obj)
+        {
+            var result = new JsonObject();
+            foreach (var (name, value) in obj.OrderBy(pair => pair.Key switch
+            {
+                "error" or "reason" or "outcome" or "accepted" or "status" or "done" or "tool" or "target"
+                    or "columns" or "origin" or "rows" or "pos" => 0,
+                "navigation" or "movement_trace" or "trace" or "terrain" or "trap_tiles" or "contact_escape" or "value"
+                    or "last_result" or "result" or "candidate" or "recovery_skill" => 1,
+                _ => 2
+            }))
+            {
+                if (name is "reactions" or "skill_calls" or "task_plan" or "combat_after_action"
+                    || name == "trace" && value is JsonArray)
+                { truncated = true; continue; }
+                if (value == null) continue;
+                int remaining = available - result.ToJsonString(ModelJson).Length - JsonValue.Create(name).ToJsonString(ModelJson).Length - 2;
+                if (name is "movement_trace" or "trace") remaining = Math.Min(remaining, 2400);
+                if (name == "terrain") remaining = Math.Min(remaining, 1300);
+                var copy = CopyRecoveryEvidence(value, remaining, name, ref truncated);
+                if (copy != null) result[name] = copy;
+            }
+            return result;
+        }
+        if (source is JsonArray array)
+        {
+            if (array.ToJsonString(ModelJson).Length <= available) return array.DeepClone();
+            var result = new JsonArray();
+            bool recent = key == "samples";
+            foreach (var element in recent ? array.Reverse() : array)
+            {
+                int remaining = available - result.ToJsonString(ModelJson).Length - 1;
+                if (element == null || element.ToJsonString(ModelJson).Length > remaining) break;
+                if (recent) result.Insert(0, element.DeepClone());
+                else result.Add(element.DeepClone());
+            }
+            truncated = true;
+            return result;
+        }
+        int length = source.ToJsonString(ModelJson).Length;
+        if (source is JsonValue valueNode && valueNode.TryGetValue<string>(out string text)
+            && (key == "detail" && text.Length > 500 || length > available))
+        {
+            truncated = true;
+            int count = Math.Min(text.Length, Math.Min(key == "detail" ? 500 : available, available - 3));
+            while (count > 0)
+            {
+                if (char.IsHighSurrogate(text[count - 1])) count--;
+                var shortened = JsonValue.Create(text[..count] + "…");
+                if (shortened.ToJsonString(ModelJson).Length <= available) return shortened;
+                count /= 2;
+            }
+            return null;
+        }
+        if (length <= available) return source.DeepClone();
+        truncated = true;
+        return null;
+    }
+
     static JsonObject StartBackgroundNode(JsonObject args, CancellationToken token)
     {
         string node = Text(args, "task_node");
@@ -1660,7 +2011,7 @@ public static partial class AgentTools
         Watches.ExecutionFault(report);
         DiagLog.Write("[execution_gap] " + report.ToJsonString());
     }
-    internal static readonly AgentWatch Watches = new(AssessNotice);
+    internal static AgentWatch Watches => Execution.Watches;
     static JsonObject AssessNotice(JsonObject notice)
     {
         if (notice["evidence"]?["x"] is not JsonValue xv || !xv.TryGetValue<int>(out int x)
@@ -1681,12 +2032,16 @@ public static partial class AgentTools
             }
         return assessment;
     }
-    internal static readonly AgentRecovery Recovery = new();
-    internal static readonly AgentControlPolicy Control = new();
-    internal static readonly AgentControlSession ControlSession = new(Control);
-    internal static JsonObject LastDamage, LastDeath, LastContactEscape, LastAutomaticHeal;
-    internal static bool ContactEscapeActive;
-    internal static bool AllowTaskRecall { get; private set; } = true;
+    internal static AgentRecovery Recovery => Execution.Recovery;
+    internal static AgentControlPolicy Control => Execution.Control;
+    internal static AgentControlSession ControlSession => Execution.ControlSession;
+    internal static ref JsonObject LastDamage => ref BotState.LastDamage;
+    internal static ref JsonObject LastProjectileDamage => ref BotState.LastProjectileDamage;
+    internal static ref JsonObject LastDeath => ref BotState.LastDeath;
+    internal static ref JsonObject LastContactEscape => ref BotState.LastContactEscape;
+    internal static ref JsonObject LastAutomaticHeal => ref BotState.LastAutomaticHeal;
+    internal static ref bool ContactEscapeActive => ref BotState.ContactEscapeActive;
+    internal static bool AllowTaskRecall { get => BotState.AllowTaskRecall; private set => BotState.AllowTaskRecall = value; }
 
     internal static bool IsRecallItem(int type) => type is Terraria.ID.ItemID.RecallPotion or Terraria.ID.ItemID.MagicMirror
         or Terraria.ID.ItemID.IceMirror or Terraria.ID.ItemID.CellPhone or Terraria.ID.ItemID.Shellphone
@@ -1706,9 +2061,12 @@ public static partial class AgentTools
         long age = tick - damage["tick"].GetValue<long>();
         return age is >= 0 and <= 2 ? damage : null;
     }
-    static (bool Attack, bool Dodge, float Reserve)? bossBefore;
-    static bool? requestedBossControl;
-    static (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
+    static ref (bool Attack, bool Dodge, float Reserve)? bossBefore => ref BotState.bossBefore;
+    static ref bool? requestedBossControl => ref BotState.requestedBossControl;
+    static ref (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride => ref BotState.scriptBossOverride;
+    static ref (int Actor, string Node, string Notes)? bossTactics => ref BotState.bossTactics;
+    internal static string BossTactics => bossTactics is { } tactics && tactics.Actor == Main.LocalPlayer.whoAmI
+        && (string.IsNullOrEmpty(tactics.Node) || tactics.Node == Plan.CurrentNodeId) ? tactics.Notes : null;
 
     static void RestoreScriptBossControl(long invocation)
     {
@@ -1720,7 +2078,7 @@ public static partial class AgentTools
         AgentPermissions.Dodge = saved.AutoDodge;
         AgentPermissions.Attack = saved.AutoAttack;
     }
-    static (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
+    static ref (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked => ref BotState.bossAttackBlocked;
     internal static bool HasBossControlOverride => bossBefore != null;
     static NPC NearbyBoss(Player player) => Main.npc.FirstOrDefault(npc => npc is { active: true, boss: true, life: > 0 }
         && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
@@ -1746,10 +2104,10 @@ public static partial class AgentTools
         return Main.npc.Any(npc => npc is { active: true, boss: true, life: > 0 } && pendingKills.Contains(npc.type)
             && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
     }
-    internal static void ObserveBossControl(bool processing)
+    internal static void ObserveBossControl(bool processing, bool following = false)
     {
         var player = Main.LocalPlayer;
-        if (!processing || Main.gameMenu || Manual.On || player == null || !player.active || player.dead
+        if (!processing && !following || Main.gameMenu || Manual.On || player == null || !player.active || player.dead
             || requestedBossControl == false || PvpDuel.Active || PlayerCombat.Active
             || !AgentPermissions.CanAttack(delegated: true) && !AgentPermissions.CanDodge(delegated: true))
         { bossAttackBlocked = null; return; }
@@ -1769,7 +2127,18 @@ public static partial class AgentTools
                         ["attack_state"] = Combat.Last, ["distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, boss.Center) / 16f });
             }
         }
-        if (boss == null) return;
+        if (boss == null)
+        {
+            if (following && !processing && requestedBossControl == null && scriptBossOverride == null
+                && bossBefore is { } previous)
+            {
+                Combat.Enabled = previous.Attack;
+                Dodge.Enabled = previous.Dodge;
+                Dodge.MovementReserveScale = previous.Reserve;
+                bossBefore = null;
+            }
+            return;
+        }
         if (Combat.Enabled && Dodge.Enabled) return;
         SetBossControl(true);
         DiagLog.Write("[agent_boss_handoff] controller=enabled source=nearby_boss");
@@ -1782,7 +2151,9 @@ public static partial class AgentTools
         if (enabled) { TreasureGrab.CloseChest(); if (!NativeAgent.Processing) Main.playerInventory = false; }
         else Combat.Stop();
     }
-    internal static readonly ActionTasks Actions = new(ExecuteWithTaskPolicy, ObserveAction,
+    internal static ActionTasks Actions => Execution.Actions;
+
+    static ActionTasks CreateActions() => new(ExecuteWithTaskPolicy, ObserveAction,
         owns => NativeAgent.OnMain(() => { if (owns() && !ContactEscapeActive) StopInputs(); return true; }, default),
         (handle, owns) => NativeAgent.OnMain(() => { if (owns()) Control.EndAction(handle); return true; }, default),
         (tool, owns) => NativeAgent.OnMain(() =>
@@ -1810,8 +2181,8 @@ public static partial class AgentTools
             Plan.Select(next);
             return true;
         }, token));
-    static readonly Dictionary<string, int> Tracking = new();
-    static readonly Dictionary<string, HashSet<int>> PreparationMaterials = new();
+    static Dictionary<string, int> Tracking => BotState.Tracking;
+    static Dictionary<string, HashSet<int>> PreparationMaterials => BotState.PreparationMaterials;
     internal static IReadOnlyCollection<int> MaterialsFor(string node) => PreparationMaterials.TryGetValue(node, out var items)
         ? items : Array.Empty<int>();
     internal static void RememberPreparationMaterials(string node, JsonArray recipes)
@@ -1863,9 +2234,8 @@ public static partial class AgentTools
 
     public static void NewTask(string instruction, bool allowPassingChestLoot)
     {
-        AllowTaskRecall = instruction == null || !System.Text.RegularExpressions.Regex.IsMatch(instruction,
-            @"(?:不要|不能|禁止|不许|不得)\s*回城|\b(?:no|never|don't|do not|must not)\s+recall\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        bossTactics = null;
+        AllowTaskRecall = !BotState.PlayerForbidsRecall && !ForbidsRecall(instruction);
         ClearTaskPolicy(true); AgentModelOutput.Clear(); Tracking.Clear(); PreparationMaterials.Clear(); Discoveries.Clear(); continuedActions.Clear();
         recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = null; recoveryReplacement = null;
         preparedFollowup = null;
@@ -1887,6 +2257,8 @@ public static partial class AgentTools
         idleWalks.Clear();
         idleCrystalAttempts.Clear(); idleCrystalUses.Clear(); nextIdleCrystalScan = 0;
         LastContinuation = ExecutionContinuity = LastRouteLoot = null;
+        chestDecisions.Clear();
+        chestSurveys.Clear();
         routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = false; gapStarted = null;
         gapReported = gapLimitExceeded = primaryObserved = false; Watches.Reset();
         Watches.DefaultRouteLoot = allowPassingChestLoot;
@@ -1910,6 +2282,7 @@ public static partial class AgentTools
             Combat.Enabled = previous.Attack; Dodge.Enabled = previous.Dodge; Dodge.MovementReserveScale = previous.Reserve; bossBefore = null;
         }
         requestedBossControl = null;
+        bossTactics = null;
         bossAttackBlocked = null;
         StopInputs();
     }
@@ -1944,7 +2317,7 @@ public static partial class AgentTools
     }
     static string Text(JsonObject args, string key) => args[key]?.GetValue<string>() ?? "";
     static bool Bool(JsonObject args, string key) => args[key]?.GetValue<bool>() ?? false;
-    static JsonObject ApplyGameInput(JsonObject args)
+    internal static JsonObject ApplyGameInput(JsonObject args)
     {
         var player = Main.LocalPlayer;
         if (Main.gameMenu || !player.active || player.dead)
@@ -2018,6 +2391,7 @@ public static partial class AgentTools
         Main.CraftItem(Main.recipe[index]);
         cursor = Main.mouseItem;
         int produced = cursor.type == expectedType ? Math.Max(0, cursor.stack - before) : 0;
+        BotSettings.For(Main.LocalPlayer).RememberCraft(expectedType, produced);
         return new JsonObject { ["ok"] = produced > 0, ["outcome"] = produced > 0 ? "crafted" : "craft_not_observed",
             ["produced"] = produced, ["cursor"] = new JsonObject { ["type"] = cursor.type, ["prefix"] = cursor.prefix, ["stack"] = cursor.stack } };
     }
@@ -2092,11 +2466,13 @@ public static partial class AgentTools
     }
 
     static (int World, int Left, int Top, int Right, int Bottom)? housingConstruction;
+    static volatile (int Left, int Top, int Right, int Bottom)[] housingAreas = Array.Empty<(int, int, int, int)>();
 
     internal static void ReserveHousingConstruction(int x, int y, int endX, int roof)
         => housingConstruction = (Main.worldID, Math.Min(x, endX), roof, Math.Max(x, endX), y);
 
     internal static void ClearHousingConstruction() => housingConstruction = null;
+    internal static void ClearHousingProtection() => housingAreas = Array.Empty<(int, int, int, int)>();
 
     static bool TacticalCoverProtected(int x, int y)
         => Control.InHousing(x, y) || housingConstruction is { } site && site.World == Main.worldID
@@ -2104,10 +2480,9 @@ public static partial class AgentTools
 
     internal static void RefreshHousingProtection()
     {
-        var areas = KnownRooms().Select(point => WorldGen.StartRoomCheck(point.x, point.y)
+        housingAreas = KnownRooms().Select(point => WorldGen.StartRoomCheck(point.x, point.y)
             ? (WorldGen.roomX1 - 1, WorldGen.roomY1 - 1, WorldGen.roomX2 + 1, WorldGen.roomY2 + 1)
             : (point.x - 3, point.y - 5, point.x + 3, point.y + 4)).Distinct().ToArray();
-        Control.ReplaceHousing(areas);
     }
 
     static JsonObject RoomFacts(int x, int y, IEnumerable<NPC> residents)
@@ -2234,13 +2609,63 @@ public static partial class AgentTools
     readonly record struct TrailPoint(ulong Tick, float X, float Y, float Vy);
     static readonly Queue<TrailPoint> teammateTrail = new();
     static Player trailPlayer;
+    internal static Player BoundLeader
+    {
+        get
+        {
+            int owner = AgentNetwork.OwnerPlayer;
+            return CharacterControl.AsAI && (uint)owner < Main.maxPlayers
+                && owner != Main.myPlayer && Main.player[owner] is { active: true } leader ? leader : null;
+        }
+    }
+    static bool CanFollowTeammate => Main.netMode == NetmodeID.SinglePlayer
+        ? HostedBot.IsActor && trailPlayer != Main.LocalPlayer
+        : BoundLeader is { } owner && owner == trailPlayer;
+
+    static (Player Leader, int X, int Y, int Type, ulong Tick) leaderPick;
+    internal static void RecordLeaderPick(Player leader, int x, int y, bool damaged)
+    {
+        leaderPick = damaged && Main.tile[x, y].HasTile
+            ? (leader, x, y, Main.tile[x, y].TileType, Main.GameUpdateCount) : default;
+    }
+
+    internal static bool LeaderMining(Player leader) => leader != null && leaderPick.Leader == leader
+        && leader.HeldItem.pick > 0 && (leader.controlUseItem || leader.itemAnimation > 0)
+        && Main.GameUpdateCount - leaderPick.Tick <= (ulong)Math.Max(leader.HeldItem.useTime, leader.HeldItem.useAnimation);
+
+    internal static Player MiningPartner(Player bot, int x, int y) =>
+        Actions.HelpMining && leaderPick.X == x && leaderPick.Y == y && LeaderMining(trailPlayer)
+        && HostedBot.CanAssistHuman(bot, trailPlayer) && Main.tile[x, y].HasUnactuatedTile
+        && Main.tile[x, y].TileType == leaderPick.Type ? trailPlayer : null;
     static TrailPoint lastTrailObservation, lastTrailPoint;
+    static TrailPoint horizontalStart;
+    static int horizontalInput;
+    static readonly Queue<(int Direction, ulong Ticks, float Dx)> recentRuns = new();
+    static List<(float Vx, float X)> braking = new(), lastBrake = new();
+    static float brakeEndX;
     static int trailRevision;
+    readonly record struct TeammateHit(Player Victim, NPC Attacker, int NpcType, double Damage, ulong Tick, bool Projectile);
+    static readonly List<TeammateHit> teammateHits = new();
+    readonly record struct DemonstrationFrame(ulong Tick, float X, float Y, float Vx, float Vy,
+        int AimX, int AimY, int Item, int Input, int Hook, bool Cart);
+    static readonly Queue<DemonstrationFrame> teammateDemonstration = new();
+    static DemonstrationFrame lastDemonstrationFrame;
+
+    static bool leaderAirWarningSent;
 
     internal static void ResetTeammateTrail()
     {
+        leaderAirWarningSent = false;
         teammateTrail.Clear();
+        horizontalInput = 0;
+        recentRuns.Clear();
+        braking.Clear();
+        lastBrake.Clear();
+        teammateDemonstration.Clear();
+        teammateHits.Clear();
+        lastDemonstrationFrame = default;
         trailPlayer = null;
+        leaderPick = default;
         trailRevision++;
     }
 
@@ -2253,6 +2678,7 @@ public static partial class AgentTools
         }
         var next = new TrailPoint(Main.GameUpdateCount, player.position.X, player.position.Y, player.velocity.Y);
         if (trailPlayer == player && next.Tick == lastTrailObservation.Tick) return;
+        if (player.breath >= player.breathMax) leaderAirWarningSent = false;
         static float DistanceSquared(TrailPoint a, TrailPoint b)
             => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
         if (trailPlayer != player || next.Tick < lastTrailObservation.Tick
@@ -2261,6 +2687,48 @@ public static partial class AgentTools
             ResetTeammateTrail();
             trailPlayer = player;
         }
+        int direction = (player.controlRight ? 1 : 0) - (player.controlLeft ? 1 : 0);
+        var prev = lastDemonstrationFrame;
+        float vx = player.velocity.X;
+        if (direction == 0 && next.Tick == prev.Tick + 1 && prev.Vy == 0 && next.Vy == 0
+            && (horizontalInput != 0 || braking.Count > 0) && prev.Vx * vx >= 0 && Math.Abs(vx) < Math.Abs(prev.Vx))
+        {
+            braking.Add((prev.Vx, prev.X));
+            if (vx == 0)
+            {
+                (lastBrake, braking) = (braking, lastBrake);
+                brakeEndX = next.X;
+                braking.Clear();
+            }
+        }
+        else braking.Clear();
+        if (direction != horizontalInput || next.Tick != lastTrailObservation.Tick + 1)
+        {
+            if (horizontalInput != 0 && next.Tick == lastTrailObservation.Tick + 1)
+            {
+                recentRuns.Enqueue((horizontalInput, next.Tick - horizontalStart.Tick, lastTrailObservation.X - horizontalStart.X));
+                if (recentRuns.Count > 8) recentRuns.Dequeue();
+            }
+            horizontalInput = direction;
+            horizontalStart = next;
+        }
+        int hookIndex = player.grappling[0];
+        var hook = hookIndex >= 0 && hookIndex < Main.projectile.Length ? Main.projectile[hookIndex] : null;
+        int hookType = hook is { active: true } && hook.owner == player.whoAmI ? hook.type : 0;
+        int input = (player.controlJump ? 1 : 0) | (player.controlUseTile ? 2 : 0) | (player.controlUseItem ? 4 : 0)
+            | (player.controlLeft ? 8 : 0) | (player.controlRight ? 16 : 0)
+            | (player.controlUp ? 32 : 0) | (player.controlDown ? 64 : 0)
+            | (player.controlHook ? 128 : 0) | (player.controlMount ? 256 : 0);
+        var demo = new DemonstrationFrame(next.Tick, next.X, next.Y, player.velocity.X, next.Vy,
+            Player.tileTargetX, Player.tileTargetY, player.HeldItem.type, input, hookType, player.mount.Active && player.mount.Cart);
+        if (teammateDemonstration.Count == 0 || demo.Tick != prev.Tick + 1 || demo.Input != prev.Input
+            || demo.Hook != prev.Hook || demo.Cart != prev.Cart || demo.Item != prev.Item
+            || Math.Sign(demo.Vx) != Math.Sign(prev.Vx) || Math.Sign(demo.Vy) != Math.Sign(prev.Vy))
+        {
+            teammateDemonstration.Enqueue(demo);
+            if (teammateDemonstration.Count > 48) teammateDemonstration.Dequeue();
+        }
+        lastDemonstrationFrame = demo;
         bool sample = teammateTrail.Count == 0 || DistanceSquared(next, lastTrailPoint) >= 24 * 24
             || (next.Vy == 0) != (lastTrailObservation.Vy == 0);
         lastTrailObservation = next;
@@ -2278,19 +2746,173 @@ public static partial class AgentTools
         ["points"] = new JsonArray(teammateTrail.Select(point => (JsonNode)SerializePoint(point)).ToArray())
     };
 
-    static JsonObject TeammateState()
+    internal static JsonObject TeammateDemonstrationState()
     {
-        var bot = Main.LocalPlayer;
-        if (!HostedBot.IsActor || trailPlayer is not { active: true } leader || leader == bot) return null;
-        var delta = leader.Center - bot.Center;
+        if (Main.netMode == NetmodeID.MultiplayerClient) return null;
+        var samples = new JsonArray();
+        void Add(DemonstrationFrame frame) => samples.Add(new JsonArray(
+            frame.Tick, frame.X, frame.Y, frame.Vx, frame.Vy, frame.AimX, frame.AimY,
+            frame.Item, frame.Input, frame.Hook, frame.Cart));
+        foreach (var frame in teammateDemonstration) Add(frame);
+        if (samples.Count > 0 && teammateDemonstration.Last().Tick != lastDemonstrationFrame.Tick)
+            Add(lastDemonstrationFrame);
         return new JsonObject
         {
+            ["player_id"] = trailPlayer?.whoAmI,
+            ["columns"] = "tick,x_px,y_px,vx_px_per_tick,vy_px_per_tick,aim_tile_x,aim_tile_y,held_item_type,input_mask,latched_projectile_type,minecart",
+            ["input_mask"] = "bitwise OR: 1=jump, 2=right click, 4=left click, 8=left, 16=right, 32=up, 64=down, 128=grapple, 256=mount",
+            ["sampling"] = "Post-update changes in controls, held item, velocity sign, latched hook or cart, plus latest tick. Keys may be held across rows.",
+            ["learning"] = "Infer which inputs cause the effect. Keep necessary releases and timing. For travel, hand control back with momentum once the effect is achieved. Use observed state for variable phases. Don't replay the demonstrator's final idle or braking unless stopping is part of the requested skill.",
+            ["interaction"] = "For a right click on a world tile inspect game_api({names:['interact']}) including optional modes. use_tile records a button, not a confirmed tile interaction. Follow supplies a reachable existing anchor as input.x and input.y in world tiles. Test your saved skill with exactly those two arguments on a live anchor before relying on automatic reuse.",
+            ["verification"] = "Compare the demonstrated change in velocity or position against the interaction receipt or act({observe:true,steps}) motion_delta and observation.apex. Completed inputs alone prove nothing. If the effect is absent, inspect what happened and retry with a corrected method before returning to follow. Return the measurements and verify each revision.",
+            ["track_hook_type"] = ProjectileID.TrackHook,
+            ["samples"] = samples
+        };
+    }
+
+    internal static bool FollowingHuman => BotState.Follow != null && CanFollowTeammate;
+
+    static Chest HumanOpenChest() => HostedBot.IsActor && trailPlayer is { active: true, dead: false } leader
+        && (uint)leader.chest < Main.chest.Length ? Main.chest[leader.chest] : null;
+
+    internal static JsonObject HorizontalRunHistory()
+    {
+        if (horizontalInput == 0) return null;
+        var previous = new JsonArray();
+        foreach (var run in recentRuns)
+            previous.Add(new JsonArray(run.Direction, run.Ticks, Math.Round(run.Dx)));
+        return new JsonObject
+        {
+            ["direction"] = horizontalInput,
+            ["held_ticks"] = lastTrailObservation.Tick - horizontalStart.Tick + 1,
+            ["dx_since_first_sample"] = Math.Round(lastTrailObservation.X - horizontalStart.X),
+            ["past_columns"] = new JsonArray("direction", "held_ticks", "dx_since_first_sample"),
+            ["past"] = previous
+        };
+    }
+
+    static (int Ticks, float Speed, float Dx)? BrakeSample(float vx)
+    {
+        if (vx == 0 || lastBrake.Count == 0) return null;
+        int index = 0;
+        float speed = Math.Abs(vx);
+        while (index + 1 < lastBrake.Count && Math.Abs(lastBrake[index + 1].Vx) >= speed) index++;
+        var sample = lastBrake[index];
+        return (lastBrake.Count - index, Math.Abs(sample.Vx), (brakeEndX - sample.X) * Math.Clamp(vx / sample.Vx, -1f, 1f));
+    }
+
+    internal static JsonObject ObservedBraking(float vx) => BrakeSample(vx) is { } sample
+        ? new JsonObject { ["ticks"] = sample.Ticks, ["speed"] = Math.Round(sample.Speed, 2),
+            ["dx"] = Math.Round(sample.Dx, 1) } : null;
+
+    static bool HeadUnderWater(Player p) => Collision.DrownCollision(
+        new Microsoft.Xna.Framework.Vector2(p.position.X, p.position.Y), p.width, p.height, p.gravDir);
+
+    internal static JsonObject LeaderVitals(Player p, JsonObject state = null)
+    {
+        state ??= new JsonObject();
+        state["hp"] = p.statLife;
+        state["max_hp"] = p.statLifeMax2;
+        state["breath"] = p.breath;
+        state["max_breath"] = p.breathMax;
+        state["head_submerged"] = HeadUnderWater(p);
+        state["can_breathe_submerged"] = p.gills || p.accMerman;
+        state["suffocating"] = p.suffocating;
+        state["potion_delay_ticks"] = p.potionDelay;
+        return state;
+    }
+
+    internal static bool TakeLeaderAirWarning()
+    {
+        if (leaderAirWarningSent || trailPlayer is not { active: true, dead: false } p
+            || p.gills || p.accMerman || p.breath >= p.breathMax
+            || NavigationAirPocket.BreathBudget(p) > NavigationAirPocket.EscapeReserveFrames
+            || !HeadUnderWater(p)) return false;
+        leaderAirWarningSent = true;
+        return true;
+    }
+
+    static JsonObject CarriedItems(Player player)
+    {
+        if (player == null) return null;
+        static JsonArray Slots(IEnumerable<Item> items) => new(items
+            .Select((item, slot) => (item, slot))
+            .Where(entry => !entry.item.IsAir)
+            .Select(entry => (JsonNode)new JsonObject
+            {
+                ["slot"] = entry.slot, ["type"] = entry.item.type, ["prefix"] = entry.item.prefix,
+                ["name"] = entry.item.AffixName(), ["stack"] = entry.item.stack,
+                ["favorited"] = entry.item.favorited, ["tag"] = $"[i:{entry.item.type}]"
+            }).ToArray());
+        return new JsonObject
+        {
+            ["player_id"] = player.whoAmI, ["name"] = player.name,
+            ["inventory"] = Slots(player.inventory.Take(58)),
+            ["armor"] = Slots(player.armor), ["misc_equips"] = Slots(player.miscEquips)
+        };
+    }
+
+    internal static JsonObject TeammateState()
+    {
+        var bot = Main.LocalPlayer;
+        if (!CanFollowTeammate || trailPlayer is not { active: true } leader || leader == bot) return null;
+        var delta = leader.Center - bot.Center;
+        var hits = new JsonArray();
+        for (int i = teammateHits.Count - 1; i >= 0; i--)
+        {
+            var hit = teammateHits[i];
+            if (!ValidTeammateHit(bot, hit)) continue;
+            hits.Add(new JsonObject
+            {
+                ["tick"] = hit.Tick, ["damage"] = hit.Damage, ["npc_index"] = hit.Attacker.whoAmI,
+                ["npc_type"] = hit.NpcType, ["via"] = hit.Projectile ? "projectile" : "contact"
+            });
+        }
+        return LeaderVitals(leader, new JsonObject
+        {
             ["id"] = leader.whoAmI, ["name"] = leader.name,
-            ["hp"] = leader.statLife, ["max_hp"] = leader.statLifeMax2,
+            ["held"] = leader.HeldItem?.Name, ["using_item"] = leader.controlUseItem || leader.itemAnimation > 0,
+            ["pick_target"] = LeaderMining(leader) ? new JsonArray(leaderPick.X, leaderPick.Y) : null,
+            ["assisting_mining"] = Actions.HelpMining,
+            ["open_chest_tile"] = HumanOpenChest() is { } chest ? new JsonArray(chest.x, chest.y) : null,
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
-            ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision
-        };
+            ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0),
+            ["horizontal_run"] = FollowingHuman ? HorizontalRunHistory() : null,
+            ["observed_braking"] = FollowingHuman ? ObservedBraking(leader.velocity.X) : null,
+            ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
+            ["within_follow_range"] = AtTeammate(bot),
+            ["recent_hit"] = hits.Count > 0 ? hits[0].DeepClone() : null,
+            ["recent_hits"] = hits
+        });
+    }
+
+    internal static void RecordTeammateHit(Player victim, NPC attacker, double damage, bool projectile)
+    {
+        if (victim != trailPlayer || attacker is not { active: true, friendly: false, townNPC: false } || damage <= 0) return;
+        teammateHits.RemoveAll(hit => hit.Attacker.whoAmI == attacker.whoAmI || Main.GameUpdateCount - hit.Tick > 300);
+        teammateHits.Add(new(victim, attacker, attacker.type, damage, Main.GameUpdateCount, projectile));
+    }
+
+    static bool ValidTeammateHit(Player bot, TeammateHit hit)
+    {
+        if (Main.GameUpdateCount - hit.Tick > 300
+            || hit.Victim != trailPlayer || hit.Victim == bot || !hit.Victim.active || hit.Victim.dead
+            || bot.hostile && PlayerCombat.TargetReason(bot, hit.Victim.whoAmI) == "") return false;
+        var attacker = hit.Attacker;
+        return attacker.active && attacker.type == hit.NpcType
+            && (uint)attacker.whoAmI < (uint)Main.maxNPCs && Main.npc[attacker.whoAmI] == attacker
+            && attacker.CanBeChasedBy(bot);
+    }
+
+    internal static Player DefenseLeader(Player bot) =>
+        trailPlayer != null && HostedBot.CanAssistHuman(bot, trailPlayer) ? trailPlayer : null;
+
+    internal static bool RecentlyHitTeammate(Player bot, NPC npc)
+    {
+        foreach (var hit in teammateHits)
+            if (hit.Attacker == npc) return ValidTeammateHit(bot, hit);
+        return false;
     }
 
     static JsonObject SerializePoint(TrailPoint point) => new()
@@ -2318,13 +2940,16 @@ public static partial class AgentTools
         return result;
     }
 
-    internal static int WorldFramesRequired;
+    internal static ref int WorldFramesRequired => ref BotState.WorldFramesRequired;
 
     public static Task<string> State(CancellationToken token, bool includeTiles = false, bool includeWatchHistory = false) =>
         State(token, includeTiles, includeWatchHistory, null);
 
     public static Task<string> State(CancellationToken token, bool includeTiles, bool includeWatchHistory,
-        JsonArray fields) => NativeAgent.OnMain(() =>
+        JsonArray fields) => State(token, includeTiles, includeWatchHistory, fields, OpeningAction.Value);
+
+    static Task<string> State(CancellationToken token, bool includeTiles, bool includeWatchHistory,
+        JsonArray fields, JsonObject openingAction) => NativeAgent.OnMain(() =>
     {
         string[] selected = fields?.Select(field => field.GetValue<string>()).Distinct().ToArray();
         if (selected is { Length: 0 } || selected?.Any(string.IsNullOrWhiteSpace) == true)
@@ -2336,12 +2961,14 @@ public static partial class AgentTools
             return new JsonObject { ["codex_goal"] = NativeAgent.GoalState, ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         if (selected is ["teammate_trail"])
             return new JsonObject { ["teammate_trail"] = TeammateTrailState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
+        if (selected is ["teammate_demonstration"])
+            return new JsonObject { ["teammate_demonstration"] = TeammateDemonstrationState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         bool Includes(string field) => selected == null || selected.Contains(field);
         JsonObject snapshot = null;
         JsonObject ReadSnapshot()
         {
             if (snapshot != null) return snapshot;
-            snapshot = JsonNode.Parse(StateSerializer.ToJson(HttpServerSystem.LatestSnapshot)) as JsonObject ?? new();
+            snapshot = JsonNode.Parse(StateSerializer.ToJson(StateSnapshotPlayer.ReadSnapshotOnMain())) as JsonObject ?? new();
             if (!includeTiles && Includes("tiles") && snapshot["tiles"] is JsonObject tiles)
             {
                 tiles.Remove("rows");
@@ -2351,9 +2978,31 @@ public static partial class AgentTools
             return snapshot;
         }
         var state = selected == null ? ReadSnapshot() : new JsonObject();
+        if (Includes("world"))
+        {
+            var world = (ReadSnapshot()["world"] ??= new JsonObject()).AsObject();
+            world["name"] = Main.worldName;
+            world["id"] = NativeAgent.WorldKey;
+            world["size_tiles"] = new JsonArray(Main.maxTilesX, Main.maxTilesY);
+            world["spawn_tile"] = new JsonArray(Main.spawnTileX, Main.spawnTileY);
+            world["difficulty"] = Main.GameMode switch { 0 => "classic", 1 => "expert", 2 => "master", 3 => "journey", _ => Main.GameMode.ToString() };
+            world["primary_evil"] = WorldGen.crimson ? "crimson" : "corruption";
+            if (world["downed"] is JsonObject downed)
+            {
+                downed["queen_bee"] = NPC.downedQueenBee;
+                downed["destroyer"] = NPC.downedMechBoss1;
+                downed["twins"] = NPC.downedMechBoss2;
+                downed["skeletron_prime"] = NPC.downedMechBoss3;
+                downed["plantera"] = NPC.downedPlantBoss;
+                downed["golem"] = NPC.downedGolemBoss;
+                downed["moon_lord"] = NPC.downedMoonlord;
+            }
+        }
         if (Includes("terrain")) state["terrain"] = TerrainInspection.Read(6);
         if (Includes("invasion")) state["invasion"] = InvasionStatus();
         var healthPlayer = Main.LocalPlayer;
+        if (selected?.Contains("opportunities") == true)
+            state["opportunities"] = ExplorationOpportunities.Snapshot(healthPlayer);
         if (Includes("upcoming_boss")) state["upcoming_boss"] = NativeAgent.UpcomingBoss(healthPlayer);
         if (Includes("enemies") && ReadSnapshot()["enemies"] is JsonArray enemies)
             foreach (var enemy in enemies.OfType<JsonObject>())
@@ -2384,19 +3033,25 @@ public static partial class AgentTools
             ["life_regen_raw"] = healthPlayer.lifeRegen, ["life_regen_count_raw"] = healthPlayer.lifeRegenCount,
             ["regen_direction"] = healthPlayer.lifeRegen < 0 ? "damage" : healthPlayer.lifeRegen > 0 ? "healing" : "neutral"
         };
-        if (Includes("player") && ReadSnapshot()["player"] is JsonObject observedPlayer)
+        if (selected?.Contains("player") == true)
+            state["player"] = JsonNode.Parse(StateSnapshotPlayer.ReadPlayerJsonOnMain()) ?? new JsonObject();
+        if (state["player"] is JsonObject observedPlayer)
         {
             observedPlayer["tick"] = Main.GameUpdateCount;
             observedPlayer["hp"] = healthPlayer.statLife;
             observedPlayer["max_hp"] = healthPlayer.statLifeMax2;
+            observedPlayer["breath"] = healthPlayer.breath;
+            observedPlayer["max_breath"] = healthPlayer.breathMax;
             observedPlayer["coins"] = Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, healthPlayer.inventory));
             observedPlayer["pos"] = new JsonObject { ["x"] = healthPlayer.position.X, ["y"] = healthPlayer.position.Y };
             observedPlayer["vel"] = new JsonObject { ["x"] = healthPlayer.velocity.X, ["y"] = healthPlayer.velocity.Y };
+            observedPlayer["dash"] = DashState(healthPlayer);
             observedPlayer["dead"] = Main.LocalPlayer.dead;
             observedPlayer["suffocating"] = Main.LocalPlayer.suffocating;
             observedPlayer["minecart"] = healthPlayer.mount.Active && healthPlayer.mount.Cart;
             observedPlayer["honey_slowed"] = healthPlayer.honeyWet && !healthPlayer.ignoreWater;
             observedPlayer["potion_delay_ticks"] = Main.LocalPlayer.potionDelay;
+            AddMovementEvasion(observedPlayer);
             observedPlayer["biome_flags"] = new JsonObject { ["jungle"] = healthPlayer.ZoneJungle,
                 ["crimson"] = healthPlayer.ZoneCrimson, ["corruption"] = healthPlayer.ZoneCorrupt,
                 ["hallow"] = healthPlayer.ZoneHallow, ["dungeon"] = healthPlayer.ZoneDungeon,
@@ -2432,12 +3087,51 @@ public static partial class AgentTools
             ["contact_escape_active"] = ContactEscapeActive,
             ["pvp_target"] = PvpDuel.Active ? PvpDuel.Target : PlayerCombat.Target
         };
-        if (Includes("agent") && HostedBot.IsActor) state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
+        if (Includes("agent") && HostedBot.IsActor)
+        {
+            state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
+            state["agent"]["bot_updates"] = NativeAgent.HostedUpdates(healthPlayer);
+        }
         if (Includes("other_players")) state["other_players"] = OtherPlayers();
         if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
+        if (selected?.Contains("teammate_inventory") == true)
+            state["teammate_inventory"] = CarriedItems(DefenseLeader(healthPlayer));
+        if (selected?.Contains("self_inventory") == true) state["self_inventory"] = CarriedItems(healthPlayer);
+        if (selected?.Contains("decision_first_action") == true) state["decision_first_action"] = openingAction?.DeepClone();
         if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
+        if (selected?.Contains("teammate_demonstration") == true) state["teammate_demonstration"] = TeammateDemonstrationState();
         if (Includes("combat")) state["combat"] = PvpDuel.Report();
         if (Includes("inventory_slots")) state["inventory_slots"] = PvpInventory.Snapshot();
+        if (selected?.Contains("return_travel") == true)
+        {
+            bool bed = healthPlayer.SpawnX >= 0 && healthPlayer.SpawnY >= 0;
+            state["return_travel"] = new JsonObject
+            {
+                ["allow_recall"] = AllowTaskRecall,
+                ["world_spawn_tile"] = new JsonArray(Main.spawnTileX, Main.spawnTileY),
+                ["bed_spawn_tile"] = bed ? new JsonArray(healthPlayer.SpawnX, healthPlayer.SpawnY) : null,
+                ["recall_items"] = new JsonArray(healthPlayer.inventory.Take(50).Select((item, slot) => (item, slot))
+                    .Where(e => !e.item.IsAir && IsRecallItem(e.item.type)).Select(e => (JsonNode)new JsonObject
+                    {
+                        ["slot"] = e.slot, ["type"] = e.item.type, ["name"] = e.item.Name,
+                        ["stack"] = e.item.stack, ["consumable"] = e.item.consumable
+                    }).ToArray())
+            };
+        }
+        JsonObject StorageSlots(int start)
+        {
+            var slots = new JsonObject();
+            for (int slot = 0; slot < 4 && start + slot < healthPlayer.inventory.Length; slot++)
+            {
+                var item = healthPlayer.inventory[start + slot];
+                if (item == null || item.IsAir) continue;
+                slots[slot.ToString()] = new JsonObject { ["type"] = item.type, ["prefix"] = item.prefix,
+                    ["stack"] = item.stack, ["name"] = item.Name };
+            }
+            return slots;
+        }
+        if (Includes("ammo_slots")) state["ammo_slots"] = StorageSlots(54);
+        if (Includes("coin_slots")) state["coin_slots"] = StorageSlots(50);
         if (selected?.Contains("inventory_counts") == true)
             state["inventory_counts"] = new JsonObject(healthPlayer.inventory.Take(58)
                 .Where((item, slot) => (slot < 50 || slot >= 54) && !item.IsAir && item.stack > 0)
@@ -2486,11 +3180,22 @@ public static partial class AgentTools
             var unknown = new List<string>();
             foreach (string field in selected)
             {
+                if (field.StartsWith("watch_event/", StringComparison.Ordinal) && int.TryParse(field["watch_event/".Length..], out int id))
+                {
+                    projected[field] = Watches.EventById(id);
+                    continue;
+                }
                 if (!state.TryGetPropertyValue(field, out var value) && !ReadSnapshot().TryGetPropertyValue(field, out value))
                     unknown.Add(field);
                 else projected[field] = value?.DeepClone();
             }
-            if (unknown.Count > 0) throw new ArgumentException("未知状态字段：" + string.Join(",", unknown));
+            if (unknown.Count > 0)
+            {
+                projected["error"] = "unknown_state_fields";
+                projected["detail"] = "未知状态字段：" + string.Join(",", unknown);
+                projected["unknown_fields"] = JsonSerializer.SerializeToNode(unknown);
+                projected["hint"] = "Request only state fields. Call separate tools by name instead of passing tool names as fields.";
+            }
             state = projected;
             state["snapshot_tick"] = Main.GameUpdateCount;
         }
@@ -2531,6 +3236,7 @@ public static partial class AgentTools
             ["inventory_open"] = Main.playerInventory,
             ["input_gate"] = Manual.On ? "manual" : Main.gameMenu ? "game_menu" : Main.playerInventory && !NativeAgent.Processing ? "inventory_open" : null,
             ["movement_reserve_scale"] = Dodge.MovementReserveScale,
+            ["tactical_notes"] = BossTactics,
             ["honey_slowed"] = Main.LocalPlayer.honeyWet && !Main.LocalPlayer.ignoreWater,
             ["movement_snapshot"] = movement != null ? new JsonObject
             {
@@ -2557,6 +3263,16 @@ public static partial class AgentTools
         };
     }
 
+    static void AddMovementEvasion(JsonObject player)
+    {
+        uint revision = FightCoordinator.EvasionRevision;
+        if (revision != 0)
+            player["movement_evasion"] = new JsonObject
+            {
+                ["revision"] = revision, ["active"] = FightCoordinator.OwnsEvadeInput
+            };
+    }
+
     static Task<JsonObject> ObserveAction(CancellationToken token) => NativeAgent.OnMain(() =>
     {
         var player = Main.LocalPlayer;
@@ -2575,10 +3291,18 @@ public static partial class AgentTools
         return items;
     }
 
-    static Task<string> Result(JsonObject result, Dictionary<string, int> before, CancellationToken token) => NativeAgent.OnMain(() =>
+    static Task<string> Result(JsonObject result, Dictionary<string, int> before, CancellationToken token,
+        (JsonObject EscapeBefore, bool Started) act) => NativeAgent.OnMain(() =>
     {
         Plan.Observe(AgentTaskEvidence.Measure);
         var player = Main.LocalPlayer;
+        if (act.Started && LastContactEscape is { } escape && !ReferenceEquals(act.EscapeBefore, escape)
+            && Text(result, "outcome") != "interrupted_by_death")
+        {
+            result["error"] = "act_contact_escape";
+            result["outcome"] = "interrupted";
+            result["contact_escape"] = escape.DeepClone();
+        }
         var now = Inventory();
         var got = new JsonObject(); var lost = new JsonObject(); var progress = new JsonObject();
         foreach (var item in now)
@@ -2591,6 +3315,7 @@ public static partial class AgentTools
             ["pos"] = new JsonObject { ["x"] = ActExecutor.OriginCx(player), ["y"] = ActExecutor.OriginCy(player) },
             ["hp"] = player.statLife, ["on_ground"] = player.velocity.Y == 0f
         };
+        if (act.Started) AddMovementEvasion(result["state"].AsObject());
         result["got"] = got; result["lost"] = lost;
         result["task_plan"] = Plan.Summary();
         if (NativeAgent.GoalState?["host_wall_elapsed_seconds"] is JsonNode elapsed)
@@ -2604,6 +3329,7 @@ public static partial class AgentTools
         Func<JsonObject, Task> onCompleted = null, Func<CancellationToken, Task> restart = null)
     {
         bool fighting = stop == "/fight";
+        var pursuit = path == "/act_status" ? AgentScript.CurrentReactions.Value?.MotionLeader : null;
         var stopArgs = fighting ? new JsonObject { ["active"] = false } : null;
         async Task StopAction()
         {
@@ -2617,8 +3343,22 @@ public static partial class AgentTools
             double Elapsed() => (timer.Elapsed - (NativeAgent.FrozenTime() - frozenAtStart)).TotalSeconds;
             while (seconds <= 0 || Elapsed() < seconds)
             {
-                var (dead, status) = await NativeAgent.OnNextUpdate(() => Main.LocalPlayer.dead
-                    ? (true, (JsonObject)null) : (false, CallOnMain(path, null, token)), token);
+                var (dead, status) = await NativeAgent.OnNextUpdate(() =>
+                {
+                    var player = Main.LocalPlayer;
+                    if (player.dead) return (true, (JsonObject)null);
+                    var state = CallOnMain(path, null, token);
+                    if (pursuit != null && FollowingHuman && Bool(state, active)
+                        && PursuitPassedStop(pursuit, player, trailPlayer, trailRevision))
+                    {
+                        var stopped = CallOnMain(stop, stopArgs, token);
+                        if (Rejected(stopped)) return (false, stopped);
+                        state[active] = false;
+                        state["outcome"] = "follow_interrupted";
+                        DiagLog.Write($"[follow-motion-release] gap={trailPlayer.Center.X - player.Center.X:F1} vx={player.velocity.X:F2} leader_vx={trailPlayer.velocity.X:F2}");
+                    }
+                    return (false, state);
+                }, token);
                 if (dead)
                 {
                     await StopAction();
@@ -2679,19 +3419,29 @@ public static partial class AgentTools
     }
 
     static long invocationSequence;
-    internal static int QueriesInFlight;
+    internal static ref int QueriesInFlight => ref BotState.QueriesInFlight;
     static readonly AsyncLocal<long> scriptInvocation = new();
     static bool ReadsHousing(string name, JsonObject args) => name == "housing" && Text(args, "action") is "list" or "check";
     static bool ObservationTool(string name, JsonObject args = null) => name is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region"
         or "pylon_list" or "fishing_status" or "shop_list" or "npc_dialogue_status"
         or "find_descent" or "find_biome" or "find_pyramids" or "early_descent" or "invasion_status"
-        or "terrain_map" or "ui_snapshot" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "jev_judge" or "item_info" or "wiki_search" or "wiki_page"
+        or "terrain_map" or "ui_snapshot" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "movement_preview" or "jev_judge" or "item_info" or "wiki_search" or "wiki_page"
         or "recipe" or "script_program" or "script_report" or "gather_observe" or "equipment_list" or "inventory_review" or "boss_status" or "action_query"
         or "find_descent" or "descent_route" or "slot_state" or "craft_recipes" or "mod_input_list"
         || name == "task_policy" && args?["operation"] is JsonValue operation
             && operation.TryGetValue<string>(out string requested) && requested == "get";
+    internal static readonly AsyncLocal<JsonObject> OpeningAction = new();
+
     public static async Task<string> Execute(string name, JsonObject args, CancellationToken token)
     {
+        if (name == "follow_teammate" && Text(args, "mode") is "teleport" or "teleport_and_follow"
+            && OpeningAction.Value is { } first && first["teleported_to_player"]?.GetValue<bool>() == true)
+        {
+            DiagLog.Write("[bot-rendezvous] already performed by Decision for this instruction");
+            if (Text(args, "mode") == "teleport" || first["action"]?.ToString() == "teleport_and_follow")
+                return new JsonObject { ["already_teleported"] = true, ["original_handle"] = first["handle"]?.DeepClone() }.ToJsonString();
+            args = new JsonObject { ["mode"] = "follow" };
+        }
         long id = Interlocked.Increment(ref invocationSequence);
         long started = Stopwatch.GetTimestamp();
         bool query = ObservationTool(name, args) || ReadsHousing(name, args);
@@ -2736,8 +3486,12 @@ public static partial class AgentTools
             }
         }
         bool readsHousing = ReadsHousing(name, args);
+        (int X, int Y)? surveyOrigin = name == "gather" && args["source_area"] == null
+            ? await NativeAgent.OnMain(() => (ActExecutor.OriginCx(Main.LocalPlayer), ActExecutor.OriginCy(Main.LocalPlayer)), token)
+            : null;
         if (!ObservationTool(name, args) && !readsHousing && Recovery.Revision > 0
-            && await NativeAgent.OnMain(() => Recovery.Denied(name, args), token))
+            && await NativeAgent.OnMain(() => Recovery.Denied(name, args, surveyOrigin,
+                (x, y) => Reach.CanInteract(Main.LocalPlayer, x, y)), token))
             return new JsonObject { ["error"] = "repeated_failure_blocked", ["detail"] = "相同参数已失败3次，必须修正方案。",
                 ["recovery"] = await NativeAgent.OnMain(Recovery.Snapshot, token) }.ToJsonString();
         bool needsLivingPlayer = AgentControlSession.ActionTool(name) && !readsHousing
@@ -2749,11 +3503,12 @@ public static partial class AgentTools
             while (await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token)) await Task.Delay(250, token);
             return new JsonObject { ["outcome"] = "interrupted_by_death",
                 ["detail"] = "Respawned; re-evaluate this action against fresh state instead of replaying its old arguments.",
-                ["state_after_respawn"] = JsonNode.Parse(await State(token)) }.ToJsonString();
+                ["state_after_respawn"] = JsonNode.Parse(await State(token, false, false,
+                    new JsonArray("player"))) }.ToJsonString();
         }
         bool external = name is "nav_to" or "mine" or "mine_vein" or "chop_wood" or "use_item"
             or "place_at" or "build_bridge" or "act" or "interact" or "loot_all" or "craft_into_inventory" or "inventory_swap" or "combat_reposition"
-            or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_drop" or "inventory_trash" or "npc_chat"
+            or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_give" or "inventory_drop" or "inventory_trash" or "npc_chat"
             or "slot_click" or "container_action" or "game_input" or "craft_recipe" or "mod_input" or "ui_click"
             or "pylon_use" or "reforge" or "fish" or "container_transfer" or "craft_to_slot" or "shop_buy" or "shop_sell" || name == "housing" && !readsHousing;
         bool action = external || name is "fight" or "fight_player";
@@ -2773,6 +3528,16 @@ public static partial class AgentTools
         string requestedTool = name == "action_start" ? Text(args, "tool")
             : name == "action_control" && Text(args, "command") == "resume"
                 ? Actions.Summary().FirstOrDefault(a => a["handle"]?.ToString() == Text(args, "handle"))?["tool"]?.ToString() : name;
+        if (name == "follow_teammate" && Main.netMode == NetmodeID.MultiplayerClient && Text(args, "mode") is not ("" or "follow"))
+            return "{\"error\":\"multiplayer_follow_only\"}";
+        if (name == "follow_teammate" && Text(args, "mode") is "assist_mining" or "follow" && Actions.PersistentlyFollowing)
+            return Actions.SetMiningHelp(Text(args, "mode") == "assist_mining").ToJsonString();
+        if (external && name is not ("nav_to" or "combat_reposition" or "hell_run") && Actions.PersistentlyFollowing
+            && Actions.ConflictsWith(name) && AgentScript.CurrentReactions.Value?.Handling != true)
+        {
+            var result = await Actions.DuringFollow(() => ExecuteObserved(name, args, token), token, name);
+            if (result != null) return result;
+        }
         if ((action || name is "action_start" or "follow_teammate" or "combat_start" or "combat_reposition"
             || name == "action_control" && Text(args, "command") == "resume"
             || name == "set_combat" && Bool(args, "boss_control")) && Actions.ConflictsWith(requestedTool))
@@ -2823,7 +3588,7 @@ public static partial class AgentTools
                 output = await NativeAgent.OnMain(() =>
                 {
                     Plan.Record(name, output, action, taskNode);
-                    Recovery.Record(name, args, output);
+                    Recovery.Record(name, args, output, surveyOrigin);
                     try
                     {
                         var facts = JsonNode.Parse(output);
@@ -2902,18 +3667,10 @@ public static partial class AgentTools
                 ["detail"] = "事件中直接调用nav_to/gather/use_item等，宿主交接并恢复原动作。任务句柄控制交回Agent执行。" }.ToJsonString();
         if (name == "act" && args["combat_candidate"] != null)
         {
-            var requested = args;
             args = reactions?.Handling == true && reactions.Kind == "tick"
                 ? PrepareCombatReaction(args, ReferenceEquals(reactions, taskPolicy?.Reactions) ? taskPolicy.Lifetime.Token : root)
                 : await CombatForecast.Refresh(args, () => CombatAssessment(25), token);
             if (Text(args, "status") == "combat_preparing") return args.ToJsonString();
-            if (Text(args, "error") == "combat_candidate_no_handoff_prefix"
-                && reactions?.Handling == true && reactions.BeforeAction != null && !idlePolicy.Value)
-            {
-                await reactions.BeforeAction(name, requested, token);
-                DiagLog.Write("[combat_handoff_pause] " + requested["combat_candidate"].ToJsonString());
-                args = await CombatForecast.Refresh(requested, () => CombatAssessment(25), token);
-            }
             if (Rejected(args)) return args.ToJsonString();
         }
         if (reactions?.Handling == true)
@@ -2921,7 +3678,11 @@ public static partial class AgentTools
             if (!AgentControlSession.ActionTool(name) || ReadsHousing(name, args)) return await Execute(name, args, token);
             if (!idlePolicy.Value)
             {
-                if (reactions.BeforeAction != null) await reactions.BeforeAction(name, args, token);
+                if (reactions.BeforeAction != null)
+                {
+                    var stale = await reactions.BeforeAction(name, args, token);
+                    if (stale != null) return stale.ToJsonString();
+                }
                 return await Execute(name, args, token);
             }
             var claim = await NativeAgent.OnMain(() =>
@@ -2962,6 +3723,8 @@ public static partial class AgentTools
                     catch (JsonException) { }
                 }
                 ReportIdleAction("returned", receipt);
+                if (observer != null && name == "act" && receipt?["outcome"]?.ToString() == "done")
+                    reactions.IdleActionCompleted();
                 return result;
             }
             catch (OperationCanceledException)
@@ -3024,10 +3787,10 @@ public static partial class AgentTools
         }
     }
 
-    static readonly object idleInputGate = new();
+    static object idleInputGate => BotState.idleInputGate;
     static readonly AsyncLocal<bool> idlePolicy = new();
-    static TaskCompletionSource<bool> idleInput;
-    static int pendingPrimaryActions;
+    static ref TaskCompletionSource<bool> idleInput => ref BotState.idleInput;
+    static ref int pendingPrimaryActions => ref BotState.pendingPrimaryActions;
     static async Task<string> ExecuteWithTaskPolicy(string name, JsonObject args, CancellationToken token)
     {
         bool primary = name != "fight" && AgentControlSession.ActionTool(name) && !ReadsHousing(name, args)
@@ -3078,8 +3841,7 @@ public static partial class AgentTools
             if (policy?.Has("action_failed") != true || local?.Active == true && local.Has("action_failed")) return output;
             if (JsonNode.Parse(output) is not JsonObject failed || !ScriptProgress.Failed(failed)
                 || failed["task_policy_recovery"] != null) return output;
-            var decision = await ServiceReaction(policy, () => Task.FromResult(new JsonObject { ["kind"] = "action_failed",
-                ["tool"] = name, ["args"] = args.DeepClone(), ["result"] = failed.DeepClone(), ["task_node"] = ActionTasks.NodeContext.Value }), token);
+            var decision = await DispatchActionFailure(policy, ActionTasks.NodeContext.Value, name, args, failed, token);
             if (decision?["retry"]?.GetValue<bool>() == true)
             {
                 output = await Execute(name, args, token);
@@ -3090,6 +3852,13 @@ public static partial class AgentTools
         }
         finally { if (primary) lock (idleInputGate) pendingPrimaryActions--; }
     }
+
+    static Task<JsonObject> DispatchActionFailure(AgentScript.Reactions policy, string node, string tool,
+        JsonObject args, JsonObject result, CancellationToken token, bool waitForHandler = false)
+        => ServiceReaction(policy, () => NativeAgent.OnMain(() => new JsonObject { ["kind"] = "action_failed",
+            ["tool"] = tool, ["args"] = args.DeepClone(), ["result"] = result.DeepClone(), ["task_node"] = node,
+            ["task_revision"] = node == null ? null : JsonValue.Create(Plan.ExecutionRevision(node)) }, token), token,
+            waitForHandler: waitForHandler);
 
     internal static async Task ReactWhileIdle(CancellationToken token)
     {
@@ -3118,6 +3887,16 @@ public static partial class AgentTools
         }
     }
 
+    internal static bool YieldFollowLanding(Player player)
+    {
+        if (player.velocity.Y != 0f || taskPolicy?.Reactions is not { Active: true } policy
+            || policy.PendingMotionState is not { } guard || !guard.StartsWith("0:", StringComparison.Ordinal)
+            || (long)Main.GameUpdateCount > policy.MotionUntil || !Actions.PersistentlyFollowing) return false;
+        if (DecisionChannels.ChoiceRevised("follow_motion", "movement")) return false;
+        DiagLog.Write($"[follow-landing] actor={player.whoAmI} until={policy.MotionUntil}");
+        return true;
+    }
+
     internal static async Task ReactAtBoundary(CancellationToken token,
         Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null,
         JsonObject context = null, Func<bool> stillRelevant = null, bool includeTick = true)
@@ -3133,49 +3912,132 @@ public static partial class AgentTools
                     && !(ControlSession.Tool == "gather" && context["owner_tool"]?.ToString() == "gather"), token))) continue;
             string[] kinds = reactions.Kinds.Except(ReferenceEquals(reactions, global) ? local?.PolicyOverrides ?? Array.Empty<string>() : Array.Empty<string>()).ToArray();
             if (!includeTick && kinds.All(kind => kind == "tick")) continue;
-            await ServiceReaction(reactions, async () =>
+            JsonObject playerMessage = null;
+            JsonObject decision = null;
+            try
             {
-                var notices = await NativeAgent.OnMain(() => stillRelevant?.Invoke() == false
-                    ? null : Watches.TakeForScript(kinds), token);
-                if (notices == null) return null;
-                JsonObject notice = notices.FirstOrDefault()?.AsObject();
-                if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
-                    + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion))) notice = new JsonObject { ["kind"] = "tick" };
-                if (notice != null)
+                decision = await ServiceReaction(reactions, async () =>
                 {
-                    notice["execution"] = context?.DeepClone();
-                    notice["task_node"] = ActionTasks.NodeContext.Value;
-                }
-                return notice;
-            }, token, pause, resume);
+                    bool ready = false;
+                    long opportunityVersion = 0;
+                    bool motionChanged = false;
+                    JsonObject motionLeader = null;
+                    long motionTick = 0;
+                    var notices = await NativeAgent.OnMain(() =>
+                    {
+                        if (stillRelevant?.Invoke() == false) return null;
+                        if (reactions.PendingMotionState != null)
+                        {
+                            var p = Main.LocalPlayer;
+                            motionChanged = reactions.PendingMotionState != $"{(p.velocity.Y == 0f ? 1 : 0)}:{Math.Sign(p.dashDelay)}";
+                            if (HostedBot.IsActor)
+                            {
+                                motionLeader = TeammateState();
+                                motionTick = (long)Main.GameUpdateCount;
+                            }
+                        }
+                        if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
+                        {
+                            opportunityVersion = ExplorationOpportunities.ActionVersion;
+                            ready = ExplorationOpportunities.HasPendingAction;
+                        }
+                        var watched = Watches.TakeForScript(kinds);
+                        if (watched.Count == 0 && kinds.Contains("player_message")
+                            && (playerMessage = NativeAgent.ClaimPlayerFollowup()) != null)
+                            watched.Add(playerMessage);
+                        return watched;
+                    }, token);
+                    if (notices == null) return null;
+                    var notice = notices.FirstOrDefault()?.AsObject();
+                    if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
+                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion,
+                        motionChanged, idle: context?["tool"]?.ToString() == "idle")) notice = new JsonObject { ["kind"] = "tick" };
+                    if (notice != null)
+                    {
+                        if (motionLeader != null)
+                        {
+                            notice["motion_leader"] = motionLeader;
+                            if (DecisionChannels.ChoiceRevised("follow_motion", "movement")) notice["motion_revised"] = true;
+                            else if (!motionChanged) notice["motion_unchanged_tick"] = motionTick;
+                        }
+                        notice["execution"] = context?.DeepClone();
+                        notice["task_node"] = ActionTasks.NodeContext.Value;
+                        if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
+                        {
+                            notice["exploration_opportunities"] = true;
+                            if (ready) notice["opportunity_ready"] = true;
+                        }
+                    }
+                    return notice;
+                }, token, pause, resume);
+            }
+            finally
+            {
+                if (playerMessage != null) await NativeAgent.OnMain(() =>
+                {
+                    NativeAgent.FinishPlayerFollowup(playerMessage["message_id"].GetValue<long>(), decision?["handled"]?.GetValue<bool>() == true);
+                    return true;
+                }, default);
+            }
             if (local?.NavigationConditionMet == true) break;
         }
     }
 
     static async Task<JsonObject> ServiceReaction(AgentScript.Reactions reactions, Func<Task<JsonObject>> read,
-        CancellationToken token, Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null)
+        CancellationToken token, Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null,
+        bool waitForHandler = false)
     {
-        if (!reactions.TryEnter()) return null;
+        while (!reactions.TryEnter())
+        {
+            if (!waitForHandler || !reactions.Active) return null;
+            await NativeAgent.NextUpdate(token);
+        }
         bool paused = false;
         bool construction = false;
         bool navigating = false;
+        bool following = false;
         Action restore = null;
         var previous = reactions.BeforeAction;
         reactions.BeforeAction = async (name, args, ct) =>
         {
-            if (name == "fight") return;
+            if (name == "fight") return null;
             bool changesRoute = name is "nav_to" or "gather" or "mine" or "mine_vein" or "chop_wood" or "use_item"
                 or "place_at" or "build_bridge" or "act" or "collect_treasure" or "build_house" or "hell_run" or "combat_reposition";
             changesRoute |= name == "interact" && Text(args, "track_mode") is "ride" or "boost";
             bool needsItem = (AgentControlSession.RequiredChannels(name, args) & ControlChannels.ItemUse) != 0;
+            if (reactions.OnRouteOnly)
+            {
+                string skip = await NativeAgent.OnMain(() => reactions.DetourSafe?.Invoke() != true ? "detour_yielded"
+                    : Main.LocalPlayer.itemAnimation > 0 ? "input_yielded_to_primary" : null, ct);
+                if (skip != null) return new JsonObject { ["outcome"] = skip };
+            }
             if (navigating && changesRoute && needsItem && !paused && pause != null)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead && Main.LocalPlayer.itemAnimation > 0, ct))
                     await NativeAgent.NextUpdate(ct);
+            if (!paused && pause != null && name == "act" && args["combat_candidate"] != null)
+            {
+                var stale = await NativeAgent.OnMain(() => CombatForecast.ValidatePrepared(args), ct);
+                if (stale != null)
+                {
+                    DiagLog.Write("[combat_handoff_rejected] " + stale.ToJsonString());
+                    return stale;
+                }
+            }
+            if (!paused && pause != null && following && name == "interact" && Text(args, "track_mode") == "boost")
+            {
+                string skip = await NativeAgent.OnMain(() =>
+                    FollowTarget() is not { } target ? "teammate_trail_unavailable"
+                        : Reach.CanInteract(Main.LocalPlayer, target.X, target.Y) ? "follow_already_in_range"
+                        : !CanInteractWithRail(Main.LocalPlayer, Int(args, "x"), Int(args, "y")) ? "rail_anchor_out_of_reach"
+                        : null, ct);
+                if (skip != null) return new JsonObject { ["outcome"] = skip };
+            }
             if (changesRoute && !paused && pause != null) { await pause(ct); paused = true; }
             if (needsItem || construction && paused)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead
                     && (Main.LocalPlayer.itemAnimation > 0 || construction && paused && Main.LocalPlayer.itemTime > 0), ct)) await NativeAgent.NextUpdate(ct);
             if (restore == null) restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, ct);
+            return null;
         };
         try
         {
@@ -3183,17 +4045,37 @@ public static partial class AgentTools
             if (notice == null) return null;
             construction = notice["execution"]?["tool"]?.ToString() == "place_at";
             navigating = notice["execution"]?["tool"]?.ToString() == "nav_to";
+            following = navigating && notice["execution"]?["args"] is JsonObject route && Bool(route, "follow_teammate");
             if (NativeAgent.GoalState is JsonObject goal)
                 notice["goal"] = new JsonObject { ["status"] = goal["native"]?["status"]?.DeepClone(),
                     ["objective"] = goal["native"]?["objective"]?.DeepClone(),
                     ["elapsed_seconds"] = goal["host_wall_elapsed_seconds"]?.DeepClone() };
             long started = Stopwatch.GetTimestamp();
             var decision = await reactions.Dispatch(notice, token);
+            if (Text(notice, "kind") == "tick")
+            {
+                reactions.MotionUntil = decision?["motion_until"]?.GetValue<long>() ?? 0;
+                reactions.PendingMotionState = following ? decision?["await_motion_change"]?.ToString() : null;
+            }
             JsonObject review = null;
             if (decision?["agent_review"] is JsonObject request)
-                review = await NativeAgent.OnMain(() => Watches.RequestTacticalReview(Text(request, "key"),
-                    Text(request, "reason"), request["evidence"] as JsonObject, scriptReview: true), token);
-            if (notice["kind"]?.ToString() != "action_failed" && decision?["handled"]?.GetValue<bool>() != true)
+                review = await NativeAgent.OnMain(() =>
+                {
+                    string node = notice["task_node"]?.ToString();
+                    string key = Text(request, "key"), reason = Text(request, "reason");
+                    var evidence = request["evidence"] as JsonObject;
+                    bool blockedGoal = node != null && notice["execution"]?["tool"]?.ToString() == "idle"
+                        && RequiresContinuousGoal && node == Plan.CurrentNodeId
+                        && !Actions.HasPrimaryControl && !ControlSession.PrimaryActive
+                        && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node) is JsonObject step
+                        && (DeferredNode(step) || ExecutionContinuity?["reason"]?.ToString() == "no_executable_action"
+                            && ExecutionContinuity["current_node"]?.ToString() == node
+                            && ExecutionContinuity["before_first_action"]?.GetValue<bool>() == false);
+                    if (node != null && (Text(notice, "kind") == "action_failed" || blockedGoal))
+                        return Watches.RequestActionRepair(key, reason, evidence, node);
+                    return Watches.RequestTacticalReview(key, reason, evidence, scriptReview: true);
+                }, token);
+            if (notice["kind"]?.ToString() is not ("action_failed" or "player_message") && decision?["handled"]?.GetValue<bool>() != true)
             {
                 reactions.Remove(notice["kind"].ToString());
                 await NativeAgent.OnMain(() =>
@@ -3212,6 +4094,7 @@ public static partial class AgentTools
                 ["outcome"] = decision?["outcome"]?.DeepClone(), ["reason"] = decision?["reason"]?.DeepClone(),
                 ["task_node"] = notice["task_node"]?.DeepClone() };
             if (review != null) record["agent_review"] = review;
+            if (decision?["recovery_failure"] is JsonObject failure) record["recovery_failure"] = failure.DeepClone();
             var observer = taskPolicy;
             if (ReferenceEquals(observer?.Reactions, reactions))
             {
@@ -3236,29 +4119,39 @@ public static partial class AgentTools
 
     static async Task<string> ExecuteCore(string name, JsonObject args, CancellationToken token)
     {
-        var before = await NativeAgent.OnMain(() =>
+        Dictionary<string, int> before = null;
+        if (name is "get_state" or "combat_assess" or "nearby_drops" or "jev_judge")
+            DiagLog.Write($"[agent] tool {name} {args}");
+        else before = await NativeAgent.OnMain(() =>
         {
             DiagLog.Write($"[agent] tool {name} {args}");
             if (!ObservationTool(name, args) && name is not ("say" or "ask" or "nav_intent")
                 && (name != "run_script" || !Actions.HasPrimaryControl))
                 NativeAgent.Progress("Starting " + name, "running " + name, visible: false);
-            return name is "get_state" or "say" or "ask" or "wiki_search" or "wiki_page" ? null : Inventory();
+            return name is "say" or "ask" or "wiki_search" or "wiki_page" ? null : Inventory();
         }, token);
         if (name == "get_state") return await State(token, Bool(args, "include_tiles"), Bool(args, "include_watch_history"), args["fields"] as JsonArray);
         if (name == "say")
         {
-            await NativeAgent.OnMain(() => { AgentChat.Say(AgentConversation.VisibleText(Text(args, "text"))); return true; }, token);
-            return "ok";
+            await NativeAgent.OnMain(() =>
+            {
+                AgentChat.Say(AgentConversation.VisibleText(Text(args, "text")), attention: Bool(args, "attention"));
+                return true;
+            }, token);
+            return "{\"ok\":true}";
         }
         if (name == "ask") return new JsonObject { ["player_answer"] = await NativeAgent.Ask(AgentConversation.VisibleText(Text(args, "question")), token) }.ToJsonString();
         if (name is "wiki_search" or "wiki_page") return await ToolFinished(name, await ReadWiki(name, args, token), token);
         JsonObject result;
+        (JsonObject EscapeBefore, bool Started) act = default;
         switch (name)
         {
             case "game_api":
                 return NativeAgent.DescribeApi(args).ToJsonString(ModelJson);
             case "task_policy":
                 return await ToolFinished(name, (await ManageTaskPolicy(args, token)).ToJsonString(), token, args);
+            case "movement_preview":
+                return (await CombatForecast.PreviewMovement(args, token)).ToJsonString(ModelJson);
             case "nearby_drops":
                 return new JsonObject { ["drops"] = await NativeAgent.OnMain(() => NearbyDrops.Read(Int(args, "radius", 25)), token) }.ToJsonString();
             case "combat_assess":
@@ -3277,15 +4170,34 @@ public static partial class AgentTools
                             {
                                 "tick" => JsonValue.Create(Main.GameUpdateCount),
                                 "player" => CombatPlayer(player),
-                                "cover_candidates" => CoverCandidates(player, radius),
+                                "cover_candidates" => CoverCandidates(player),
+                                "rail_boost_targets" => RailBoostTargets(player),
+                                "follow_travel" => FollowTravel(player, radius),
                                 _ => throw new ArgumentException("未知combat_assess字段：" + field)
                             };
                         return observation;
                     }
-                    var scene = CombatAssessment(Int(args, "radius", 25));
-                    if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer);
-                    if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
-                    if (Bool(args, "forecast")) scene["forecast"] = CombatForecast.Poll(args, scene);
+                    int sceneRadius = Int(args, "radius", 25);
+                    var scene = CombatAssessment(sceneRadius);
+                    if (Bool(args, "movement_loadout"))
+                    {
+                        scene["player"]["dead"] = Main.LocalPlayer.dead;
+                        scene["player"]["dash"] = DashState(Main.LocalPlayer);
+                        scene["player"]["equipped"] = new JsonArray(Equipment.Snapshot()
+                            .Where(i => i["unlocked"].GetValue<bool>() && i["type"].GetValue<int>() > 0)
+                            .Select(i => (JsonNode)new JsonObject { ["name"] = i["name"].ToString(), ["type"] = i["type"].GetValue<int>() }).ToArray());
+                    }
+                    if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer, sceneRadius);
+                    if (args["terrain_radius"] != null)
+                    {
+                        scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"), Main.LocalPlayer, Int(args, "terrain_reach_x", 0));
+                        if (CanFollowTeammate) scene["teammate"] = TeammateState();
+                    }
+                    if (Bool(args, "forecast"))
+                    {
+                        scene["forecast"] = CombatForecast.Poll(args, scene);
+                        scene["cover_candidates"] = TerrainInspection.CoverDecisionOptions(CoverCandidates(Main.LocalPlayer), scene);
+                    }
                     return scene;
                 }, token)).ToJsonString();
             case "nav_intent":
@@ -3300,11 +4212,19 @@ public static partial class AgentTools
                 return (Text(args, "operation") switch
                 {
                     "list" => (JsonNode)library.List(),
+                    "weapon_profile" => library.WeaponProfile(args["weapon"]?.ToString() ??
+                        await NativeAgent.OnMain(HeldWeaponKey, token), args),
+                    "combat" when Text(args, "source") is "accessory" or "armor_set" =>
+                        library.BindEquipment(args, await NativeAgent.OnMain(BossSkills.Loadout, token)),
+                    "combat" => library.BindCombat(Text(args, "name"), Int(args, "expected_revision", -1),
+                        Text(args, "observation_id"), Int(args, "cooldown_ticks", -1), Text(args, "usage"), args["travel"]?.GetValue<bool>() == true),
                     "example" => ScriptLibrary.Example(Text(args, "name")),
-                    "get" => library.Get(Text(args, "name")),
-                    "save" => library.Save(Text(args, "name"), Text(args, "code"), Int(args, "expected_revision", -1)),
-                    "patch" => library.Patch(Text(args, "name"), Text(args, "old_text"), args["new_text"]?.GetValue<string>(), Int(args, "expected_revision", -1)),
-                    _ => throw new ArgumentException("operation需要list/get/save/patch/example。")
+                    "get" => args["revision"] == null ? library.Get(Text(args, "name"))
+                        : library.GetRevision(Text(args, "name"), Int(args, "revision", -1)),
+                    "save" => library.Save(Text(args, "name"), Text(args, "code"), Int(args, "expected_revision", -1), usage: args["usage"]?.GetValue<string>()),
+                    "restore" => library.Restore(Text(args, "name"), Int(args, "revision", -1), Int(args, "expected_revision", -1)),
+                    "patch" => library.Patch(Text(args, "name"), Text(args, "old_text"), args["new_text"]?.GetValue<string>(), Int(args, "expected_revision", -1), args["usage"]?.GetValue<string>()),
+                    _ => throw new ArgumentException("operation需要list/get/save/patch/restore/example。")
                 }).ToJsonString();
             case "control":
                 return (await ManageControl(args, token)).ToJsonString();
@@ -3314,7 +4234,7 @@ public static partial class AgentTools
                 return (await NativeAgent.OnMain(() => TerrainInspection.BlockRegion(Int(args, "x", -1), Int(args, "y", -1),
                     Int(args, "width"), Int(args, "height")), token)).ToJsonString();
             case "terrain_map":
-                return (await NativeAgent.OnMain(() => TerrainMap.Read(args), token)).ToJsonString(ModelJson);
+                return (await NativeAgent.OnMain(() => TerrainMap.ReadAsync(args), token).Unwrap()).ToJsonString(ModelJson);
             case "ui_snapshot":
                 return (await AgentUi.Capture(token)).ToJsonString(ModelJson);
             case "ui_click":
@@ -3409,8 +4329,11 @@ public static partial class AgentTools
                 {
                     string node = Text(args, "task_node");
                     if (node == "" || args["program"] != null || args["code"] != null && Text(args, "workflow") == "")
-                        throw new ArgumentException("后台脚本需要task_node；临时代码需要独立workflow。");
-                    if (Actions.RunningScript) throw new InvalidOperationException("后台脚本不能嵌套启动后台脚本。");
+                        return new JsonObject { ["ok"] = false, ["error"] = "invalid_background_request",
+                            ["input_effects"] = false, ["detail"] = "Omit background for a standalone tool, program or script. Only a DAG node can run in the background. Supply its task_node and omit program." }.ToJsonString();
+                    if (Actions.RunningScript)
+                        return new JsonObject { ["ok"] = false, ["error"] = "nested_background_request",
+                            ["input_effects"] = false, ["detail"] = "A running script cannot start a second background script." }.ToJsonString();
                     return (await NativeAgent.OnMain(() =>
                     {
                         Plan.Script(node);
@@ -3461,7 +4384,7 @@ public static partial class AgentTools
                     {
                         var script = Plan.Script(nodeId);
                         if (!temporary && RequiresContinuousGoal && Plan.NeedsPreparation(nodeId, AgentTaskEvidence.Measure))
-                            throw new InvalidOperationException("node_awaiting_preparation: 先补齐节点 script 和 on_failure。");
+                            throw new InvalidOperationException("node_awaiting_preparation: 先补齐节点的执行脚本和验收条件。");
                         if (temporary && Text(args, "workflow") == script["workflow"]?.ToString())
                             throw new ArgumentException("临时恢复workflow须与原节点workflow不同，保留原步骤进度。");
                         if (singleToolObservation) return script;
@@ -3498,12 +4421,21 @@ public static partial class AgentTools
                 if (Text(args, "program") != "")
                 {
                     if (source != "") throw new ArgumentException("code与program不能同时提供。");
+                    if (args["args"] != null && args["args"] is not JsonObject)
+                        throw new ArgumentException("program的args必须为JSON对象。");
                     program = new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Get(Text(args, "program"));
                     if (program["found"]?.GetValue<bool>() != true) throw new ArgumentException("未知program。");
                     if (program["revision"].GetValue<int>() != Int(args, "expected_revision", -1))
                         return new JsonObject { ["error"] = "program_revision_conflict", ["revision"] = program["revision"].DeepClone() }.ToJsonString();
                     source = program["code"].GetValue<string>();
                 }
+                string motionHash = Text(args, "motion_hash");
+                string sourceHash = program == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(source)));
+                if (motionHash.Length > 0 && sourceHash != motionHash)
+                    throw new ArgumentException("Saved movement changed.");
+                bool movementOnly = program?["usage"] != null;
+                JsonObject motion = null;
                 string skillSavePath = Main.SavePath, skillWorld = Main.worldName + ":" + Main.worldID;
                 void RecordSkills(JsonObject report)
                 {
@@ -3511,18 +4443,34 @@ public static partial class AgentTools
                     if (program != null)
                     {
                         var record = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone(),
-                            ["source_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                                System.Text.Encoding.UTF8.GetBytes(program["code"].ToString()))),
+                            ["source_sha256"] = sourceHash,
+                            ["input"] = args["args"]?.DeepClone() ?? new JsonObject(),
                             ["status"] = report["ok"]?.GetValue<bool>() == true ? "returned" : "interrupted",
                             ["elapsed_ms"] = report["elapsed_ms"].DeepClone(), ["tool_calls"] = report["tool_calls"].DeepClone(),
                             ["result"] = new JsonObject { ["error"] = report["error"]?.DeepClone() } };
-                        foreach (string field in new[] { "status", "reason", "error", "outcome" })
-                            if (report["value"] is JsonObject returned && returned[field] is JsonValue v && v.TryGetValue<string>(out string text))
-                                record["result"][field] = text[..Math.Min(text.Length, 192)];
+                        if (motionHash.Length > 0)
+                        {
+                            record["motion_replay"] = true;
+                            record["motion_attempted"] = report["tool_counts"]?["act"] != null;
+                        }
+                        if (report["rail_boost_evidence"] is JsonObject evidence)
+                            record["rail_boost_evidence"] = evidence.DeepClone();
+                        if (report["value"] is JsonObject returned)
+                        {
+                            foreach (string field in new[] { "status", "reason", "error", "outcome" })
+                                if (returned[field] is JsonValue value && value.TryGetValue<string>(out string text))
+                                    record["result"][field] = text[..Math.Min(text.Length, 192)];
+                            foreach (string field in new[] { "ok", "progress", "done" })
+                                if (returned[field] is JsonValue value && value.TryGetValue<bool>(out bool flag))
+                                    record["result"][field] = flag;
+                        }
                         if (report["failure"] is JsonObject failure)
                             record["last_failure"] = new JsonObject { ["tool"] = failure["tool"]?.DeepClone(),
                                 ["error"] = failure["evidence"]?["error"]?.DeepClone(), ["reason"] = failure["evidence"]?["reason"]?.DeepClone(),
                                 ["outcome"] = failure["evidence"]?["outcome"]?.DeepClone() };
+                        if (movementOnly && motion != null && ScriptLibrary.SuccessfulCall(record)
+                            && report["tool_counts"]?["act"]?.GetValue<int>() == 1)
+                            record["motion"] = motion;
                         records.Add(record);
                     }
                     if (records.Count == 0) return;
@@ -3553,6 +4501,11 @@ public static partial class AgentTools
                                 && Text(childArgs, "action") == "verify")
                                 childArgs["id"] = scriptOwner;
                             NativeAgent.ValidateTool(child, childArgs);
+                            if (!ScriptLibrary.MovementOnly(child, childArgs))
+                            {
+                                movementOnly = false;
+                                if (motionHash.Length > 0) throw new ArgumentException("Quick movement only allows movement keys and state reads.");
+                            }
                         },
                         async (child, childArgs, childToken) =>
                         {
@@ -3560,14 +4513,22 @@ public static partial class AgentTools
                             long previousInvocation = scriptInvocation.Value;
                             scriptInvocation.Value = currentInvocation;
                             ActionTasks.NodeContext.Value = scriptOwner;
-                            try { return await ExecuteScriptTool(child, childArgs, token, childToken, localEvents); }
+                            try
+                            {
+                                if (!movementOnly || child != "act")
+                                    return await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
+                                AgentScript.CurrentReactions.Value.MeasuringMotion = true;
+                                string output = await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
+                                motion = ScriptLibrary.MeasuredMotion(JsonNode.Parse(output) as JsonObject, args["args"]);
+                                return output;
+                            }
                             finally { ActionTasks.NodeContext.Value = previousNode; scriptInvocation.Value = previousInvocation; }
                         },
                         async cleanupToken => await NativeAgent.OnMain(() =>
                         {
-                            if (!mayAct || ContactEscapeActive) return true;
-                            if (queuedScript) StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
-                            else Stop();
+                            if (!mayAct || ContactEscapeActive
+                                || !queuedScript && (Actions.HasPrimaryControl || ControlSession.PrimaryActive)) return true;
+                            StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
                             return true;
                         }, cleanupToken), token, workflow,
                         localEvents || singleToolObservation ? null : checkToken => Watches.PendingKnownEmpty
@@ -3579,7 +4540,7 @@ public static partial class AgentTools
                         {
                             scriptReactions = AgentScript.CurrentReactions.Value;
                             NativeAgent.OnMain(() => { Watches.RegisterHandler(handlerReader, kind); return true; }, token).GetAwaiter().GetResult();
-                        });
+                        }, programInput: program == null ? null : args["args"] as JsonObject ?? new JsonObject());
                 }
                 finally
                 {
@@ -3589,6 +4550,7 @@ public static partial class AgentTools
                     await NativeAgent.OnMain(() =>
                     {
                         RestoreScriptBossControl(currentInvocation);
+                        Control.EndAction(ScriptControlScope(currentInvocation));
                         Watches.EndHandlers(handlerReader);
                         return true;
                     }, default);
@@ -3609,6 +4571,26 @@ public static partial class AgentTools
                 if (program != null)
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
+                bool ordinaryPlan = HostedAgentContext.Actor != null && Plan.Incomplete && !NativeAgent.ExplicitGoal;
+                if (ordinaryPlan && string.IsNullOrEmpty(scriptOwner)) scriptOwner = Plan.CurrentNodeId;
+                if (ordinaryPlan && localRecovery == null && !Watches.HasScriptReviews
+                    && result["value"] is JsonObject returned && ScriptProgress.Failed(returned)
+                    && taskPolicy?.Reactions is { } reviewPolicy && reviewPolicy.Has("action_failed"))
+                    await DispatchActionFailure(reviewPolicy, scriptOwner, "run_script",
+                        new JsonObject { ["phase"] = "node_script" }, returned, token, waitForHandler: true);
+                if ((managedNode || ordinaryPlan) && localRecovery == null
+                    && Text(result, "error") is "script_failed" or "script_timeout"
+                    && taskPolicy?.Reactions is { } failurePolicy && failurePolicy.Has("action_failed"))
+                {
+                    var receipt = new JsonObject { ["error"] = result["error"].DeepClone(),
+                        ["detail"] = result["detail"]?.DeepClone(), ["tool_calls"] = result["tool_calls"]?.DeepClone(),
+                        ["input_effects"] = result["input_effects"]?.DeepClone() };
+                    if (result["failure"] is JsonObject childFailure)
+                        receipt["original_failure"] = RecoveryScriptFailure(new JsonObject
+                        { ["tool"] = "run_script", ["result"] = new JsonObject { ["failure"] = childFailure.DeepClone() } });
+                    await DispatchActionFailure(failurePolicy, scriptOwner, "run_script",
+                        new JsonObject { ["phase"] = "node_script" }, receipt, token, waitForHandler: true);
+                }
                 if (result["workflow"]?["blocked_checkpoint"] is JsonValue checkpoint)
                     result["reconciliation"] = new JsonObject { ["workflow"] = Text(args, "workflow"),
                         ["step"] = checkpoint.DeepClone(), ["expected_revision"] = result["workflow"]["revision"].DeepClone(),
@@ -3674,7 +4656,7 @@ public static partial class AgentTools
                             bool ready = plan["ready_steps"].AsArray().Any(id => id?.ToString() == scriptOwner);
                             bool verified = plan["steps"].AsArray().Any(step => Text(step.AsObject(), "id") == scriptOwner
                                 && Text(step.AsObject(), "status") == "completed")
-                                || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure), "verified");
+                                || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure, preparingHandoff: chooseSuccessor && !review), "verified");
                             if (verifyQueuedYield) result["verified_yield"] = verified;
                             if (chooseSuccessor && !Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
                             {
@@ -3713,6 +4695,20 @@ public static partial class AgentTools
                                 ["task_node"] = result["task_node"]?.DeepClone(), ["handoff"] = handoff.DeepClone() });
                         return handoff;
                     }, token);
+                    if (managedNode && transientWorkflow && localRecovery == null
+                        && Text(result["handoff"].AsObject(), "status") == "verify_and_continue"
+                        && FinishedActionNeedsContinuation(result) && taskPolicy?.Reactions is { } handoffPolicy
+                        && handoffPolicy.Has("action_failed") && await NativeAgent.OnMain(() =>
+                            Plan.Snapshot()["ready_steps"].AsArray().Any(step => step?.ToString() == scriptOwner)
+                            && !Watches.HasScriptReviews, token))
+                    {
+                        await DispatchActionFailure(handoffPolicy, scriptOwner, "run_script",
+                            new JsonObject { ["phase"] = "node_handoff", ["position"] = result["value"]?["state"]?["pos"]?.DeepClone(),
+                                ["tool_counts"] = result["tool_counts"]?.DeepClone() },
+                            new JsonObject { ["error"] = "unverified_node_without_successor",
+                                ["detail"] = "The last action succeeded. This goal node is still unfinished and has no successor running." },
+                            token, waitForHandler: true);
+                    }
                 }
                 break;
             case "watch":
@@ -3788,10 +4784,21 @@ public static partial class AgentTools
             case "follow_teammate":
                 if (Actions.RunningScript)
                     return "{\"error\":\"background_action_already_owned\"}";
-                if (!await NativeAgent.OnMain(() => HostedBot.IsActor && trailPlayer != Main.LocalPlayer
-                    && Main.netMode == NetmodeID.SinglePlayer, token))
-                    return "{\"error\":\"follow_requires_local_hosted_bot\"}";
-                return Actions.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, token).ToJsonString();
+                if (!await NativeAgent.OnMain(() => CanFollowTeammate, token))
+                    return Main.netMode == NetmodeID.MultiplayerClient
+                        ? "{\"error\":\"bound_teammate_unavailable\"}" : "{\"error\":\"follow_requires_local_hosted_bot\"}";
+                var meeting = Text(args, "mode");
+                if (meeting is "teleport" or "teleport_and_follow")
+                {
+                    if (!await NativeAgent.OnMain(() => !PvpDuel.Active && !Manual.On && !Actions.HasPrimaryControl
+                        && !ControlSession.Active && !RecedingNav.Active && JoinTeammate(), token))
+                        return "{\"error\":\"teammate_teleport_unavailable\"}";
+                    if (meeting == "teleport") return "{\"arrived\":true}";
+                }
+                else if (!string.IsNullOrEmpty(meeting) && meeting is not ("follow" or "assist_mining"))
+                    return "{\"error\":\"invalid_follow_mode\"}";
+                return Actions.Start("nav_to", new JsonObject { ["persistent_follow"] = true,
+                    ["assist_mining"] = meeting == "assist_mining" }, token).ToJsonString();
             case "action_start":
                 if (Actions.RunningScript)
                     throw new InvalidOperationException("排队节点脚本已持有后台动作句柄；脚本内直接tool('nav_to',args)等顺序执行，不再嵌套action_start。");
@@ -3802,7 +4809,9 @@ public static partial class AgentTools
                 result = Actions.Start(actionTool, actionArgs, token);
                 return result.ToJsonString();
             case "action_query":
-                result = await Actions.Query(Text(args, "handle"), Int(args, "wait_ms", 0), token);
+                var reviewWatch = Watches;
+                result = await Actions.Query(Text(args, "handle"), Int(args, "wait_ms", 0), token,
+                    AgentScript.CurrentReactions.Value == null ? () => reviewWatch.HasScriptReviews : null);
                 await NativeAgent.OnMain(() => { Watches.AcknowledgeCompletion(result); return true; }, token);
                 return result.ToJsonString();
             case "action_control":
@@ -3879,11 +4888,17 @@ public static partial class AgentTools
                         if (RequiresContinuousGoal)
                         {
                             foreach (var added in (args["add_nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-                                ValidateGoalActionNode(added);
+                                if (added["depends_on"] is not JsonArray { Count: > 0 })
+                                    ValidateGoalActionNode(added);
                             var existing = Plan.Snapshot()["steps"].AsArray();
                             foreach (var change in (args["nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
-                                .Where(n => n["script"] != null || n["on_failure"] != null))
-                                ValidateGoalActionNode(change, existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id")));
+                                .Where(n => n["script"] != null || n["on_failure"] != null || n["depends_on"] != null))
+                            {
+                                var prior = existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id"));
+                                var prerequisites = change["depends_on"] ?? prior?["depends_on"];
+                                if (prerequisites is not JsonArray { Count: > 0 } || prior == null || !Bool(prior, "preparation_only"))
+                                    ValidateGoalActionNode(change, prior);
+                            }
                         }
                         Plan.Revise(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
                         return Plan.Summary();
@@ -3907,7 +4922,9 @@ public static partial class AgentTools
                     || (long)sourceArea.Y + sourceArea.Height > Main.maxTilesY)) throw new ArgumentException("source_area超出世界边界。");
                 Gather.Validate(targets, sourceArea);
                 bool passingPickup = AgentScript.CurrentReactions.Value is { Kind: "tick", ExecutionTool: "nav_to" };
-                var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"), passingPickup);
+                bool approachEnemies = args["approach_observed_enemies"]?.GetValue<bool>() ?? targets.Any(target => target.Npcs.Length > 0);
+                var gatherWorld = new GameGather(targets, sourceArea, approachEnemies, passingPickup,
+                    Int(args, "crystal_route_count", 0), Bool(args, "natural_crystal_routes"));
                 if (name == "gather_observe")
                 {
                     result = await gatherWorld.Observe(token, reactive: false);
@@ -3928,12 +4945,15 @@ public static partial class AgentTools
             case "collect_treasure":
                 int targetChestX = Int(args, "x"), targetChestY = Int(args, "y");
                 bool passingChest = Bool(args, "passing");
+                result = await NativeAgent.OnMain(() => AgentTaskEvidence.PriorCollection(targetChestX, targetChestY), token);
+                if (result != null) break;
                 if (passingChest && !await NativeAgent.OnMain(() => PassingChestEligible(
                     Main.chest.FirstOrDefault(chest => chest != null && chest.x == targetChestX && chest.y == targetChestY)), token))
                     return "{\"error\":\"chest_not_available_for_detour\"}";
                 await NativeAgent.OnMain(() => { ControlSession.BindChestTarget(targetChestX, targetChestY); return true; }, token);
                 result = await NavigateTreasure(new JsonObject { ["x"] = targetChestX, ["y"] = targetChestY, ["reach"] = true,
-                    ["avoid_pressure_plates"] = passingChest }, token, local: passingChest);
+                    ["avoid_pressure_plates"] = passingChest }, token, local: passingChest,
+                    excavation: !passingChest && Bool(args, "allow_excavation"));
                 if (result["done"]?.GetValue<bool>() != true) break;
                 var chestBefore = await NativeAgent.OnMain(() => AgentTaskEvidence.ObserveChest(targetChestX, targetChestY), token);
                 bool inventoryWasOpen = await NativeAgent.OnMain(() => Main.playerInventory, token);
@@ -4036,19 +5056,30 @@ public static partial class AgentTools
                 break;
             case "inventory_swap":
             case "open_item":
+            case "inventory_give":
             case "inventory_drop":
             case "inventory_trash":
                 var idleClock = Stopwatch.StartNew();
                 while (idleClock.Elapsed.TotalSeconds < 2 && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead
                     || Main.LocalPlayer.itemAnimation == 0 && Main.LocalPlayer.itemTime == 0, token))
                     await NativeAgent.NextUpdate(token);
+                NativeAgent.GiftFlight flight = null;
                 result = await NativeAgent.OnMain(() => name switch
                 {
                     "open_item" => PvpInventory.Open(args),
+                    "inventory_give" => PvpInventory.Give(args, out flight),
                     "inventory_drop" => PvpInventory.Drop(args),
                     "inventory_trash" => PvpInventory.Trash(args),
                     _ => PvpInventory.Swap(args)
                 }, token);
+                if (flight != null)
+                {
+                    while (!await NativeAgent.OnNextUpdate(flight.Finished, token))
+                        await NativeAgent.NextUpdate(token, worldFrame: true);
+                    result["delivered"] = flight.Received;
+                    result["ok"] = flight.Received == flight.Count;
+                    if (flight.Received != flight.Count) result["error"] = "pickup_unconfirmed";
+                }
                 break;
             case "equipment_list":
                 return (await NativeAgent.OnMain(Equipment.Snapshot, token)).ToJsonString();
@@ -4084,7 +5115,8 @@ public static partial class AgentTools
             case "mod_input_list":
                 return (await NativeAgent.OnMain(() => ModInputSystem.List(Text(args, "mod"), Int(args, "offset")), token)).ToJsonString();
             case "mod_input":
-                result = await ModInputSystem.Press(Text(args, "key"), Int(args, "frames", 1), token);
+                result = await ModInputSystem.Press(Text(args, "key"), Int(args, "frames", 1), token,
+                    args["when"], args["release_when"], Int(args, "wait_frames", 120));
                 break;
             case "craft_recipes":
                 return (await NativeAgent.OnMain(() => CraftAtCursor(args, execute: false), token)).ToJsonString();
@@ -4216,9 +5248,14 @@ public static partial class AgentTools
                 long combatScript = scriptInvocation.Value;
                 result = await NativeAgent.OnMain(() =>
                 {
+                    if (BotState.PreserveSelfDefense && (args["auto_dodge"]?.GetValue<bool>() == false
+                        || args["auto_attack"]?.GetValue<bool>() == false || args["boss_control"]?.GetValue<bool>() == false))
+                        return new JsonObject { ["error"] = "waiting_requires_self_defense" };
                     double? reserve = args["movement_reserve_scale"]?.GetValue<double>();
                     if (reserve is double scale && (!double.IsFinite(scale) || scale < .05 || scale > 1))
                         return new JsonObject { ["error"] = "movement_reserve_scale_needs_0_05_to_1" };
+                    string tactics = args["boss_tactics"]?.GetValue<string>()?.Trim();
+                    if (tactics?.Length > 1200) return new JsonObject { ["error"] = "boss_tactics_exceeds_1200_characters" };
                     if (args["weapon_type"] != null || args["ammo_fallback_type"] != null)
                     {
                         var player = Main.LocalPlayer;
@@ -4260,6 +5297,8 @@ public static partial class AgentTools
                         bossBefore ??= (Combat.Enabled, Dodge.Enabled, Dodge.MovementReserveScale);
                         Dodge.MovementReserveScale = (float)requestedReserve;
                     }
+                    if (tactics != null)
+                        bossTactics = tactics.Length == 0 ? null : (Main.LocalPlayer.whoAmI, weaponNode, tactics);
                     if (args["auto_dodge"] != null) AgentPermissions.Dodge = Bool(args, "auto_dodge");
                     if (args["auto_attack"] != null) AgentPermissions.Attack = Bool(args, "auto_attack");
                     if (!AgentPermissions.Attack) { Combat.Stop(); FightCoordinator.Stop(); PlayerCombat.Stop(); }
@@ -4317,28 +5356,56 @@ public static partial class AgentTools
             case "nav_to":
                 if (Bool(args, "persistent_follow"))
                     return (await FollowTeammate(token)).ToJsonString(ModelJson);
-                result = await Navigate(args, token);
+                if (Text(args, "mode") == "stand" && !Bool(args, "open_only") && args["collect_target"] is JsonObject resource)
+                {
+                    int tx = Int(resource, "x", -1), ty = Int(resource, "y", -1), type = Int(resource, "type", -1);
+                    JsonObject Ready()
+                    {
+                        var p = Main.LocalPlayer;
+                        if (p.dead || p.suffocating || !WorldGen.InWorld(tx, ty)) return null;
+                        var tile = Main.tile[tx, ty];
+                        return tile.HasUnactuatedTile && tile.TileType == type
+                            && CanCollect(p, tx, ty, MiningTool(p))
+                            ? new JsonObject { ["condition_met"] = true, ["outcome"] = "collect_target_in_reach" } : null;
+                    }
+                    result = await NativeAgent.OnMain(Ready, token) ?? await Navigate(args, token, interruption: Ready);
+                    break;
+                }
+                result = Bool(args, "open_only") ? await NavigateOpenDescent(args, token)
+                    : await Navigate(args, token, useTaskArrival: true);
                 break;
             case "mine_vein":
                 result = await MineVein(args, token);
                 break;
             case "chop_wood":
                 int wantedWood = Int(args, "count");
-                if (wantedWood < 1 || wantedWood > 9999) return "{\"error\":\"count 必须在 1 到 9999 之间。\"}";
-                var harvestBackend = await NativeAgent.OnMain(DecisionBackend.Select, token);
-                if (string.IsNullOrWhiteSpace(harvestBackend.Key))
-                    return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = harvestBackend.Provider }.ToJsonString();
-                await NativeAgent.OnMain(() => { StateSpacePlanner.PreserveTerrain = true; return true; }, token);
-                try
+                int wantedTrees = Int(args, "trees");
+                if (args.ContainsKey("trees"))
                 {
+                    if (wantedTrees is < 1 or > 16) return "{\"error\":\"trees must be between 1 and 16\"}";
+                    wantedWood = 0;
+                }
+                else if (wantedWood < 1 || wantedWood > 9999) return "{\"error\":\"count 必须在 1 到 9999 之间。\"}";
+                string constraints = Text(args, "constraints");
+                Func<JsonObject, CancellationToken, Task<string>> chooseTree = null;
+                if (!string.IsNullOrWhiteSpace(constraints))
+                {
+                    var harvestBackend = await NativeAgent.OnMain(DecisionBackend.Select, token);
+                    if (string.IsNullOrWhiteSpace(harvestBackend.Key))
+                        return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = harvestBackend.Provider }.ToJsonString();
                     var decision = new WoodHarvestDecision(HarvestHttp, harvestBackend);
-                    result = await WoodHarvest.Run(wantedWood, Text(args, "constraints"), new GameWoodHarvest(), async (scene, ct) =>
+                    chooseTree = async (scene, ct) =>
                     {
                         var clock = Stopwatch.StartNew();
                         string choice = await decision.Choose(scene, ct);
                         await NativeAgent.OnMain(() => { DiagLog.Write($"[harvest] jev choice={choice} ms={clock.ElapsedMilliseconds} scene={scene}"); return true; }, ct);
                         return choice;
-                    }, token);
+                    };
+                }
+                await NativeAgent.OnMain(() => { StateSpacePlanner.PreserveTerrain = true; return true; }, token);
+                try
+                {
+                    result = await WoodHarvest.Run(wantedWood, constraints, new GameWoodHarvest(), chooseTree, token, wantedTrees);
                 }
                 finally
                 {
@@ -4346,8 +5413,14 @@ public static partial class AgentTools
                 }
                 break;
             case "mine":
-                result = await CollectTarget(Int(args, "target_x"), Int(args, "target_y"), token);
+                bool tunnel = args["dir"] != null;
+                result = await CollectTarget(Int(args, "target_x"), Int(args, "target_y"), token, nonSolidOnly: tunnel);
                 if (result != null) break;
+                if (!tunnel)
+                {
+                    result = new JsonObject { ["outcome"] = "target_gone", ["mined"] = 0 };
+                    break;
+                }
                 result = await Call("/mine", new JsonObject { ["dir"] = Text(args, "dir"),
                     ["target_wx"] = Int(args, "target_x"), ["target_wy"] = Int(args, "target_y") }, token);
                 if (!Rejected(result)) result = await Wait("/mine_status", "running", "/mine_stop", 120, token,
@@ -4378,6 +5451,9 @@ public static partial class AgentTools
                     int slot = Int(args, "slot", -1);
                     if (slot < 0 || slot >= player.inventory.Length) return null;
                     var item = player.inventory[slot];
+                    if (item.IsAir || args["expected_type"] != null && Int(args, "expected_type") != item.type)
+                        return new JsonObject { ["error"] = item.IsAir ? "empty_slot" : "stale_inventory",
+                            ["slot"] = slot, ["actual_type"] = item.type, ["verified"] = false };
                     return new JsonObject { ["type"] = item.type, ["consumable"] = item.consumable, ["heal_life"] = item.healLife,
                         ["started_tick"] = (ulong)Main.GameUpdateCount,
                         ["hammer"] = item.hammer > 0 && item.pick == 0,
@@ -4387,6 +5463,7 @@ public static partial class AgentTools
                         ["collect_tool"] = item.pick > 0 || item.axe > 0 || item.hammer > 0,
                         ["count"] = player.inventory.Where(i => i.type == item.type).Sum(i => i.stack) };
                 }, token);
+                if (usedItem?["error"] != null) { result = usedItem; break; }
                 if (!AllowTaskRecall && usedItem?["type"]?.GetValue<int>() is int usedType && IsRecallItem(usedType))
                     return "{\"error\":\"recall_forbidden_by_task\"}";
                 if (shapeHalf && (usedItem?["hammer"]?.GetValue<bool>() != true
@@ -4437,7 +5514,12 @@ public static partial class AgentTools
                         await NativeAgent.OnMain(() =>
                         {
                             var player = Main.LocalPlayer;
-                            int remaining = player.inventory.Where(i => i.type == usedItem["type"].GetValue<int>()).Sum(i => i.stack);
+                            int itemType = usedItem["type"].GetValue<int>();
+                            int remaining = player.inventory.Where(i => i.type == itemType).Sum(i => i.stack);
+                            int nextSlot = Array.FindIndex(player.inventory, 0, Math.Min(50, player.inventory.Length),
+                                i => !i.IsAir && i.type == itemType);
+                            receipt["item_type"] = itemType;
+                            if (nextSlot >= 0) receipt["next_slot"] = nextSlot;
                             int consumed = usedItem["count"].GetValue<int>() - remaining;
                             receipt["consumed"] = Math.Max(0, consumed); receipt["verified"] = consumed > 0;
                             if (consumed > 0) receipt["outcome"] = "consumed";
@@ -4605,8 +5687,15 @@ public static partial class AgentTools
                     int chest = Main.LocalPlayer.chest;
                     if (args["expected_container"] != null && Int(args, "expected_container") != chest)
                         return new JsonObject { ["error"] = "container_changed", ["container"] = chest };
+                    var before = Main.netMode == NetmodeID.SinglePlayer && chest >= 0 && chest < Main.chest.Length
+                        && Main.chest[chest] is { } source ? AgentTaskEvidence.ObserveChest(source.x, source.y) : null;
+                    var revision = AgentTaskEvidence.ChestRevision;
                     var loot = HttpServerSystem.LootOpenChest();
-                    if (chest >= 0 && Int(loot, "transferred_items") > 0) AgentTaskEvidence.NoteChestTransfer();
+                    if (chest >= 0 && Int(loot, "transferred_items") > 0)
+                    {
+                        loot["new_chest_loot_verified"] = AgentTaskEvidence.VerifyChest(before);
+                        if (revision == AgentTaskEvidence.ChestRevision) AgentTaskEvidence.NoteChestTransfer();
+                    }
                     return loot;
                 }, token);
                 break;
@@ -4627,8 +5716,10 @@ public static partial class AgentTools
                     if (type < 1 || type >= Terraria.ModLoader.ItemLoader.ItemCount)
                         return new JsonObject { ["error"] = "invalid_craft_item" };
                     int crafted = CraftCoordinator.Craft(type, amount);
+                    BotSettings.For(Main.LocalPlayer).RememberCraft(type, crafted);
                     if (crafted > 0) WorldFramesRequired = Math.Max(WorldFramesRequired, 2);
                     return new JsonObject { ["ok"] = crafted >= amount, ["crafted"] = crafted, ["wanted"] = amount,
+                        ["item_type"] = type, ["name"] = Terraria.Lang.GetItemNameValue(type),
                         ["cursor_remainder"] = CraftCoordinator.LastOverflow, ["stop"] = CraftCoordinator.LastStop,
                         ["error"] = crafted >= amount ? null : crafted > 0 ? "partial" : CraftCoordinator.LastStop };
                 }, token);
@@ -4645,6 +5736,7 @@ public static partial class AgentTools
                 bool cursorInput = args["expected_cursor"] is JsonObject;
                 if (cursorInput && (args["steps"] is not JsonArray { Count: 1 } cursorSteps || cursorSteps[0] is not JsonObject cursorStep
                     || !Bool(cursorStep, "use") || Int(cursorStep["until"] as JsonObject ?? new JsonObject(), "frames") != 1
+                    || cursorStep["when"] != null
                     || cursorStep["slot"] != null || cursorStep["at"] == null && cursorStep["rel"] == null
                     || args["repeat"] != null || args["combat_candidate"] != null))
                     return "{\"error\":\"cursor_use_needs_one_aimed_frame\"}";
@@ -4653,6 +5745,7 @@ public static partial class AgentTools
                 if (!cursorInput && args["steps"] is JsonArray { Count: 1 } directSteps && directSteps[0] is JsonObject direct
                     && direct["at"] is JsonArray { Count: 2 } tileOffset && Bool(direct, "use")
                     && direct["until"]?["frames"] is JsonValue && direct["rel"] == null
+                    && direct["when"] == null
                     && (direct["keys"] is null or JsonArray { Count: 0 }) && args["repeat"] == null)
                 {
                     result = await NativeAgent.OnMain(() =>
@@ -4673,6 +5766,7 @@ public static partial class AgentTools
                 }
                 JsonObject observation = null;
                 bool observe = Bool(args, "observe");
+                bool boundActReplay = false;
                 if (observe)
                 {
                     if (BeginActObservation == null || EndActObservation == null)
@@ -4692,12 +5786,84 @@ public static partial class AgentTools
                         return true;
                     }, token))
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
-                    result = await Call("/act", args, token);
-                    if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
+                    bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
+                    var expectedLeader = AgentScript.CurrentReactions.Value?.MotionLeader;
+                    var pursuitDecisions = expectedLeader == null ? null : DecisionChannels;
+                    JsonObject movementTerrain = null;
+                    JsonObject movementLeader = null;
+                    Microsoft.Xna.Framework.Vector2 movementStart = default;
+                    Microsoft.Xna.Framework.Vector2 movementVelocity = default;
+                    JsonObject DispatchAct()
+                    {
+                        var escape = LastContactEscape;
+                        if (pursuitDecisions != null && FollowingHuman && pursuitDecisions.ChoiceRevised("follow_motion", "movement"))
+                        {
+                            DiagLog.Write("[follow-launch-changed] newer movement choice");
+                            return new JsonObject { ["outcome"] = "input_yielded_to_primary", ["reason"] = "movement_choice_revised" };
+                        }
+                        if (expectedLeader != null && FollowingHuman && FollowLaunchChanged(expectedLeader, Main.LocalPlayer, trailPlayer, trailRevision))
+                        {
+                            DiagLog.Write($"[follow-launch-changed] expected_input={expectedLeader["input_x"]} leader_velocity={trailPlayer?.velocity}");
+                            return new JsonObject { ["outcome"] = "input_yielded_to_primary", ["reason"] = "leader_changed" };
+                        }
+                        if (measureMotion)
+                        {
+                            movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
+                            movementVelocity = new(Main.LocalPlayer.velocity.X, Main.LocalPlayer.velocity.Y);
+                            movementTerrain = TerrainInspection.Read(8);
+                            if (FollowingHuman && trailPlayer is { active: true, dead: false } leader)
+                                movementLeader = new JsonObject
+                                {
+                                    ["tick"] = Main.GameUpdateCount,
+                                    ["dx"] = leader.Center.X - Main.LocalPlayer.Center.X,
+                                    ["vx"] = leader.velocity.X,
+                                    ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0)
+                                };
+                        }
+                        var started = CallOnMain("/act", args, token);
+                        act = (escape, !Rejected(started));
+                        if (act.Item2) boundActReplay = CombatForecast.BindActReplay(args);
+                        return started;
+                    }
+                    result = await NativeAgent.OnMain(DispatchAct, token);
+                    if (result["error"]?.ToString() == "combat_candidate_changed"
+                        && result["reason"]?.ToString().StartsWith("state_changed:", StringComparison.Ordinal) == true
+                        && args["combat_candidate"]?["decision_forecast_id"] is JsonValue original)
+                    {
+                        DiagLog.Write($"[combat_dispatch_refresh] reason={result["reason"]} decision={original}");
+                        var retry = args.DeepClone().AsObject();
+                        retry["combat_candidate"]["forecast_id"] = original.DeepClone();
+                        var refreshed = await CombatForecast.Refresh(retry, () => CombatAssessment(25), token);
+                        if (Rejected(refreshed)) result = refreshed;
+                        else
+                        {
+                            args = refreshed;
+                            result = await NativeAgent.OnMain(DispatchAct, token);
+                        }
+                    }
+                    if (!Rejected(result) && Text(result, "outcome") != "input_yielded_to_primary")
+                        result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
+                    if (measureMotion && Text(result, "outcome") is "done" or "timeout" or "follow_interrupted" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
+                    {
+                        result["entry_terrain"] = new JsonObject
+                        {
+                            ["origin"] = movementTerrain["origin"].DeepClone(),
+                            ["player_bounds"] = movementTerrain["player_bounds"].DeepClone(),
+                            ["rows"] = movementTerrain["rows"].DeepClone()
+                        };
+                        result["motion_delta"] = new JsonObject
+                        {
+                            ["leader_at_launch"] = movementLeader,
+                            ["entry_velocity"] = new JsonArray(movementVelocity.X, movementVelocity.Y),
+                            ["dx"] = end[0].GetValue<double>() - Math.Round(movementStart.X, 2),
+                            ["dy"] = end[1].GetValue<double>() - Math.Round(movementStart.Y, 2)
+                        };
+                    }
                 }
                 finally
                 {
+                    if (boundActReplay) await NativeAgent.OnMain(() => { CombatForecast.ClearActReplay(); return true; }, default);
                     if (cursorInput)
                         await NativeAgent.OnMain(() => { cursorWorldItem = null; return true; }, default);
                     if (observe) observation = await NativeAgent.OnMain(EndActObservation, default);
@@ -4737,7 +5903,7 @@ public static partial class AgentTools
             case "combat_start":
             case "duel_player":
                 int duelTarget = Int(args, "player_id", -1);
-                int duelSeconds = Math.Clamp((int)Math.Ceiling(args["seconds"]?.GetValue<double>() ?? 30), 1, 120);
+                int? duelSeconds = args["seconds"] is JsonNode duration ? (int)Math.Ceiling(duration.GetValue<double>()) : null;
                 result = await NativeAgent.OnMain(() =>
                 {
                     int weaponSlot = Int(args, "slot", Main.LocalPlayer.selectedItem);
@@ -4781,7 +5947,7 @@ public static partial class AgentTools
                 break;
             default: throw new InvalidOperationException($"未知工具: {name}");
         }
-        string output = await Result(result, before, token);
+        string output = await Result(result, before, token, act);
         return await ToolFinished(name, output, token);
     }
 
@@ -4937,11 +6103,37 @@ public static partial class AgentTools
         }, token);
     }
 
+    internal static int BestMiningSlot(int x, int y)
+    {
+        var player = Main.LocalPlayer;
+        int type = Main.tile[x, y].TileType;
+        bool axe = Main.tileAxe[type], hammer = Main.tileHammer[type];
+        int best = -1;
+        (bool Workable, bool Reached, int Range, int Speed, int Power) rank = default;
+        for (int i = 0; i < 50; i++)
+        {
+            var item = player.inventory[i];
+            if (item == null || item.IsAir) continue;
+            int power = axe ? item.axe : hammer ? item.hammer : item.pick;
+            if (power <= 0) continue;
+            int interval = Terraria.ModLoader.CombinedHooks.TotalUseTime(item.useTime, player, item);
+            int frames = axe || hammer
+                ? ((100 + power - 1) / power) * interval
+                : DigTable.NominalMineFrames(x, y, power, interval);
+            bool reached = Reach.CanMine(player, x, y, item);
+            var candidate = (frames < DigTable.Unmineable, reached, reached ? 0 : item.tileBoost, -frames, power);
+            if (best >= 0 && candidate.CompareTo(rank) <= 0) continue;
+            rank = candidate;
+            best = i;
+        }
+        return best;
+    }
+
     internal static Task<JsonObject> CollectTarget(int x, int y, CancellationToken token, bool nonSolidOnly = true, int requestedSlot = -1,
-        Func<JsonObject> completion = null) => CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: null);
+        Func<JsonObject> completion = null, bool localOnly = false) => CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: null, localOnly);
 
     static async Task<JsonObject> CollectTargetAttempt(int x, int y, CancellationToken token, bool nonSolidOnly, int requestedSlot,
-        Func<JsonObject> completion, (int Type, int FrameX, int FrameY)? expected)
+        Func<JsonObject> completion, (int Type, int FrameX, int FrameY)? expected, bool localOnly = false)
     {
         (int Type, int FrameX, int FrameY) Identity() =>
             (Main.tile[x, y].TileType, Main.tile[x, y].TileFrameX, Main.tile[x, y].TileFrameY);
@@ -4951,27 +6143,9 @@ public static partial class AgentTools
         bool InMiningRange(int slot)
         {
             var player = Main.LocalPlayer;
-            int previous = player.selectedItem;
-            try { player.selectedItem = slot; return Reach.CanMine(player, x, y); }
-            finally { player.selectedItem = previous; }
+            return Reach.CanMine(player, x, y, player.inventory[slot]);
         }
-        int CollectSlot(int tileType)
-        {
-            if (requestedSlot >= 0) return requestedSlot;
-            var items = Main.LocalPlayer.inventory;
-            bool axe = Main.tileAxe[tileType], hammer = Main.tileHammer[tileType];
-            int bestSlot = -1, bestPower = 0;
-            for (int i = 0; i < 50; i++)
-            {
-                var item = items[i];
-                if (item.IsAir) continue;
-                int power = axe ? item.axe : hammer ? item.hammer : item.pick;
-                if (power <= bestPower) continue;
-                bestSlot = i;
-                bestPower = power;
-            }
-            return bestSlot;
-        }
+        int CollectSlot() => requestedSlot >= 0 ? requestedSlot : BestMiningSlot(x, y);
         var target = await NativeAgent.OnMain(() =>
         {
             if (!WorldGen.InWorld(x, y)) return null;
@@ -4980,22 +6154,26 @@ public static partial class AgentTools
             if (!tile.HasUnactuatedTile || nonSolidOnly && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) return null;
             original = Identity();
             int Power(Item item) => Main.tileAxe[tile.TileType] ? item.axe : Main.tileHammer[tile.TileType] ? item.hammer : item.pick;
-            int slot = CollectSlot(tile.TileType);
+            int slot = CollectSlot();
             return new JsonObject { ["slot"] = slot, ["in_reach"] = slot >= 0 && InMiningRange(slot),
+                ["tool_boost"] = slot >= 0 ? Main.LocalPlayer.inventory[slot].tileBoost : 0,
                 ["solid"] = Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType],
                 ["accepted_traps"] = tile.TileType == Terraria.ID.TileID.PressurePlates && slot >= 0
                     && Power(Main.LocalPlayer.inventory[slot]) > 0 ? new JsonArray(new JsonObject {
                         ["x"] = x, ["y"] = y, ["type"] = (int)tile.TileType,
                         ["frame_x"] = (int)tile.TileFrameX, ["frame_y"] = (int)tile.TileFrameY }) : null };
         }, token);
+        if (AgentScript.CurrentReactions.Value?.OnRouteOnly == true && (target == null || !Bool(target, "in_reach")))
+            return new JsonObject { ["outcome"] = "detour_yielded" };
         if (target == null) return null;
         int collectSlot = Int(target, "slot", -1);
         if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
         if (!Bool(target, "in_reach"))
         {
+            if (localOnly) return new JsonObject { ["outcome"] = "out_of_reach" };
             bool CanReachCurrentTool()
             {
-                int slot = CollectSlot(Main.tile[x, y].TileType);
+                int slot = CollectSlot();
                 return slot >= 0 && InMiningRange(slot);
             }
             JsonObject ReadyToCollect() => completion?.Invoke()
@@ -5008,7 +6186,8 @@ public static partial class AgentTools
             Task<JsonObject> ReachTarget(string mode) => Bool(target, "solid") && expected == null
                 ? Navigate(Approach(mode), token, interruption: ReadyToCollect)
                 : NavigateTreasure(Approach(mode), token, ReadyToCollect);
-            var approach = await ReachTarget(expected != null ? "use" : Bool(target, "solid") ? "mine" : "interact");
+            var approach = await ReachTarget(expected != null || Int(target, "tool_boost") != 0
+                ? "use" : Bool(target, "solid") ? "mine" : "interact");
             var completed = completion == null ? null : await NativeAgent.OnMain(completion, token);
             if (completed != null) return completed;
             if (!Arrived(approach))
@@ -5030,18 +6209,20 @@ public static partial class AgentTools
         }
         var result = await NativeAgent.OnMain(() =>
         {
+            if (localOnly && completion?.Invoke() is { } changed) return changed;
             if (expected is { } prior && !CanReacquire(prior)) return new JsonObject { ["error"] = "collection_target_changed" };
-            collectSlot = CollectSlot(Main.tile[x, y].TileType);
+            collectSlot = CollectSlot();
             if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
             return CallOnMain("/item_use", new JsonObject { ["target_wx"] = x, ["target_wy"] = y,
                 ["slot"] = collectSlot, ["strict"] = true }, token);
         }, token);
+        if (localOnly && result["outcome"] != null) return result;
         if (!Rejected(result)) result = await Wait("/item_use_status", "active", "/item_use_stop", 15, token,
             navigationProgress: completion == null ? null : _ => NativeAgent.OnMain(completion, token),
             reactionContext: new JsonObject { ["tool"] = "use_item", ["args"] = new JsonObject {
                 ["slot"] = collectSlot, ["x"] = x, ["y"] = y, ["strict"] = true } });
         result["mode_adjustment"] = "target_use_collect_tool";
-        if (expected == null && Text(result, "reason") == "out_of_reach")
+        if (!localOnly && expected == null && Text(result, "reason") == "out_of_reach")
         {
             var retried = await CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: original);
             if (retried != null)
@@ -5053,25 +6234,38 @@ public static partial class AgentTools
         return result;
     }
 
-    static Task<JsonObject> QueryDescent(string path, JsonObject args, CancellationToken token) => Task.Run(() =>
+    static async Task<JsonObject> QueryDescent(string path, JsonObject args, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var response = HttpServerSystem.Dispatch(path, args.ToJsonString(ModelJson));
-        var result = JsonNode.Parse(response.Body).AsObject();
-        if (response.Status >= 400 && result["error"] == null) result["error"] = $"status {response.Status}";
-        return result;
-    }, token);
+        var tool = await NativeAgent.OnMain(() => MazeWand.ReadMiningTool(), token);
+        var query = args.DeepClone().AsObject();
+        query["pick_power"] = tool.power;
+        query["pick_swing_frames"] = tool.swingFrames;
+        return await Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            var response = HttpServerSystem.Dispatch(path, query.ToJsonString(ModelJson));
+            var result = JsonNode.Parse(response.Body).AsObject();
+            if (response.Status >= 400 && result["error"] == null) result["error"] = $"status {response.Status}";
+            return result;
+        }, token);
+    }
 
     static async Task<JsonObject> EarlyDescent(JsonObject args, CancellationToken token)
     {
+        if (Bool(args, "local_only")) return await LocalDescent(Bool(args, "survey_alternatives"), token);
         string biome = Text(args, "biome");
         string[] candidates = biome == "" ? new[] { "forest", "snow", "jungle" } : new[] { biome };
         if (candidates.Any(name => name is not ("forest" or "snow" or "jungle")))
             return new JsonObject { ["error"] = "invalid_early_descent_biome" };
-        var origin = await NativeAgent.OnMain(() => (x: ActExecutor.OriginCx(Main.LocalPlayer),
-            y: ActExecutor.OriginCy(Main.LocalPlayer)), token);
-        var routes = await Task.WhenAll(candidates.Select(async name => (name, route: await QueryDescent("/descent_main_route",
-            new JsonObject { ["name"] = name, ["limit"] = 512 }, token))));
+        var (origin, miningTool, bodyWidth) = await NativeAgent.OnMain(() =>
+            (DescentOrigin(), MazeWand.ReadMiningTool(), Main.LocalPlayer.width), token);
+        int originX = Int(origin, "x"), originY = Int(origin, "y");
+        bool underground = Bool(origin, "below_surface");
+        var searches = candidates.Select(name => (name, nearby: false));
+        if (!underground) searches = searches.Concat(candidates.Select(name => (name, nearby: true)));
+        var routes = await Task.WhenAll(searches.Select(async search => (search.name, search.nearby,
+            route: await QueryDescent("/descent_main_route", new JsonObject { ["name"] = search.name,
+                ["nearby"] = search.nearby, ["limit"] = 512, ["cavern"] = true, ["origin"] = origin.DeepClone() }, token))));
         return await Task.Run(() =>
         {
             static bool BlocksBody(int x, int y)
@@ -5080,24 +6274,41 @@ public static partial class AgentTools
                 return tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType];
             }
             var findings = new List<JsonObject>();
-            foreach (var (name, route) in routes)
+            var entrances = new HashSet<(int, int)>();
+            foreach (var (name, nearby, route) in routes)
             {
                 token.ThrowIfCancellationRequested();
                 if (route["line"] is not JsonArray { Count: > 0 } line)
                 {
+                    if (nearby) continue;
                     findings.Add(new JsonObject { ["biome"] = name, ["reason"] = route["reason"]?.DeepClone() ?? route["error"]?.DeepClone() });
                     continue;
                 }
                 var entrance = line[0];
                 int ex = entrance[0].GetValue<int>(), ey = entrance[1].GetValue<int>();
+                if (!entrances.Add((ex, ey))) continue;
+                var join = route["resume"]?["local_join"] as JsonObject;
+                if (underground)
+                {
+                    int offset = join == null ? -1 : Int(join, "offset");
+                    if (offset < 0 || offset >= line.Count)
+                    {
+                        findings.Add(new JsonObject { ["biome"] = name, ["reason"] = "no_open_descent_join",
+                            ["resume"] = route["resume"]?.DeepClone() });
+                        continue;
+                    }
+                    line = new JsonArray(line.Skip(offset).Select(point => point.DeepClone()).ToArray());
+                }
                 int targetDepth = Math.Min((int)Main.rockLayer, ey + 72);
                 int surveyDepth = Math.Min((int)Main.rockLayer + 64, ey + 144);
                 var dig = new HashSet<(int, int)>();
                 var digOrder = new List<(int, int)>();
                 string reason = null;
+                JsonObject obstruction = null;
                 var waypoints = new JsonArray();
                 var spine = new List<(int x, int y)>();
                 bool reached = false;
+                bool reachesCavity = false;
                 int index = 0;
                 for (; index < line.Count; index++)
                 {
@@ -5106,17 +6317,24 @@ public static partial class AgentTools
                     int arrivalY = BlocksBody(x, y) && !BlocksBody(x, y - 1)
                         && !BlocksBody(x, y - 2) && !BlocksBody(x, y - 3) ? y - 1 : y;
                     int beforeDig = digOrder.Count;
-                    for (int dy = 0; dy < 3; dy++)
-                    for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = 0; dy < 3 && reason == null; dy++)
+                    for (int dx = -1; dx <= 1 && reason == null; dx++)
                     {
                         int bodyY = arrivalY - dy;
-                        if (TerrainInspection.UndergroundDesertWall(x + dx, bodyY)) reason = "underground_desert";
-                        if (dx == 0 && BlocksBody(x, bodyY) && dig.Add((x, bodyY))) digOrder.Add((x, bodyY));
+                        if (TerrainInspection.UndergroundDesertWall(x + dx, bodyY)) { reason = "underground_desert"; continue; }
+                        if (dx != 0 || !BlocksBody(x, bodyY) || dig.Contains((x, bodyY))) continue;
+                        if (DigTable.NominalMineFrames(x, bodyY, miningTool.power, miningTool.swingFrames) >= DigTable.Unmineable)
+                        {
+                            reason = "unmineable_excavation";
+                            obstruction = new JsonObject { ["x"] = x, ["y"] = bodyY, ["type"] = Main.tile[x, bodyY].TileType };
+                            continue;
+                        }
+                        dig.Add((x, bodyY));
+                        digOrder.Add((x, bodyY));
                     }
-                    if (reason != null || dig.Count > 8)
+                    if (reason != null)
                     {
-                        if (!reached) reason ??= "surface_excavation";
-                        else
+                        if (reached)
                         {
                             reason = null;
                             for (int i = beforeDig; i < digOrder.Count; i++) dig.Remove(digOrder[i]);
@@ -5124,20 +6342,43 @@ public static partial class AgentTools
                         break;
                     }
                     spine.Add((x, arrivalY));
+                    if (dig.Count > 0 && !BlocksBody(x, arrivalY) && !BlocksBody(x, arrivalY - 1) && !BlocksBody(x, arrivalY - 2))
+                        reachesCavity = true;
                     reached |= y >= targetDepth;
                     if (index % 20 == 0 || y >= surveyDepth)
                         waypoints.Add(new JsonObject { ["x"] = x, ["y"] = arrivalY, ["junction"] = index });
                     if (y >= surveyDepth) break;
                 }
+                if (dig.Count > 0 && !reachesCavity) reason ??= "surface_excavation";
                 if (!reached) reason ??= "short_descent";
                 if (spine.Count > 0 && Int(waypoints[^1].AsObject(), "junction") < spine.Count - 1)
                     waypoints.Add(new JsonObject { ["x"] = spine[^1].x, ["y"] = spine[^1].y, ["junction"] = spine.Count - 1 });
-                int approach = Math.Abs(ex - origin.x) + Math.Abs(ey - origin.y);
-                int digFrames = dig.Sum(tile => DigTable.CostFrames(tile.Item1, tile.Item2));
+                int approach = underground ? Math.Abs(Int(join, "x") - originX) + Math.Abs(Int(join, "y") - originY)
+                    : Math.Abs(ex - originX) + Math.Abs(ey - originY);
+                int approachCost = underground ? Int(join, "open_path_cost") : approach * 3;
+                if (bodyWidth > 16 && reason == null)
+                {
+                    foreach (var (x, y) in digOrder)
+                    {
+                        if (!BlocksBody(x - 1, y) || !BlocksBody(x + 1, y)
+                            || dig.Contains((x - 1, y)) || dig.Contains((x + 1, y))) continue;
+                        int left = DigTable.NominalMineFrames(x - 1, y, miningTool.power, miningTool.swingFrames);
+                        int right = DigTable.NominalMineFrames(x + 1, y, miningTool.power, miningTool.swingFrames);
+                        if (Math.Min(left, right) >= DigTable.Unmineable)
+                        {
+                            reason = "unmineable_excavation";
+                            obstruction = new JsonObject { ["x"] = x, ["y"] = y, ["reason"] = "no_body_clearance" };
+                            break;
+                        }
+                        dig.Add((left <= right ? x - 1 : x + 1, y));
+                    }
+                }
+                int digFrames = dig.Sum(tile => DigTable.NominalMineFrames(tile.Item1, tile.Item2, miningTool.power, miningTool.swingFrames));
                 var findingsForRoute = new JsonObject { ["biome"] = name, ["reason"] = reason, ["estimated_dig_tiles"] = dig.Count,
                     ["approach_tiles"] = approach, ["depth_target"] = targetDepth,
-                    ["score"] = approach * 3 + index * 3 + digFrames, ["nominal_dig_frames"] = digFrames,
+                    ["score"] = approachCost + index * 3 + digFrames, ["nominal_dig_frames"] = digFrames,
                     ["waypoints"] = waypoints };
+                if (reason == "unmineable_excavation") findingsForRoute["obstruction"] = obstruction;
                 if (reason == null) AddEarlyResourceStops(findingsForRoute, spine);
                 findings.Add(findingsForRoute);
             }
@@ -5145,9 +6386,67 @@ public static partial class AgentTools
                 .OrderByDescending(candidate => candidate["resource_yield"].GetValue<double>())
                 .ThenBy(candidate => Int(candidate, "score")).FirstOrDefault();
             return new JsonObject { ["found"] = best != null, ["route"] = best?.DeepClone(),
-                ["origin"] = new JsonObject { ["x"] = origin.x, ["y"] = origin.y },
+                ["origin"] = origin,
                 ["candidates"] = new JsonArray(findings.Select(candidate => (JsonNode)candidate).ToArray()) };
         }, token);
+    }
+
+    internal static async Task<JsonObject> LocalDescent(bool surveyAlternatives, CancellationToken token)
+    {
+        var origin = await NativeAgent.OnMain(() =>
+        {
+            var observed = DescentOrigin();
+            if (surveyAlternatives)
+            {
+                var player = Main.LocalPlayer;
+                observed["in_liquid"] = player.wet || player.honeyWet || player.lavaWet;
+                observed["breath"] = player.breath;
+                observed["max_breath"] = player.breathMax;
+            }
+            return observed;
+        }, token);
+        var start = (x: Int(origin, "x"), y: Int(origin, "y"));
+        var local = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { start },
+            MazeWand.FlatTripH(Int(origin, "radius")), token: token, dry: true), token);
+        var candidate = local.Where(entry => entry.Key.y > start.y).DefaultIfEmpty()
+            .MaxBy(entry => (entry.Key.y, -entry.Value.cost, -Math.Abs(entry.Key.x - start.x)));
+        var result = candidate.Key.y > start.y
+            ? new JsonObject { ["found"] = true, ["origin"] = origin, ["target"] = new JsonObject
+                { ["x"] = candidate.Key.x, ["y"] = candidate.Key.y, ["open_path_cost"] = candidate.Value.cost } }
+            : new JsonObject { ["found"] = false, ["reason"] = "no_lower_dry_approach", ["origin"] = origin };
+        if (!surveyAlternatives) return result;
+
+        var pick = await NativeAgent.OnMain(() => MazeWand.ReadMiningTool(), token);
+        result["alternatives"] = await Task.Run(() =>
+        {
+            int openBudget = MazeWand.FlatTripH(300), editBudget = MazeWand.FlatTripH(120);
+            var dry = MazeWand.OpenResourceApproaches(new[] { start }, openBudget, token: token, dry: true);
+            var wet = MazeWand.OpenResourceApproaches(new[] { start }, editBudget, token: token);
+            var excavated = pick.power > 0 ? MazeWand.ExcavatedResourceApproaches(start, editBudget, pick, token) : null;
+            JsonArray Summarize(Dictionary<(int x, int y), (int junction, int cost)> cells)
+                => new(cells.Where(cell => cell.Key.y > start.y).OrderBy(cell => cell.Value.cost)
+                    .ThenByDescending(cell => cell.Key.y).Take(6).Select(cell => (JsonNode)new JsonObject
+                    { ["x"] = cell.Key.x, ["y"] = cell.Key.y, ["cost"] = cell.Value.cost,
+                        ["falling_terrain"] = TerrainInspection.DestinationSandRisk(cell.Key.x, cell.Key.y) }).ToArray());
+            foreach (var (cell, dryPath) in dry)
+            {
+                if (wet.TryGetValue(cell, out var wetPath) && dryPath.cost <= wetPath.cost) wet.Remove(cell);
+                if (excavated != null && excavated.TryGetValue(cell, out var dugPath) && dryPath.cost <= dugPath.cost) excavated.Remove(cell);
+            }
+            var retreat = new JsonArray();
+            if (dry.Count > 0)
+            {
+                var edges = new[] { dry.MinBy(cell => (cell.Key.x, cell.Value.cost)), dry.MaxBy(cell => (cell.Key.x, -cell.Value.cost)),
+                    dry.MinBy(cell => (cell.Key.y, cell.Value.cost)) };
+                foreach (var edge in edges.DistinctBy(cell => cell.Key))
+                    if (edge.Key != start)
+                        retreat.Add(new JsonObject { ["x"] = edge.Key.x, ["y"] = edge.Key.y, ["cost"] = edge.Value.cost });
+            }
+            return new JsonObject { ["dry_path_budget"] = openBudget, ["alternative_path_budget"] = editBudget,
+                ["dry"] = Summarize(dry), ["dry_retreat"] = retreat, ["through_water"] = Summarize(wet),
+                ["with_excavation"] = excavated == null ? new JsonArray() : Summarize(excavated) };
+        }, token);
+        return result;
     }
 
     static void AddEarlyResourceStops(JsonObject route, IReadOnlyList<(int x, int y)> spine)
@@ -5193,13 +6492,32 @@ public static partial class AgentTools
         DiagLog.Write($"[early-resource-route] biome={route["biome"]} cells={approaches.Count} stops={ordered.Length} cost={cost} elapsed_ms={watch.ElapsedMilliseconds}");
     }
 
+    static JsonObject DescentOrigin()
+    {
+        var player = Main.LocalPlayer;
+        var (x, y) = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+        return new JsonObject { ["x"] = x, ["y"] = y,
+            ["below_surface"] = player.ZoneDirtLayerHeight || player.ZoneRockLayerHeight || player.ZoneUnderworldHeight,
+            ["radius"] = Watches.Radius };
+    }
+
     static async Task<JsonObject> DescentRoute(JsonObject args, CancellationToken token)
     {
+        if (Bool(args, "prefetch"))
+            return await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
+                ["dry"] = Bool(args, "dry"), ["prefetch"] = true }, token);
         int treasureOffset = Int(args, "treasure_offset", 0), treasureLimit = Int(args, "treasure_limit", 16);
         if (treasureOffset < 0 || treasureLimit is < 1 or > 32) throw new ArgumentException("宝藏分页需要非负offset和1..32的limit。");
+        var origin = await NativeAgent.OnMain(DescentOrigin, token);
         var route = await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
-            ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256) }, token);
+            ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256), ["dry"] = Bool(args, "dry"),
+            ["origin"] = origin }, token);
         if (Rejected(route) || route["found"]?.GetValue<bool>() != true) return route;
+        if (Bool(args, "dry") || Text(route, "line_kind") == "cavern_descent")
+        {
+            route["treasures_status"] = "requires_local_survey";
+            return route;
+        }
         var query = new JsonObject { ["name"] = Text(args, "name") };
         foreach (string field in new[] { "dig_max", "walk_max", "dig_max2", "walk_max2" })
             if (args[field] != null) query[field] = args[field].DeepClone();
@@ -5226,14 +6544,15 @@ public static partial class AgentTools
     sealed record PassingCrystal(int X, int Y, int StandX, int StandY, int Cost, int Slot);
 
     static PassingCrystal FindPassingCrystal(Player player, string owner, HashSet<(int, int)> attempted, bool arrived,
-        ref bool reportedBlocked, bool idle = false)
+        ref bool reportedBlocked, bool idle = false, (int x, int y)? destination = null)
     {
         if (player.dead || player.suffocating || Manual.On || ContactEscapeActive || player.wet
             || player.velocity.Y != 0
             || Main.netMode != NetmodeID.SinglePlayer || !idle && ControlSession.Tool != "nav_to"
             || !ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return null;
         int goal = Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure);
-        if (goal <= player.statLifeMax || player.statLifeMax >= 400) return null;
+        if (player.statLifeMax >= 400 || goal == 0 && !Plan.Incomplete) return null;
+        bool inReachOnly = arrived || goal <= player.statLifeMax;
         int slot = Enumerable.Range(0, 50).Where(i => !player.inventory[i].IsAir && player.inventory[i].pick > 0)
             .OrderByDescending(i => player.inventory[i].pick).FirstOrDefault(-1);
         if (slot < 0) return null;
@@ -5253,9 +6572,6 @@ public static partial class AgentTools
         if (!player.ItemSpace(crystal).CanTakeItem) return null;
 
         long started = Stopwatch.GetTimestamp();
-        var stands = arrived ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
-            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: MazeWand.FlatTripH(radius));
-        stands.TryAdd(origin, (0, 0));
         var currentPosition = player.position;
         bool CanMineFrom((int x, int y) stand, (int X, int Y) target)
         {
@@ -5269,6 +6585,14 @@ public static partial class AgentTools
             }
             finally { player.position = currentPosition; }
         }
+        if (destination is { } finish && finish != origin)
+        {
+            targets.RemoveAll(target => CanMineFrom(finish, target) && !CanMineFrom(origin, target));
+            if (targets.Count == 0) return null;
+        }
+        var stands = inReachOnly ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
+            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: MazeWand.FlatTripH(radius));
+        stands.TryAdd(origin, (0, 0));
         var choice = (from target in targets
                       from stand in stands
                       where CanMineFrom(stand.Key, target)
@@ -5284,10 +6608,24 @@ public static partial class AgentTools
         return choice;
     }
 
-    static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
+    internal static Item MiningTool(Player player)
+    {
+        Item pick = null;
+        for (int i = 0; i < 50; i++)
+        {
+            var item = player.inventory[i];
+            if (!item.IsAir && item.pick > (pick?.pick ?? 0)) pick = item;
+        }
+        return pick;
+    }
+
+    internal static bool CanCollect(Player player, int x, int y, Item pick) =>
+        pick != null && Reach.CanMine(player, x, y, pick) && CrystalSight(player.Center, x, y);
+
+    internal static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
         new Microsoft.Xna.Framework.Vector2(x * 16 + 8, y * 16 + 8), 1, 1);
 
-    static async Task CollectPassingCrystal(PassingCrystal crystal, string owner, CancellationToken token)
+    static async Task CollectPassingCrystal(PassingCrystal crystal, CancellationToken token, Func<Task> pause = null)
     {
         int x = crystal.X, y = crystal.Y;
         bool InReach()
@@ -5297,9 +6635,14 @@ public static partial class AgentTools
                 && !Control.ForbiddenAt(ControlBehavior.Mining, x, y) && player.inventory[crystal.Slot].pick > 0
                 && Reach.CanMine(player, x, y, player.inventory[crystal.Slot]) && CrystalSight(player.Center, x, y);
         }
-        var restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, token);
+        Action<bool> finish = null;
+        bool collected = false;
+        if (!await NativeAgent.OnMain(() => ExplorationOpportunities.TryClaimTile(x, y, TileID.Heart, out finish), token)) return;
+        Action restore = null;
         try
         {
+            if (pause != null) await pause();
+            restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, token);
             if (!await NativeAgent.OnMain(InReach, token))
             {
                 var approach = await NavigateTreasure(new JsonObject { ["x"] = crystal.StandX, ["y"] = crystal.StandY,
@@ -5307,7 +6650,8 @@ public static partial class AgentTools
                         ? new JsonObject { ["outcome"] = "crystal_in_reach" } : null, local: true);
                 if (!await NativeAgent.OnMain(InReach, token))
                 {
-                    DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome=approach_failed reason={approach["error"] ?? approach["outcome"]}");
+                    DiagLog.Write($"[passing-crystal] target=({x},{y}) stand=({crystal.StandX},{crystal.StandY}) outcome=approach_failed "
+                        + $"error={approach["error"]} reason={approach["reason"] ?? approach["outcome"]} arrival={approach["arrival"]}");
                     return;
                 }
             }
@@ -5321,11 +6665,12 @@ public static partial class AgentTools
                 DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={gathered["outcome"]}");
                 return;
             }
+            collected = true;
             var use = await NativeAgent.OnMain(() =>
             {
                 var player = Main.LocalPlayer;
                 int slot = Array.FindIndex(player.inventory, item => item.type == ItemID.LifeCrystal && !item.IsAir);
-                return slot < 0 || player.dead || player.statLifeMax >= Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure)
+                return slot < 0 || player.dead || player.statLifeMax >= 400 || Plan.ReservesItem(ItemID.LifeCrystal)
                     ? null : new JsonObject { ["target_wx"] = (int)(player.Center.X / 16), ["target_wy"] = (int)(player.Center.Y / 16),
                         ["slot"] = slot, ["duration_ticks"] = 30 };
             }, token);
@@ -5334,79 +6679,461 @@ public static partial class AgentTools
             int health = await NativeAgent.OnMain(() => Main.LocalPlayer.statLifeMax, token);
             DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={(health > before.Health ? "used" : "collected")} health_before={before.Health} health_after={health}");
         }
-        finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
+        finally { await NativeAgent.OnMain(() => { finish?.Invoke(collected); restore?.Invoke(); return true; }, default); }
     }
 
-    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false)
+    static async Task<JsonObject> NavigateOpenDescent(JsonObject args, CancellationToken token)
+    {
+        var request = args.DeepClone().AsObject();
+        request["mode"] = "stand";
+        async Task<JsonObject> Approach()
+        {
+            string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
+                "Follow breathable open terrain", (0, 0, Main.maxTilesX, Main.maxTilesY),
+                pressurePlateHandoff: Bool(request, "avoid_pressure_plates")), token);
+            try { return await Navigate(request, token, openTreasureRoute: true, dryField: true); }
+            finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        }
+        return await DisarmRoutePlateAndResume(request, Approach, token);
+    }
+
+    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null,
+        bool local = false, int seconds = 0, bool excavation = false, bool dryField = false,
+        Dictionary<(int, int), int> surveyField = null)
     {
         var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
-        string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
-            null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
-        try { return await Navigate(args, token, seconds: local ? 3 : 0, interruption: interruption, openTreasureRoute: true); }
-        finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        async Task<JsonObject> Approach()
+        {
+            if (excavation) return await Navigate(args, token, seconds: seconds, interruption: interruption,
+                dryField: dryField, surveyField: surveyField);
+            string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(restrictions,
+                "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY),
+                pressurePlateHandoff: !local && Bool(args, "avoid_pressure_plates")), token);
+            try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
+            finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        }
+        return local ? await Approach() : await DisarmRoutePlateAndResume(args, Approach, token);
     }
+
+    static async Task<JsonObject> DisarmRoutePlateAndResume(JsonObject args, Func<Task<JsonObject>> approach, CancellationToken token)
+    {
+        var arrival = await approach();
+        if (!Bool(args, "avoid_pressure_plates") || Text(arrival, "error") != "navigation_near_trap"
+            || arrival["trap_tiles"] is not JsonArray traps) return arrival;
+
+        JsonObject started;
+        float previousBottom = float.NegativeInfinity;
+        while (true)
+        {
+            var attempt = await NativeAgent.OnNextUpdate(() =>
+            {
+                var player = Main.LocalPlayer;
+                if (player.dead || player.suffocating) return (Start: (JsonObject)null, Descending: false);
+                var hazards = new NavigationHazards(null);
+                hazards.Observe(player);
+                bool descending = false;
+                float bottom = player.Bottom.Y;
+                foreach (var evidence in traps.OfType<JsonObject>())
+                {
+                    if (Int(evidence, "type") != TileID.PressurePlates) continue;
+                    var trap = new NavigationHazards.Trap(Int(evidence, "x"), Int(evidence, "y"),
+                        TileID.PressurePlates, Int(evidence, "frame_x"), Int(evidence, "frame_y"));
+                    if (hazards.TryDisarm(player, out _, out int slot, required: trap))
+                    {
+                        DiagLog.Write($"[treasure-route] disarm tile=({trap.X},{trap.Y}) position={player.position} velocity={player.velocity}");
+                        return (Start: CallOnMain("/item_use", new JsonObject { ["target_wx"] = trap.X, ["target_wy"] = trap.Y,
+                            ["slot"] = slot, ["strict"] = true }, token), Descending: false);
+                    }
+                    descending |= player.velocity.Y > 0 && bottom > previousBottom && bottom < trap.Y * 16
+                        && player.inventory.Take(10).Any(pick => !pick.IsAir && pick.pick > 0
+                            && Reach.CanMine(player, trap.X, (int)(player.Center.Y / 16), pick)
+                            && !Reach.CanMine(player, trap.X, trap.Y, pick));
+                }
+                previousBottom = bottom;
+                return (Start: (JsonObject)null, Descending: descending);
+            }, token);
+            started = attempt.Start;
+            if (!attempt.Descending) break;
+        }
+        if (started == null || Rejected(started)) return arrival;
+        var disarmed = await Wait("/item_use_status", "active", "/item_use_stop", 2, token);
+        if (Text(disarmed, "outcome") != "removed") return arrival;
+        var resumed = await approach();
+        resumed["verified_pressure_plate_removal"] = disarmed;
+        return resumed;
+    }
+
+    internal static bool CanJoinTeammate(Player bot) => HostedBot.CanJoinHuman(bot, trailPlayer);
+    internal static bool JoinTeammate() => !NativeAgent.WalkingOnly && HostedBot.JoinHuman(trailPlayer);
 
     internal static (int X, int Y)? FollowTarget()
     {
+        if (Main.netMode == NetmodeID.MultiplayerClient && !CanFollowTeammate) return null;
         if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer) return null;
         int x = (int)((leader.position.X + leader.width * .5f) / 16f);
-        int y = (int)((leader.position.Y + leader.height) / 16f) - 1;
+        int y = (int)((leader.Bottom.Y - 1f) / 16f);
         return WorldGen.InWorld(x, y) ? (x, y) : null;
+    }
+
+    const int FollowLookaheadTiles = 24;
+    internal static bool Guiding { get => BotState.Guiding; set => BotState.Guiding = value; }
+
+    internal static (int X, int Y)? FollowRouteTarget(Player bot)
+    {
+        bool shortRoute = BotState.Follow is { } follow && (follow.Progress.ShortRoute || follow.RetryShort);
+        int lookahead = (shortRoute ? 8 : FollowLookaheadTiles) * 16;
+        var live = FollowTarget();
+        if (live == null) return null;
+        var feet = bot.Bottom;
+        var leader = trailPlayer.Bottom;
+        float gap = (leader - feet).LengthSquared();
+        if (gap <= lookahead * lookahead) return live;
+
+        Microsoft.Xna.Framework.Vector2? ahead = null;
+        foreach (var point in teammateTrail)
+        {
+            var next = new Microsoft.Xna.Framework.Vector2(point.X + trailPlayer.width * .5f, point.Y + trailPlayer.height);
+            if ((next - feet).LengthSquared() <= lookahead * lookahead) ahead = next;
+        }
+        if (ahead is not { } target || (leader - target).LengthSquared() >= gap
+            || (target - feet).LengthSquared() < (shortRoute ? 5 * 16 * 5 * 16 : 8 * 16 * 8 * 16)) return live;
+        var position = target - new Microsoft.Xna.Framework.Vector2(bot.width * .5f, bot.height);
+        if (!VanillaContactRegion.SafeBody(position, bot.width, bot.height)) return live;
+        return ((int)(target.X / 16f), (int)((target.Y - 1f) / 16f));
+    }
+
+    static bool AtTeammate(Player player)
+    {
+        if (FollowTarget() == null || !NativeAgent.WithinReach(player, trailPlayer)) return false;
+        var (_, x, y, _, _) = leaderPick;
+        if (MiningPartner(player, x, y) == null || player.Hitbox.Intersects(trailPlayer.Hitbox)) return true;
+        int slot = BestMiningSlot(x, y);
+        return slot < 0 || Reach.CanMine(player, x, y, player.inventory[slot]);
+    }
+
+    internal static float? FollowStopX => trailPlayer is { controlLeft: false, controlRight: false } leader
+        ? leader.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0) : null;
+
+    internal static bool TryFollowStride(Player player, out VanillaKeys keys, out Microsoft.Xna.Framework.Vector2 destination, bool reachedWaypoint = false)
+    {
+        keys = VanillaKeys.None;
+        destination = new Microsoft.Xna.Framework.Vector2(player.position.X, player.position.Y);
+        if (!FollowingHuman || ExplorationOpportunities.TakingDetour || trailPlayer is not { active: true, dead: false } leader || player == leader
+            || FollowTarget() == null) return false;
+        bool nearby = AtTeammate(player);
+        if (!nearby && !reachedWaypoint) return false;
+        if (!nearby) destination.Y = leader.Bottom.Y - player.height;
+        float dx = leader.Center.X - player.Center.X;
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        if (input != 0 && (input * dx <= 0 || input * leader.velocity.X <= 0)) return false;
+        if (nearby && input == 0)
+        {
+            if (!reachedWaypoint || player.velocity.X * dx <= 0 || leader.velocity.Y != 0) return false;
+            dx += BrakeSample(leader.velocity.X)?.Dx ?? 0;
+            if (player.velocity.X * dx <= 0) return false;
+        }
+        destination.X += dx;
+        bool walk = VanillaContactRegion.TryWalk(player, destination, out keys)
+            && Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(player.position.X, destination.X) / 16,
+                player.position.Y / 16, (Math.Abs(dx) + player.width) / 16, player.height / 16f);
+        if (nearby && input == 0 && walk && BotState.Follow is { Active: true, Closing: false } leg)
+        {
+            leg.Closing = true;
+            DiagLog.Write($"[follow-coast] gap={leader.Center.X - player.Center.X:F1} projected={dx:F1} vx={player.velocity.X:F2}");
+        }
+        return walk;
+    }
+
+    sealed class FollowMeasurements
+    {
+        public readonly FollowProgress Progress = new();
+        public readonly JsonArray Recent = new();
+        public bool Active, Cart, Closing, RefreshRequested, RetryShort;
+        public int Boosts, Life;
+        public int Opposing, Diverging;
+        public float PeakGap;
+        public ulong LastSample;
+        public ulong Tick;
+        public Microsoft.Xna.Framework.Vector2 Start, LeaderStart;
+        public Player Leader;
+    }
+
+    internal sealed class FollowProgress
+    {
+        ulong? since;
+        Microsoft.Xna.Framework.Vector2 origin;
+        internal bool ShortRoute { get; private set; }
+        internal bool NeedsHelp { get; private set; }
+
+        internal bool Sample(ulong tick, Microsoft.Xna.Framework.Vector2 position, float gapPixels)
+        {
+            if (gapPixels < 12 * 16 || since == null || (position - origin).LengthSquared() >= 32 * 32)
+            {
+                origin = position;
+                since = gapPixels < 12 * 16 ? null : tick;
+                ShortRoute = NeedsHelp = false;
+                return false;
+            }
+            NeedsHelp = tick - since.Value >= 90 && gapPixels >= FollowLookaheadTiles * 16;
+            if (ShortRoute || tick - since.Value < 60) return false;
+            ShortRoute = true;
+            return true;
+        }
+    }
+
+    internal static bool FollowNeedsHelp => BotState.Follow is { Active: true, Progress.NeedsHelp: true };
+
+    internal static void ObserveFollowArrival(Player player)
+    {
+        if (BotState.Follow is not { Active: true } leg) return;
+        if (player.dead || trailPlayer != leg.Leader || FollowTarget() == null)
+        {
+            leg.Active = false;
+            return;
+        }
+        leg.Cart |= player.mount.Active && player.mount.Cart;
+        if (leg.LastSample != Main.GameUpdateCount)
+        {
+            leg.LastSample = Main.GameUpdateCount;
+            var delta = leg.Leader.Center - player.Center;
+            bool busy = RecedingNav.HazardRecoveryActive || ExplorationOpportunities.TakingDetour || FightCoordinator.OwnsUseInput;
+            if (leg.Progress.Sample(Main.GameUpdateCount, player.Center, busy ? 0 : delta.Length()))
+            {
+                leg.RefreshRequested = true;
+                DiagLog.Write($"[follow-refresh] tick={Main.GameUpdateCount} gap={delta.Length()/16:F1} stalled=60");
+            }
+            leg.PeakGap = Math.Max(leg.PeakGap, delta.Length());
+            if (leg.Leader.velocity.X * player.velocity.X < 0)
+            {
+                if (leg.Opposing++ == 0)
+                    DiagLog.Write($"[follow-opposed] dx={delta.X:F1} dy={delta.Y:F1} bot={player.velocity} leader={leg.Leader.velocity}");
+                if (delta.X * player.velocity.X < 0) leg.Diverging++;
+            }
+        }
+        if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !AtTeammate(player)
+            || leg.Leader.velocity != Microsoft.Xna.Framework.Vector2.Zero || Main.GameUpdateCount == leg.Tick) return;
+        leg.Active = false;
+        var gap = leg.LeaderStart - leg.Start;
+        var leaderMove = leg.Leader.Center - leg.LeaderStart;
+        var result = new JsonObject {
+            ["start_dx"] = gap.X, ["start_dy"] = gap.Y,
+            ["leader_dx"] = leaderMove.X, ["leader_dy"] = leaderMove.Y,
+            ["end_dx"] = leg.Leader.Center.X - player.Center.X, ["end_dy"] = leg.Leader.Center.Y - player.Center.Y,
+            ["stop_ticks"] = Main.GameUpdateCount - leg.Tick, ["hp_delta"] = player.statLife - leg.Life,
+            ["opposing_ticks"] = leg.Opposing, ["diverging_ticks"] = leg.Diverging, ["peak_gap_px"] = leg.PeakGap,
+            ["boosts"] = leg.Boosts, ["rode_cart"] = leg.Cart
+        };
+        leg.Recent.Add(result);
+        if (leg.Recent.Count > 4) leg.Recent.RemoveAt(0);
+        DiagLog.Write("[follow_arrival] " + result.ToJsonString());
     }
 
     static async Task<JsonObject> FollowTeammate(CancellationToken token)
     {
+        var state = BotState;
+        state.Guiding = false;
+        var measurements = new FollowMeasurements();
+        state.Follow = measurements;
+        try { return await FollowTeammate(measurements, token); }
+        finally { Interlocked.CompareExchange(ref state.Follow, null, measurements); }
+    }
+
+    internal static bool FollowLaunchChanged(JsonObject expected, Player player, Player leader, int revision)
+    {
+        if (leader is not { active: true, dead: false } || leader.whoAmI != Int(expected, "id")
+            || revision != Int(expected, "trace_revision")) return true;
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        return input != Int(expected, "input_x")
+            || (leader.Center.X - player.Center.X) * expected["dx"].Deserialize<double>() <= 0;
+    }
+
+    internal static bool PursuitPassedStop(JsonObject expected, Player player, Player leader, int revision)
+    {
+        if (leader is not { active: true, dead: false } || leader.whoAmI != Int(expected, "id")
+            || revision != Int(expected, "trace_revision") || leader.velocity.Y != 0 || player.runSlowdown <= 0) return false;
+        int direction = Math.Sign(expected["dx"].Deserialize<double>());
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        float speed = direction * player.velocity.X;
+        if (speed <= 0 || input == direction) return false;
+        float remaining = direction * (leader.Center.X - player.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0));
+        if (input == 0 && Int(expected, "input_x") == 0 && leader.velocity.X == 0
+            && expected["x"]?.Deserialize<float>() == leader.position.X && remaining > 0)
+            return Reach.CanInteract(player, (int)(leader.Center.X / 16), (int)(leader.Bottom.Y / 16) - 1);
+        return remaining <= speed * speed / (2 * player.runSlowdown);
+    }
+
+    internal static bool CrossingOver(Player player, Player leader)
+    {
+        float dx = leader.Center.X - player.Center.X;
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        return input * dx < 0 && input * leader.velocity.X > 0 && leader.velocity.Y != 0
+            && (leader.Center.Y - player.Center.Y) * leader.gravDir < 0;
+    }
+
+    internal static void RefreshFollow()
+    {
+        if (BotState.Follow is { } leg) leg.RefreshRequested = true;
+    }
+
+    internal static bool SeparatesFromLeader(Player bot, int x, int y)
+    {
+        if (FollowTarget() is not { } leader) return false;
+        double dx = (double)x - leader.X, dy = (double)y - leader.Y;
+        double distance = dx * dx + dy * dy;
+        return distance > FollowLookaheadTiles * FollowLookaheadTiles
+            && distance >= (bot.Bottom - trailPlayer.Bottom).LengthSquared() / (16 * 16);
+    }
+
+    internal static bool ContinueFollow(JsonObject result, ref bool retried)
+    {
+        if (Bool(result, "done") || Text(result, "error") is "teammate_trail_unavailable" or "teammate_moved")
+        {
+            retried = false;
+            return true;
+        }
+        if (retried || Text(result, "outcome") == "unsafe") return false;
+        if (Text(result, "error") != "navigation_goal_isolated"
+            && (Text(result, "error") != "navigation_incomplete" || (Text(result, "status") != "stopped_short"
+                && Text(result, "outcome") is not ("no_route" or "navigation_no_progress" or "no_progress"))))
+            return false;
+        retried = true;
+        return true;
+    }
+
+    static async Task<JsonObject> FollowTeammate(FollowMeasurements leg, CancellationToken token)
+    {
+        int? nearbyRevision = null;
+        bool crossing = false;
+        bool retried = false;
         while (true)
         {
-            var (dead, waypoint) = await NativeAgent.OnMain(() =>
+            var (dead, waypoint, opportunity, pick) = await NativeAgent.OnMain(() =>
             {
+                leg.RefreshRequested = false;
+                leg.RetryShort = retried;
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
-                return (player.dead, target is { } point && !Reach.CanInteract(player, point.X, point.Y) ? target : null);
+                bool nearby = AtTeammate(player);
+                bool passing = !nearby && nearbyRevision == trailRevision && target is { } live
+                    && Reach.CanInteract(player, live.X, (int)(player.Center.Y / 16))
+                    && CrossingOver(player, trailPlayer);
+                if (passing && !crossing)
+                    DiagLog.Write($"[follow-crossing] offset={trailPlayer.Center - player.Center} velocity={trailPlayer.velocity}");
+                crossing = passing;
+                nearbyRevision = nearby || passing ? trailRevision : null;
+                var waypoint = !passing && (!nearby || TryFollowStride(player, out _, out _)) ? FollowRouteTarget(player) : null;
+                if (!player.dead && !leg.Active && (waypoint != null || passing))
+                {
+                    leg.Active = true;
+                    leg.Closing = false;
+                    leg.Tick = Main.GameUpdateCount;
+                    leg.Start = player.Center;
+                    leg.Leader = trailPlayer;
+                    leg.LeaderStart = trailPlayer.Center;
+                    leg.Life = player.statLife;
+                    leg.Boosts = 0;
+                    leg.Opposing = leg.Diverging = 0;
+                    leg.PeakGap = 0;
+                    leg.Cart = false;
+                }
+                var (_, x, y, _, _) = leaderPick;
+                int slot = nearby && MiningPartner(player, x, y) != null && !player.dead
+                    && !FightCoordinator.OwnsUseInput && Control.CheckAt(ControlBehavior.Mining, x, y) == null
+                    ? BestMiningSlot(x, y) : -1;
+                bool assist = slot >= 0 && player.inventory[slot].pick > 0 && Reach.CanMine(player, x, y, player.inventory[slot]);
+                return (player.dead, waypoint, waypoint == null && nearby
+                    && player.velocity == Microsoft.Xna.Framework.Vector2.Zero && ExplorationOpportunities.HasPendingAction,
+                    assist ? (x, y, slot) : ((int x, int y, int slot)?)null);
             }, token);
             if (dead) return new JsonObject { ["done"] = false, ["outcome"] = "interrupted_by_death" };
-            if (waypoint is { } goal)
+            if (pick is { } hit)
+            {
+                JsonObject Changed() => MiningPartner(Main.LocalPlayer, hit.x, hit.y) == null || FightCoordinator.OwnsUseInput
+                    ? new JsonObject { ["outcome"] = "teammate_target_changed" } : null;
+                await CollectTarget(hit.x, hit.y, token, nonSolidOnly: false, requestedSlot: hit.slot, completion: Changed,
+                    localOnly: true);
+            }
+            else if (waypoint is { } goal)
             {
                 var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
-                    ["follow_teammate"] = true }, token);
-                if (!Bool(result, "done") && Text(result, "error") is not ("teammate_trail_unavailable" or "teammate_moved"))
-                    return result;
+                    ["follow_teammate"] = true }, token, interruption: () => leg.RefreshRequested
+                        ? new JsonObject { ["error"] = "teammate_moved", ["reason"] = "follow_refresh_requested" } : null);
+                token.ThrowIfCancellationRequested();
+                bool resume = ContinueFollow(result, ref retried);
+                if (!Bool(result, "done"))
+                    DiagLog.Write($"[follow-leg] goal={goal} resume={resume} error={Text(result, "error")} reason={Text(result, "reason")} arrival={result["arrival"]}");
+                if (!resume) return result;
             }
+            else if (opportunity)
+                await ReactAtBoundary(token, context: new JsonObject { ["tool"] = "idle" },
+                    stillRelevant: () => AtTeammate(Main.LocalPlayer)
+                        && !TryFollowStride(Main.LocalPlayer, out _, out _));
             await NativeAgent.NextUpdate(token, worldFrame: true);
         }
     }
 
+    internal static bool NeedsDesertPermission(int x, int y) =>
+        !Main.hardMode && y >= Main.worldSurface && TerrainInspection.UndergroundDesertWall(x, y);
+
     internal static async Task<JsonObject> Navigate(JsonObject args, CancellationToken token, int seconds = 0,
-        Func<JsonObject> interruption = null, bool openTreasureRoute = false)
+        Func<JsonObject> interruption = null, bool openTreasureRoute = false, bool useTaskArrival = false, bool dryField = false,
+        Dictionary<(int, int), int> surveyField = null)
     {
         string owner = ActionTasks.NodeContext.Value;
         bool followTeammate = Bool(args, "follow_teammate");
+        bool travel = useTaskArrival && !followTeammate && Text(args, "mode") is "" or "travel"
+            && !Bool(args, "exact") && !Bool(args, "stand") && !Bool(args, "reach");
+        Player guidePartner = null;
+        JsonObject Regroup(int x, int y) => travel && !Guiding && Plan.RequireJointArrival && SeparatesFromLeader(Main.LocalPlayer, x, y)
+            ? new JsonObject { ["error"] = "regroup_required", ["x"] = x, ["y"] = y,
+                ["recovery"] = "Keep the destination as a shared goal. Use follow_teammate with mode follow and let the player lead." }
+            : null;
+        if (AgentScript.CurrentReactions.Value?.OnRouteOnly == true)
+            return new JsonObject { ["outcome"] = "detour_yielded" };
         if (followTeammate && (Text(args, "mode") is not ("" or "travel") || Bool(args, "exact") || Bool(args, "stand")))
             return new JsonObject { ["error"] = "follow_requires_travel" };
         var region = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");
             if (followTeammate && FollowTarget() == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
+            if (travel && Guiding)
+            {
+                guidePartner = trailPlayer ?? BoundLeader;
+                if (guidePartner == null || guidePartner == Main.LocalPlayer)
+                    return new JsonObject { ["error"] = "teammate_trail_unavailable" };
+            }
             var denied = Control.CheckAt(ControlBehavior.Navigation, x, y);
             if (denied != null) return denied;
-            if (!Bool(args, "allow_underground_desert") && !Main.hardMode && y >= Main.worldSurface
-                && TerrainInspection.UndergroundDesertWall(x, y))
+            if (!Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y))
                 return new JsonObject { ["error"] = "early_underground_desert_destination", ["x"] = x, ["y"] = y,
                     ["recovery"] = "Choose a target through an observed forest, snow, or jungle descent, or allow the underground desert if required by the task." };
             var player = Main.LocalPlayer;
             if (!Bool(args, "allow_dense_falling_terrain") && Text(args, "mode") != "stand"
                 && Math.Max(Math.Abs((long)x - ActExecutor.OriginCx(player)), Math.Abs((long)y - ActExecutor.OriginCy(player))) > 8
-                && TerrainInspection.DestinationSandRisk(x, y) is { } risk && Bool(risk, "dense_falling_terrain"))
+                && TerrainInspection.DestinationSandRisk(x, y, followTeammate) is { } risk && Bool(risk, "dense_falling_terrain"))
                 return new JsonObject { ["error"] = "dense_falling_terrain_destination", ["x"] = x, ["y"] = y,
                     ["destination_risk"] = risk,
                     ["recovery"] = "Compare equivalent sources outside the falling terrain. If this destination is necessary, inspect its approach and set allow_dense_falling_terrain for the selected leg." };
-            return null;
+            return Regroup(x, y);
         }, token);
         if (region != null) return region;
+        if (!openTreasureRoute && Text(args, "mode") == "use" && await NativeAgent.OnMain(() =>
+        {
+            int x = Int(args, "x"), y = Int(args, "y");
+            return WorldGen.InWorld(x, y) && Main.tile[x, y].HasUnactuatedTile
+                && Main.tile[x, y].TileType == TileID.Heart;
+        }, token))
+            return await NavigateTreasure(args, token, interruption, seconds: seconds);
         JsonObject escapeBefore = null;
         bool avoidPlates = Bool(args, "avoid_pressure_plates");
         var acceptedTraps = avoidPlates ? null : args["accepted_traps"]?.AsArray();
-        escapeBefore = await NativeAgent.OnMain(() => LastContactEscape, token);
+        var (motionSince, startDeaths) = await NativeAgent.OnMain(() =>
+        {
+            escapeBefore = LastContactEscape;
+            return (Main.GameUpdateCount, Main.LocalPlayer.numberOfDeathsPVE);
+        }, token);
+        bool DiedSinceRouteStart() => Main.LocalPlayer.dead || Main.LocalPlayer.numberOfDeathsPVE != startDeaths;
+        JsonObject InterruptedByDeath() => new() { ["error"] = "navigation_interrupted_by_death", ["outcome"] = "interrupted_by_death" };
         var request = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");
@@ -5428,6 +7155,8 @@ public static partial class AgentTools
                 }
             }
             else if (!exact && !stand) reach = true;
+            int? radius = useTaskArrival && !followTeammate && (mode == "travel" || mode.Length == 0 && !exact && !stand && !Bool(args, "reach"))
+                ? Plan.NavigationArrivalRadius(owner, x, y) : null;
             if (exact && WorldGen.InWorld(x, y))
             {
                 var tile = Main.tile[x, y];
@@ -5435,29 +7164,60 @@ public static partial class AgentTools
                     reach = true;
             }
             return new JsonObject { ["gx"] = x, ["gy"] = y, ["exact"] = exact && !reach, ["reach"] = reach,
-                ["stand"] = stand, ["avoid_pressure_plates"] = avoidPlates, ["tool_reach_boost"] = toolReachBoost };
+                ["stand"] = stand, ["avoid_pressure_plates"] = avoidPlates, ["tool_reach_boost"] = toolReachBoost,
+                ["arrival_radius"] = radius };
         }, token);
         if (Rejected(request)) return request;
         int gx = Int(request, "gx"), gy = Int(request, "gy");
         int? boost = request["tool_reach_boost"]?.GetValue<int>();
-        bool CanReach(Player player) => boost is int range
-            ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy);
+        int? arrivalRadius = request["arrival_radius"]?.GetValue<int>();
+        bool CanReach(Player player) => (!arrivalRadius.HasValue
+                || AgentTaskEvidence.PositionMatches(player, gx, gy, arrivalRadius.Value))
+            && (boost is int range ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy));
         Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
         {
-            if (boost is int range)
+            if (DiedSinceRouteStart()) return InterruptedByDeath();
+            if (followTeammate && !RefreshFollowTarget(starting: true))
+                return new JsonObject { ["error"] = "teammate_trail_unavailable" };
+            if (followTeammate || boost.HasValue || arrivalRadius.HasValue || dryField)
             {
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
                     return new JsonObject { ["error"] = "agent_navigation_forbidden" };
-                RecedingNav.Start(gx, gy, RecedingNav.Mode.Reach, avoidPlates, range);
+                if (followTeammate)
+                    arrivalRadius = Reach.CanInteract(Main.LocalPlayer, gx, gy) && !AtTeammate(Main.LocalPlayer) ? 2 : null;
+                RecedingNav.Start(gx, gy, dryField ? RecedingNav.Mode.Stand : RecedingNav.Mode.Reach,
+                    avoidPlates, boost, arrivalRadius, dryField: dryField, surveyField: surveyField);
                 RecedingNav.TrackHazards(acceptedTraps);
+                if (followTeammate && RecedingNav.Active)
+                    RecedingNav.TrackLeader(() => { if (!ct.IsCancellationRequested) RefreshFollowTarget(starting: false); });
                 return new JsonObject { ["ok"] = true };
             }
             var started = CallOnMain("/nav_recede", request, ct);
             if (!Rejected(started)) RecedingNav.TrackHazards(acceptedTraps);
             return started;
         }, ct);
+        bool RefreshFollowTarget(bool starting)
+        {
+            if (FollowRouteTarget(Main.LocalPlayer) is not { } next) return false;
+            var (x, y) = next;
+            var player = Main.LocalPlayer;
+            if (x == gx && y == gy) return true;
+            if (!starting && Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) < 4
+                && (!CanReach(player) || Reach.CanInteract(player, x, y))) return true;
+            if (Control.CheckAt(ControlBehavior.Navigation, x, y) != null
+                || !Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y)
+                || !Bool(args, "allow_dense_falling_terrain") && Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) > 8
+                    && TerrainInspection.DestinationSandRisk(x, y, following: true) is { } risk && Bool(risk, "dense_falling_terrain"))
+                return false;
+            if (!starting && !RecedingNav.RetargetFollow(x, y)) return true;
+            if (starting) DiagLog.Write($"[follow-start] previous=({gx},{gy}) leader=({x},{y})");
+            request["gx"] = gx = x;
+            request["gy"] = gy = y;
+            return true;
+        }
         var clearances = new JsonArray();
         var clearedSites = new HashSet<string>();
+        var displacedArrivals = new HashSet<(int, int)>();
         var clock = Stopwatch.StartNew();
         var crystalAttempts = new HashSet<(int, int)>();
         ulong nextCrystalScan = 0;
@@ -5470,20 +7230,83 @@ public static partial class AgentTools
                 var player = Main.LocalPlayer;
                 if (player.velocity.Y != 0 || !arrived && Main.GameUpdateCount < nextCrystalScan) return null;
                 nextCrystalScan = Main.GameUpdateCount + 15;
-                var crystal = FindPassingCrystal(player, owner, crystalAttempts, arrived, ref reportedBlockedCrystal);
+                var crystal = FindPassingCrystal(player, owner, crystalAttempts, arrived, ref reportedBlockedCrystal,
+                    destination: !arrived && Bool(request, "stand") ? (gx, gy) : null);
                 if (crystal != null) crystalAttempts.Add((crystal.X, crystal.Y));
                 return crystal;
             }, token);
         }
         var firstCrystal = await ProbeCrystal(arrived: false);
-        if (firstCrystal != null) await CollectPassingCrystal(firstCrystal, owner, token);
+        if (firstCrystal != null) await CollectPassingCrystal(firstCrystal, token);
         var progress = new NavigationProgress(requireApproach: true);
         var progressClock = Stopwatch.StartNew();
         var progressFrozenAtStart = NativeAgent.FrozenTime();
         double ProgressSeconds() => (progressClock.Elapsed - (NativeAgent.FrozenTime() - progressFrozenAtStart)).TotalSeconds;
+        bool waiting = false;
+        const int waitRange = FollowLookaheadTiles * 16, resumeRange = waitRange / 2;
+        ulong waitSince = 0;
+        (int X, int Y)? regroup = null;
+        var guideWait = guidePartner == null ? null : new JsonObject { ["outcome"] = "waiting_for_player" };
+        JsonObject CheckGuide()
+        {
+            if (DiedSinceRouteStart()) return InterruptedByDeath();
+            if (!Guiding || !guidePartner.active || trailPlayer != null && trailPlayer != guidePartner)
+                return new JsonObject { ["error"] = "guide_ended" };
+            var bot = Main.LocalPlayer.Bottom;
+            var human = guidePartner.Bottom;
+            var goal = new Microsoft.Xna.Framework.Vector2(gx * 16f + 8, gy * 16f + 16);
+            float gap = (human - bot).LengthSquared();
+            int limit = waiting ? resumeRange : waitRange;
+            if (!waiting || guidePartner.dead) waitSince = Main.GameUpdateCount;
+            waiting = guidePartner.dead || gap > limit * limit
+                && (human - goal).LengthSquared() >= (bot - goal).LengthSquared();
+            regroup = waiting && !guidePartner.dead
+                && Main.GameUpdateCount - waitSince >= 120 ? FollowRouteTarget(Main.LocalPlayer) : null;
+            return waiting ? guideWait : null;
+        }
+        JsonObject CheckRegroup()
+        {
+            if (interruption?.Invoke() is { } interrupted) return interrupted;
+            if (!Guiding || !guidePartner.active || guidePartner != trailPlayer)
+                return new JsonObject { ["error"] = "guide_ended" };
+            return guidePartner.dead || (guidePartner.Bottom - Main.LocalPlayer.Bottom).LengthSquared()
+                <= resumeRange * resumeRange ? guideWait : null;
+        }
         JsonObject result;
         while (true)
         {
+            if (guidePartner != null)
+            {
+                var state = await NativeAgent.OnMain(CheckGuide, token);
+                if (state == guideWait)
+                {
+                    clock.Stop();
+                    progress.Pause(ProgressSeconds());
+                    DiagLog.Write($"[guide-wait] target=({gx},{gy})");
+                    var idle = new JsonObject { ["tool"] = "idle", ["phase"] = "waiting_for_player" };
+                    do
+                    {
+                        await ReactAtBoundary(token, context: idle);
+                        state = await NativeAgent.OnNextUpdate(() => interruption?.Invoke() ?? CheckGuide(), token);
+                    } while (state == guideWait && regroup == null);
+                    if (state == guideWait && regroup is { } waypoint)
+                    {
+                        DiagLog.Write($"[guide-regroup] waypoint={waypoint} destination=({gx},{gy})");
+                        var leg = await Navigate(new JsonObject { ["x"] = waypoint.X, ["y"] = waypoint.Y,
+                            ["follow_teammate"] = true, ["avoid_pressure_plates"] = avoidPlates }, token, seconds: 6,
+                            interruption: CheckRegroup);
+                        if (leg != guideWait && !Bool(leg, "done") && Text(leg, "error") != "teammate_moved")
+                            return leg;
+                        waitSince = await NativeAgent.OnMain(() => (ulong)Main.GameUpdateCount, token);
+                        clock.Start();
+                        continue;
+                    }
+                    clock.Start();
+                    if (state == null) DiagLog.Write($"[guide-resume] target=({gx},{gy})");
+                }
+                if (state != null) return state;
+            }
+            uint evasionBeforeRoute = await NativeAgent.OnMain(() => FightCoordinator.EvasionRevision, token);
             bool reserve = await NativeAgent.OnMain(() =>
             {
                 if (!VanillaNavBridge.Enabled) return false;
@@ -5521,17 +7344,25 @@ public static partial class AgentTools
             async Task ResumeRoute(CancellationToken ct)
             {
                 var restarted = await StartRoute(ct);
-                if (Rejected(restarted)) throw new InvalidOperationException(restarted.ToJsonString());
+                if (Rejected(restarted) && Text(restarted, "outcome") != "interrupted_by_death")
+                    throw new InvalidOperationException(restarted.ToJsonString());
             }
             async Task TryPassingCrystal(bool arrived)
             {
                 var crystal = await ProbeCrystal(arrived);
                 if (crystal == null) return;
-                await PauseRoute(token);
-                try { await CollectPassingCrystal(crystal, owner, token); }
+                bool paused = false;
+                try
+                {
+                    await CollectPassingCrystal(crystal, token, async () =>
+                    {
+                        await PauseRoute(token);
+                        paused = true;
+                    });
+                }
                 finally
                 {
-                    if (!arrived && !token.IsCancellationRequested && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
+                    if (paused && !arrived && !token.IsCancellationRequested && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
                         await ResumeRoute(token);
                 }
             }
@@ -5551,27 +7382,13 @@ public static partial class AgentTools
                 return await NativeAgent.OnMain(() =>
             {
                 elapsed += (Stopwatch.GetElapsedTime(sampleStarted) - (NativeAgent.FrozenTime() - frozenAtSample)).TotalSeconds;
-                var interrupted = interruption?.Invoke();
+                var interrupted = interruption?.Invoke() ?? Regroup(gx, gy);
                 if (interrupted != null) return interrupted;
+                if (reactions?.DetourSafe?.Invoke() == false)
+                    return new JsonObject { ["outcome"] = "detour_yielded" };
                 var player = Main.LocalPlayer;
-                if (followTeammate)
-                {
-                    var next = FollowTarget();
-                    if (next == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
-                    var (x, y) = next.Value;
-                    if (Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) >= 4
-                        && Control.CheckAt(ControlBehavior.Navigation, x, y) == null
-                        && (Bool(args, "allow_underground_desert") || Main.hardMode || y < Main.worldSurface || !TerrainInspection.UndergroundDesertWall(x, y))
-                        && (Bool(args, "allow_dense_falling_terrain") || Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) <= 8
-                            || TerrainInspection.DestinationSandRisk(x, y) is not { } risk || !Bool(risk, "dense_falling_terrain"))
-                        && RecedingNav.RetargetFollow(x, y))
-                    {
-                        gx = x;
-                        gy = y;
-                        request["gx"] = x;
-                        request["gy"] = y;
-                    }
-                }
+                if (followTeammate && !RefreshFollowTarget(starting: false))
+                    return new JsonObject { ["error"] = "teammate_trail_unavailable" };
                 bool planning = !RecedingNav.FieldReady;
                 if (lastPlanning != planning)
                 {
@@ -5579,17 +7396,6 @@ public static partial class AgentTools
                     DiagLog.Write($"[agent_navigation_phase] phase={(planning ? "building_field" : "executing")} elapsed_seconds={elapsed:0.###}");
                 }
                 var field = planning ? null : MazeWand.PeekFieldOrNull(gx, gy);
-                if (!planning && !CanReach(player))
-                {
-                    if (openTreasureRoute && field != null
-                        && !field.ContainsKey(StateSpacePlanner.StandCell(player.position.X, player.position.Y)))
-                        return new JsonObject { ["error"] = "no_open_treasure_route", ["outcome"] = "no_progress",
-                            ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy } };
-                    if (field?.Count == 1 && field.ContainsKey((gx, gy)))
-                        return new JsonObject { ["error"] = "navigation_goal_isolated", ["outcome"] = "no_route",
-                            ["reason"] = "goal_has_no_traversable_neighbor", ["field_cells"] = field.Count,
-                            ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy }, ["elapsed_seconds"] = elapsed };
-                }
                 if (player.suffocating)
                     return new JsonObject { ["error"] = "navigation_suffocating", ["outcome"] = "unsafe",
                         ["hp"] = player.statLife, ["pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y },
@@ -5598,6 +7404,21 @@ public static partial class AgentTools
                 {
                     progress.Pause(ProgressSeconds());
                     return null;
+                }
+                if (guidePartner != null && CheckGuide() is { } guideState) return guideState;
+                if (!planning && !CanReach(player))
+                {
+                    var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+                    if (openTreasureRoute && field != null
+                        && !field.ContainsKey(cell) && !RecedingNav.ExecutingSegmentInto(field))
+                        return new JsonObject { ["error"] = "no_open_treasure_route", ["outcome"] = "no_progress",
+                            ["reason"] = "no_open_route_from_current_cell",
+                            ["current_cell"] = new JsonObject { ["x"] = cell.Item1, ["y"] = cell.Item2 },
+                            ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy } };
+                    if (field?.Count == 1 && field.ContainsKey((gx, gy)))
+                        return new JsonObject { ["error"] = "navigation_goal_isolated", ["outcome"] = "no_route",
+                            ["reason"] = "goal_has_no_traversable_neighbor", ["field_cells"] = field.Count,
+                            ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy }, ["elapsed_seconds"] = elapsed };
                 }
                 int px = (int)player.Center.X / 16, py = (int)player.Center.Y / 16;
                 var terrain = new Dictionary<int, long>();
@@ -5615,6 +7436,30 @@ public static partial class AgentTools
                 return progress.Observe(ProgressSeconds(), player.position.X, player.position.Y, distance, terrain, planning, routeCost);
                 }, token);
             }, onCompleted: receipt => Bool(receipt, "done") ? TryPassingCrystal(arrived: true) : Task.CompletedTask);
+            if (guideWait != null && result == guideWait) continue;
+            if (Bool(result, "done") && Bool(request, "reach") && Text(result, "outcome") != "timeout")
+            {
+                bool displaced = await NativeAgent.OnMain(() => !DiedSinceRouteStart() && !CanReach(Main.LocalPlayer)
+                    && FightCoordinator.EvasionRevision != evasionBeforeRoute, token);
+                if (displaced)
+                {
+                    progress.Pause(ProgressSeconds());
+                    while (await NativeAgent.OnMain(() => !DiedSinceRouteStart() && FightCoordinator.OwnsEvadeInput, token))
+                        await NativeAgent.NextUpdate(token, worldFrame: true);
+                    var rejoin = await NativeAgent.OnMain(() =>
+                    {
+                        var player = Main.LocalPlayer;
+                        var foot = (ActExecutor.OriginCx(player), ActExecutor.OriginCy(player));
+                        return !DiedSinceRouteStart() && !CanReach(player)
+                            && (seconds <= 0 || clock.Elapsed.TotalSeconds < seconds) && displacedArrivals.Add(foot);
+                    }, token);
+                    if (rejoin)
+                    {
+                        DiagLog.Write($"[agent_navigation_resume] reason=evasion_displaced_arrival target=({gx},{gy})");
+                        continue;
+                    }
+                }
+            }
             bool escaped = await NativeAgent.OnMain(() => Text(result, "status") == "failed" && Text(result, "reason") == "stopped" && LastContactEscape != null
                 && !ReferenceEquals(escapeBefore, LastContactEscape), token);
             if (!escaped) break;
@@ -5667,6 +7512,7 @@ public static partial class AgentTools
         return await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
+            if (DiedSinceRouteStart()) result = InterruptedByDeath();
             if (followTeammate && Bool(result, "done") && FollowTarget() is { } leader
                 && !Reach.CanInteract(p, leader.X, leader.Y))
                 return new JsonObject { ["done"] = false, ["error"] = "teammate_moved", ["x"] = leader.X, ["y"] = leader.Y };
@@ -5682,13 +7528,37 @@ public static partial class AgentTools
             if (result["outcome"] == null && Text(result, "reason") is
                 "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";
-            int distance = Math.Max(Math.Abs(ActExecutor.OriginCx(p) - Int(args, "x")), Math.Abs(ActExecutor.OriginCy(p) - Int(args, "y")));
-            bool arrived = Bool(request, "reach") ? CanReach(p) : distance <= 6;
-            if (Bool(request, "reach") && (Bool(args, "exact") || Text(args, "mode") == "mine"))
+            int footX = ActExecutor.OriginCx(p), footY = ActExecutor.OriginCy(p);
+            int distance = Math.Max(Math.Abs(footX - gx), Math.Abs(footY - gy));
+            bool reachMode = Bool(request, "reach");
+            bool standMode = Bool(request, "stand");
+            bool standingAtTarget = standMode && RecedingNav.IsStandingAt(p, gx, gy);
+            string requestedMode = Text(args, "mode");
+            string mode = requestedMode.Length > 0 ? requestedMode
+                : Bool(args, "stand") ? "stand" : Bool(args, "exact") ? "mine" : "reach";
+            bool arrived = standMode ? standingAtTarget : reachMode ? CanReach(p) : distance <= 6;
+            if (reachMode && (Bool(args, "exact") || requestedMode == "mine"))
                 result["mode_adjustment"] = "non_solid_target_use_reach_then_use_tool";
             if (Bool(result, "done") && !arrived)
             { result["done"] = false; result["status"] = "stopped_short"; result["dist"] = distance; }
-            if (!Bool(result, "done") && !Bool(result, "condition_met") && !Rejected(result)) result["error"] = "navigation_incomplete";
+            result["arrival"] = new JsonObject
+            {
+                ["mode"] = mode,
+                ["check"] = standMode ? "stand_position"
+                    : reachMode ? boost.HasValue ? "tool_reach" : "interaction_reach" : "endpoint_distance",
+                ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy },
+                ["feet"] = new JsonObject { ["x"] = footX, ["y"] = footY },
+                ["distance_tiles"] = distance,
+                ["at_target_tile"] = distance == 0
+            };
+            if (reachMode && !standMode) result["arrival"]["in_reach"] = arrived;
+            if (standMode) result["arrival"]["at_requested_stand"] = standingAtTarget;
+            if (!Bool(result, "done") && !Bool(result, "condition_met"))
+            {
+                result["done"] = false;
+                if (!Rejected(result)) result["error"] = "navigation_incomplete";
+                if (NavigationMotionTrace.Read(p, motionSince) is { } motion) result["movement_trace"] = motion;
+            }
             return result;
         }, token);
     }
@@ -5717,7 +7587,7 @@ public static partial class AgentTools
                 return new JsonObject { ["error"] = "house_site_has_no_construction_footing", ["x"] = x, ["y"] = y };
             int footing = y + ladder;
             if (AtSite(footing)) return null;
-            if (!HouseBuilder.PrepareTorches(Int(args, "rooms", 4), out string why))
+            if (!HouseBuilder.PrepareSiteTorches(x, y, Int(args, "dir", 1), Int(args, "rooms", 4), out string why))
                 return new JsonObject { ["accepted"] = false, ["reason"] = why };
             return new JsonObject { ["x"] = outside, ["y"] = footing, ["mode"] = "stand" };
         }, token);
@@ -5784,13 +7654,18 @@ public static partial class AgentTools
 
     static bool FishingBite(Projectile bobber) => bobber.ai[0] == 0 && bobber.ai[1] < 0 && bobber.localAI[1] != 0;
 
+    static bool AboveWetAngler(Player player, Projectile bobber) =>
+        player.wet && bobber.Center.Y < player.RotatedRelativePoint(player.MountedCenter).Y;
+
     static JsonObject FishingStatus()
     {
         var p = Main.LocalPlayer;
-        return new JsonObject { ["blood_moon"] = Main.bloodMoon,
+        return new JsonObject { ["blood_moon"] = Main.bloodMoon, ["angler_wet"] = p.wet,
+            ["angler_center_y_px"] = p.RotatedRelativePoint(p.MountedCenter).Y,
             ["bobbers"] = new JsonArray(FishingBobbers(p).Select(b => (JsonNode)new JsonObject
             {
                 ["id"] = b.identity, ["x"] = (int)(b.Center.X / 16), ["y"] = (int)(b.Center.Y / 16),
+                ["center_y_px"] = b.Center.Y, ["above_wet_angler"] = AboveWetAngler(p, b),
                 ["wet"] = b.wet || b.lavaWet || b.honeyWet, ["bite"] = FishingBite(b), ["reeling"] = b.ai[0] != 0
             }).ToArray()) };
     }
@@ -5822,7 +7697,15 @@ public static partial class AgentTools
                 if (!cast && (bobbers.Length == 0 || bobbers.All(b => b.ai[0] != 0)))
                     return new JsonObject { ["error"] = "no_waiting_fishing_line" };
                 if (cast && !WorldGen.InWorld(x, y)) return new JsonObject { ["error"] = "invalid_fishing_target" };
-                if (p.itemAnimation > 0 || p.itemTime > 0 || action == "wait_reel" && !bobbers.Any(FishingBite)) return null;
+                if (p.itemAnimation > 0 || p.itemTime > 0) return null;
+                if (action == "wait_reel" && !bobbers.Any(FishingBite))
+                {
+                    if (p.velocity.Y == 0 && bobbers.All(b => b.ai[0] != 0 ||
+                        b.wet && b.velocity.Y == 0 && AboveWetAngler(p, b)))
+                        return new JsonObject { ["error"] = "bobber_above_wet_angler", ["fishing"] = FishingStatus(),
+                            ["detail"] = "Vanilla skips bites in this position. Reel in, move to dry footing and recast. 浮漂高于浸水角色，原版不判咬钩。收竿后换到干燥落脚点再抛。" };
+                    return null;
+                }
                 var step = new JsonObject { ["slot"] = slot, ["use"] = true, ["until"] = new JsonObject { ["times"] = 1 } };
                 if (cast) step["at"] = new JsonArray(x - ActExecutor.OriginCx(p), y - ActExecutor.OriginCy(p));
                 return new JsonObject { ["steps"] = new JsonArray(step), ["timeout_frames"] = 120 };
@@ -5851,22 +7734,115 @@ public static partial class AgentTools
         return new JsonObject { ["error"] = "fishing_input_not_confirmed", ["state"] = await NativeAgent.OnMain(FishingStatus, token) };
     }
 
+    static JsonObject DashState(Player p) => new()
+    {
+        ["type"] = p.dashType, ["active"] = p.dashDelay < 0, ["cooldown_ticks"] = Math.Max(0, p.dashDelay)
+    };
+
     static JsonObject CombatPlayer(Player p) => new()
     {
         ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
+        ["fishing"] = ControlSession.ProtectFishingSpot(p),
+        ["potion_delay_ticks"] = p.potionDelay,
         ["near_recall_destination"] = NearRecallDestination(p),
+        ["allow_recall"] = AllowTaskRecall,
         ["life_regen_raw"] = p.lifeRegen, ["suffocating"] = p.suffocating,
+        ["breath"] = p.breath, ["max_breath"] = p.breathMax,
+        ["head_submerged"] = HeadUnderWater(p),
+        ["can_breathe_submerged"] = p.gills || p.accMerman,
         ["pos"] = new JsonObject { ["x"] = p.position.X, ["y"] = p.position.Y },
         ["velocity"] = new JsonObject { ["x"] = p.velocity.X, ["y"] = p.velocity.Y },
+        ["on_ground"] = p.velocity.Y == 0f,
         ["size_pixels"] = new JsonObject { ["width"] = p.width, ["height"] = p.height },
         ["controls"] = new JsonObject { ["left"] = p.controlLeft, ["right"] = p.controlRight, ["jump"] = p.controlJump },
         ["extra_jump_available"] = p.AnyExtraJumpUsable(), ["wing_time"] = p.wingTime
     };
 
+    sealed class EnemyObservation
+    {
+        internal ulong LastTick;
+        internal int Samples;
+        internal int AscentSamples;
+        internal float MaxHorizontalSpeed, MaxAscentSpeed;
+        internal int HitProjectileType;
+    }
+
+    static int enemyObservationWorld;
+    static readonly Dictionary<int, EnemyObservation> enemyObservations = new();
+
+    internal static string SaveEnemyObservations()
+    {
+        lock (enemyObservations)
+        {
+            if (enemyObservationWorld != Main.worldID || enemyObservations.Count == 0) return "";
+            var entries = enemyObservations.Select(entry => new JsonObject {
+                ["type"] = entry.Key, ["samples"] = entry.Value.Samples, ["ascent_samples"] = entry.Value.AscentSamples,
+                ["horizontal"] = entry.Value.MaxHorizontalSpeed, ["ascent"] = entry.Value.MaxAscentSpeed,
+                ["projectile"] = entry.Value.HitProjectileType
+            });
+            return new JsonArray(entries.ToArray()).ToJsonString();
+        }
+    }
+
+    internal static void RestoreEnemyObservations(string saved)
+    {
+        lock (enemyObservations)
+        {
+            enemyObservationWorld = Main.worldID;
+            enemyObservations.Clear();
+            if (string.IsNullOrEmpty(saved)) return;
+            try
+            {
+                if (JsonNode.Parse(saved) is not JsonArray entries) return;
+                foreach (var entry in entries.OfType<JsonObject>())
+                {
+                    int type = Int(entry, "type", -1);
+                    int samples = Int(entry, "samples");
+                    if (type < 0 || samples <= 0) continue;
+                    enemyObservations[type] = new EnemyObservation {
+                        LastTick = ulong.MaxValue, Samples = samples, AscentSamples = Int(entry, "ascent_samples"),
+                        MaxHorizontalSpeed = entry["horizontal"]?.GetValue<float>() ?? 0,
+                        MaxAscentSpeed = entry["ascent"]?.GetValue<float>() ?? 0,
+                        HitProjectileType = Int(entry, "projectile")
+                    };
+                }
+            }
+            catch (JsonException) { enemyObservations.Clear(); }
+            catch (InvalidOperationException) { enemyObservations.Clear(); }
+        }
+    }
+
+    static JsonObject ObserveEnemyBehavior(NPC enemy)
+    {
+        lock (enemyObservations)
+        {
+            if (enemyObservationWorld != Main.worldID) RestoreEnemyObservations("");
+            if (!enemyObservations.TryGetValue(enemy.type, out var observed))
+                enemyObservations[enemy.type] = observed = new EnemyObservation();
+            if (observed.Samples == 0 || observed.LastTick != Main.GameUpdateCount)
+            {
+                observed.Samples++;
+                if (enemy.velocity.Y < 0) observed.AscentSamples++;
+                observed.LastTick = Main.GameUpdateCount;
+            }
+            observed.MaxHorizontalSpeed = Math.Max(observed.MaxHorizontalSpeed, Math.Abs(enemy.velocity.X));
+            observed.MaxAscentSpeed = Math.Max(observed.MaxAscentSpeed, -enemy.velocity.Y);
+            if (LastProjectileDamage?["attacker"] is JsonObject attacker && Int(attacker, "npc_type", -1) == enemy.type)
+                observed.HitProjectileType = Int(LastProjectileDamage, "projectile_type", observed.HitProjectileType);
+            return new JsonObject {
+                ["engine_ai_style"] = enemy.aiStyle, ["sample_ticks"] = observed.Samples, ["ascent_samples"] = observed.AscentSamples,
+                ["max_observed_horizontal_speed"] = observed.MaxHorizontalSpeed,
+                ["max_observed_ascent_speed"] = observed.MaxAscentSpeed,
+                ["confirmed_hit_projectile_type"] = observed.HitProjectileType > 0 ? observed.HitProjectileType : (int?)null
+            };
+        }
+    }
+
     internal static JsonObject CombatAssessment(int radius)
     {
         if (radius is < 1 or > 60) throw new ArgumentException("radius需要1..60格。");
         var p = Main.LocalPlayer;
+        float jungleSpikePoisonChance = p.buffImmune[BuffID.Poisoned] ? 0f : .625f;
         JsonArray SelfBlast(Item weapon)
         {
             int type = weapon.shoot;
@@ -5887,7 +7863,6 @@ public static partial class AgentTools
                 ["walk_direction"] = StateSpacePlanner.PeekWalkIntent()?.Direction,
                 ["keys"] = "Bitmask: 1=left, 2=right, 4=jump, 8=up, 16=down. These are queued route inputs, not newly simulated predictions." },
             ["fall_forecast"] = NavigationSurvival.AssessFall(p),
-            ["cover_candidates"] = CoverCandidates(p, radius),
             ["preferred_weapon_type"] = CombatLoadout.PreferredType,
             ["contextual_weapon"] = CombatLoadout.ContextualPreference,
             ["navigation_options"] = AgentNavigationIntent.Options(),
@@ -5898,15 +7873,26 @@ public static partial class AgentTools
                 && Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center) <= radius * 16)
                 .OrderBy(shot => Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center)).Take(12)
                 .Select(shot => (JsonNode)new JsonObject { ["type"] = shot.type, ["damage"] = shot.damage,
+                    ["tile_collision"] = shot.tileCollide,
                     ["estimated_player_damage"] = FightCoordinator.EstimateProjectileDamage(p, shot),
+                    ["poison_on_hit_chance"] = shot.type == ProjectileID.JungleSpike ? jungleSpikePoisonChance : (float?)null,
                     ["x"] = shot.Center.X / 16, ["y"] = shot.Center.Y / 16,
                     ["width_tiles"] = shot.width / 16f, ["height_tiles"] = shot.height / 16f,
                     ["vx_pixels_per_tick"] = shot.velocity.X * (shot.extraUpdates + 1),
                     ["vy_pixels_per_tick"] = shot.velocity.Y * (shot.extraUpdates + 1) }).ToArray()),
             ["targets"] = new JsonArray(targets.Select(n => (JsonNode)new JsonObject
             {
-                ["who"] = n.whoAmI, ["type"] = n.type, ["hp"] = n.life, ["contact_damage"] = n.damage, ["defense"] = n.defense,
+                ["who"] = n.whoAmI, ["type"] = n.type, ["hp"] = n.life, ["max_hp"] = n.lifeMax,
+                ["contact_damage"] = n.damage, ["defense"] = n.defense,
+                ["estimated_contact_damage"] = FightCoordinator.EstimateIncomingDamage(p, n.damage),
+                ["ranged_attack"] = n.type == NPCID.SpikedJungleSlime ? new JsonObject
+                {
+                    ["projectile_type"] = ProjectileID.JungleSpike,
+                    ["estimated_player_damage"] = FightCoordinator.EstimateIncomingDamage(p, 13 * 2),
+                    ["poison_on_hit_chance"] = jungleSpikePoisonChance
+                } : null,
                 ["ignores_tiles"] = n.noTileCollide, ["ignores_gravity"] = n.noGravity,
+                ["observed_behavior"] = ObserveEnemyBehavior(n),
                 ["name"] = Lang.GetNPCNameValue(n.type),
                 ["x"] = n.Center.X / 16, ["y"] = n.Center.Y / 16,
                 ["width_tiles"] = n.width / 16f, ["height_tiles"] = n.height / 16f,
@@ -5932,6 +7918,72 @@ public static partial class AgentTools
                         ["line_or_reach_passed"] = FightCoordinator.CanHitTarget(p, entry.item, n.Center, n.width / 2f) };
                     }).ToArray())
             }).ToArray()) };
+    }
+
+    static JsonObject FollowTravel(Player player, int radius)
+    {
+        var teammate = TeammateState();
+        var snapshot = new JsonObject { ["teammate"] = teammate, ["tick"] = Main.GameUpdateCount };
+        if (teammate == null || Bool(teammate, "within_follow_range")) return snapshot;
+        var anchors = RailBoostTargets(player);
+        snapshot["rail_boost_targets"] = anchors;
+        if (anchors.Count == 0) return snapshot;
+        if (BotState.Follow?.Recent is { Count: > 0 } recent) snapshot["recent_arrivals"] = recent.DeepClone();
+        var scene = CombatAssessment(radius);
+        foreach (var field in new[] { "player", "rail_routes", "fall_forecast", "targets", "projectiles" })
+        {
+            var value = scene[field];
+            scene.Remove(field);
+            snapshot[field] = value;
+        }
+        snapshot["running"] = new JsonObject {
+            ["max_run_speed"] = player.maxRunSpeed, ["acc_run_speed"] = player.accRunSpeed,
+            ["acceleration"] = player.runAcceleration, ["slowdown"] = player.runSlowdown,
+            ["interaction_range_tiles"] = new JsonArray(Player.tileRangeX, Player.tileRangeY)
+        };
+        return snapshot;
+    }
+
+    static bool CanInteractWithRail(Player player, int x, int y) =>
+        player.IsInTileInteractionRange(x, y, TileReachCheckSettings.Simple);
+
+    internal static JsonArray RailBoostTargets(Player player)
+    {
+        var targets = new JsonArray();
+        if (player.dead || player.mount.Active || railBoost is { Result.Task.IsCompleted: false }) return targets;
+        var center = player.Center;
+        int cx = (int)(center.X / 16f), cy = (int)(center.Y / 16f);
+        var rails = new List<(int X, int Y, int Direction, float DistanceSquared)>();
+        for (int x = cx - Player.tileRangeX - 1; x <= cx + Player.tileRangeX; x++)
+        for (int y = cy - Player.tileRangeY - 1; y <= cy + Player.tileRangeY; y++)
+        {
+            if (!WorldGen.InWorld(x, y) || !CanInteractWithRail(player, x, y)) continue;
+            var tile = Main.tile[x, y];
+            if (!tile.HasUnactuatedTile || tile.TileType != TileID.MinecartTrack
+                || Control.ForbiddenAt(ControlBehavior.Navigation, x, y)) continue;
+            var delta = new Microsoft.Xna.Framework.Vector2(x * 16f + 8f, y * 16f + 8f) - center;
+            int direction = Math.Sign(delta.X);
+            if (direction != 0 && !player.Hitbox.Contains(x * 16 + 8, y * 16 + 8))
+                rails.Add((x, y, direction, delta.LengthSquared()));
+        }
+        var runs = new List<(int Y, int Start, int End)>();
+        foreach (var rail in rails.OrderBy(rail => rail.DistanceSquared))
+        {
+            var run = runs.FindIndex(run => run.Y == rail.Y && rail.X >= run.Start && rail.X <= run.End);
+            if (run < 0)
+            {
+                bool TrackAt(int x) => WorldGen.InWorld(x, rail.Y)
+                    && Main.tile[x, rail.Y].HasUnactuatedTile && Main.tile[x, rail.Y].TileType == TileID.MinecartTrack;
+                int start = rail.X, end = rail.X;
+                while (TrackAt(start - 1)) start--;
+                while (TrackAt(end + 1)) end++;
+                run = runs.Count;
+                runs.Add((rail.Y, start, end));
+            }
+            targets.Add(new JsonObject { ["x"] = rail.X, ["y"] = rail.Y, ["direction"] = rail.Direction,
+                ["run_start_x"] = runs[run].Start, ["run_end_x"] = runs[run].End });
+        }
+        return targets;
     }
 
     internal static JsonArray ReachableRailRoutes(Player player)
@@ -5967,7 +8019,7 @@ public static partial class AgentTools
                 int x = feetX + dx * direction;
                 for (int y = feetY - 1; y <= feetY + 1; y++)
                 {
-                    if (!Clear(x, y) || !Reach.CanInteract(player, x, y)) continue;
+                    if (!Clear(x, y) || !CanInteractWithRail(player, x, y)) continue;
                     int span = 1;
                     while (span < 24 && Clear(x + span * direction, y)) span++;
                     if (span < 16) continue;
@@ -5981,109 +8033,161 @@ public static partial class AgentTools
         return routes;
     }
 
-    static JsonArray CoverCandidates(Player player, int radius)
+    static JsonArray CoverCandidates(Player player)
     {
-        var result = new JsonArray();
-        if (player.dead || player.gravDir != 1 || player.velocity.Y != 0
-            || !ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)) return result;
-        var materials = player.inventory.Take(50).Select((item, slot) => (item, slot))
-            .Where(v => !v.item.IsAir && !v.item.favorited && v.item.stack > 0 && v.item.createTile >= 0
+        if (player.dead || !ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true))
+            return new JsonArray();
+
+        var candidates = new List<(JsonObject Option, float Distance, int Count)>();
+        var enclosures = new List<JsonObject>();
+        var occupants = TerrainInspection.CoverOccupants().ToArray();
+        var nearby = Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.life > 0
+            && Microsoft.Xna.Framework.Vector2.DistanceSquared(n.Center, player.Center) <= 25 * 16 * 25 * 16).ToArray();
+        var materials = player.inventory.Take(58).Select((item, slot) => (item, slot))
+            .Where(v => !v.item.IsAir && v.item.stack > 0 && v.item.createTile >= 0
                 && Main.tileSolid[v.item.createTile] && !Main.tileSolidTop[v.item.createTile])
-            .OrderByDescending(v => v.item.stack).Take(2).ToArray();
-        if (materials.Length == 0) return result;
-        int bottom = (int)Math.Ceiling(player.Bottom.Y / 16f) - 1;
+            .DistinctBy(v => v.item.type);
         int previous = player.selectedItem;
-        bool ClearLine(Microsoft.Xna.Framework.Vector2 target)
-            => Collision.CanHitLine(player.Center, 1, 1, target, 1, 1);
-        var enemies = Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.damage > 0
-            && !n.noTileCollide && Microsoft.Xna.Framework.Vector2.Distance(n.Center, player.Center) <= radius * 16
-            && ClearLine(n.Center)).ToArray();
-        var shots = Main.projectile.Where(s => s != null && s.active && s.hostile && s.damage > 0 && s.tileCollide
-            && Microsoft.Xna.Framework.Vector2.Distance(s.Center, player.Center) <= radius * 16
-            && Microsoft.Xna.Framework.Vector2.Dot(s.velocity, player.Center - s.Center) > 0 && ClearLine(s.Center)).ToArray();
-        if (enemies.Length + shots.Length == 0) return result;
-
-        bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !TacticalCoverProtected(x, y) && !Main.tile[x, y].HasTile
-            && (Main.tile[x, y].LiquidAmount == 0 || Main.tile[x, y].LiquidType != Terraria.ID.LiquidID.Lava)
-            && Reach.CanPlace(player, x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y);
-        void AddCover(string side, Item item, int x, int y, int count, int existing, NPC[] blocked, Projectile[] intercepted) =>
-            result.Add(new JsonObject { ["id"] = $"cover_{side}_{x}_{y}_{count}_{item.type}",
-                ["side"] = side, ["item_type"] = item.type, ["item_name"] = item.Name,
-                ["available"] = item.stack, ["existing_cells"] = existing, ["cost"] = count, ["estimated_use_ticks"] = Math.Max(1, item.useTime) * count,
-                ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = y,
-                    ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true },
-                ["intercepts_npcs"] = new JsonArray(blocked.Select(n => (JsonNode)JsonValue.Create(n.whoAmI)).ToArray()),
-                ["intercepts_projectiles"] = new JsonArray(intercepted.Select(s => (JsonNode)JsonValue.Create(s.whoAmI)).ToArray()),
-                ["scope"] = "Predicted terrain occlusion at the current position. Enemies can move around cover. Placement and effects require verification." });
-
         try
         {
-            int top = (int)(player.position.Y / 16);
-            int center = (int)(player.Center.X / 16);
             foreach (var (item, slot) in materials)
             {
                 player.selectedItem = slot;
-                var overhead = (from y in Enumerable.Range(top - 3, 3)
-                                from x in Enumerable.Range(center - 2, 5)
-                                where Fits(x, y) && MazeWand.BlockAnchor(x, y)
-                                let row = y * 16 + 8
-                                let blocked = enemies.Where(n => n.Center.Y < y * 16
-                                    && (int)((n.Center.X + (row - n.Center.Y) / (player.Center.Y - n.Center.Y)
-                                        * (player.Center.X - n.Center.X)) / 16) == x).ToArray()
-                                let intercepted = shots.Where(s => s.Center.Y < y * 16 && s.velocity.Y > 0
-                                    && (int)((s.Center.X + (row - s.Center.Y) / s.velocity.Y * s.velocity.X) / 16) == x
-                                    && Math.Abs(s.Center.X + (player.Center.Y - s.Center.Y) / s.velocity.Y * s.velocity.X
-                                        - player.Center.X) < (player.width + s.width) / 2f).ToArray()
-                                where blocked.Length + intercepted.Length > 0
-                                orderby intercepted.Length descending, blocked.Length descending, y descending,
-                                    Math.Abs(x - center)
-                                select (x, y, blocked, intercepted)).FirstOrDefault();
-                if (overhead.blocked != null)
-                    AddCover("above", item, overhead.x, overhead.y, 1, 0, overhead.blocked, overhead.intercepted);
-            }
-            foreach (var (item, slot) in materials)
-            foreach (int side in new[] { -1, 1 })
-            foreach (int gap in new[] { 2, 3 })
-            {
-                int x = side < 0 ? (int)(player.position.X / 16) - gap : (int)((player.position.X + player.width - 1) / 16) + gap;
-                if (!WorldGen.InWorld(x, bottom + 1) || !WorldGen.InWorld(x, bottom - 3)) continue;
-                var footing = Main.tile[x, bottom + 1];
-                bool hasFooting = footing.HasUnactuatedTile && Main.tileSolid[footing.TileType] && !Main.tileSolidTop[footing.TileType];
-                player.selectedItem = slot;
-                int existing = Enumerable.Range(0, 4).TakeWhile(i => Main.tile[x, bottom - i].HasUnactuatedTile
-                    && Main.tile[x, bottom - i].TileType == item.createTile).Count();
-                int cost = 4 - existing;
-                if (cost == 0) continue;
-                bool Crosses(Microsoft.Xna.Framework.Vector2 target, int start, int count)
+                int rx = Player.tileRangeX + item.tileBoost + player.blockRange;
+                int ry = Player.tileRangeY + item.tileBoost + player.blockRange;
+                int left = (int)Math.Ceiling(player.position.X / 16f - rx);
+                int right = (int)Math.Floor((player.position.X + player.width) / 16f + rx - 1f);
+                int top = (int)Math.Ceiling(player.position.Y / 16f - ry);
+                int bottom = (int)Math.Floor((player.position.Y + player.height) / 16f + ry - 2f);
+                bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !Main.tile[x, y].HasTile
+                    && !TacticalCoverProtected(x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y)
+                    && !TerrainInspection.CoverCellOccupied(occupants, x, y);
+                bool CanFill(int x, int y) => x >= left && x <= right && y >= top && y <= bottom && Fits(x, y);
+                if (player.gravDir == 1 && player.velocity.Y == 0
+                    && CoverEnclosure(item, player.Hitbox, null, nearby, CanFill) is { } shelter)
+                    enclosures.Add(shelter);
+                foreach (var enemy in nearby.Where(n => !n.boss && !n.noGravity && !n.noTileCollide
+                    && n.aiStyle == NPCAIStyleID.Slime && n.velocity.Y == 0))
+                    if (CoverEnclosure(item, enemy.Hitbox, enemy, nearby, CanFill) is { } trap)
+                        enclosures.Add(trap);
+
+                for (int x = left; x <= right; x++)
+                for (int y = top; y <= bottom; y++)
                 {
-                    float dx = target.X - player.Center.X;
-                    if (Math.Abs(dx) < 1) return false;
-                    float t = (x * 16 + 8 - player.Center.X) / dx;
-                    float y = player.Center.Y + t * (target.Y - player.Center.Y);
-                    return t > 0 && t < 1 && y >= (start - count + 1) * 16 && y < (start + 1) * 16;
-                }
-                var possible = new List<(int Start, int Count, int CoveredBase)>();
-                if (hasFooting && item.stack >= cost && Enumerable.Range(existing, cost).All(i => Fits(x, bottom - i)))
-                    possible.Add((bottom - existing, cost, existing));
-                else if (!hasFooting || Enumerable.Range(existing, cost).Any(i => Main.tile[x, bottom - i].HasTile))
-                    for (int y = bottom; y >= bottom - 3; y--)
+                    if (!Fits(x, y) || !MazeWand.BlockAnchor(x, y)) continue;
+                    float distance = Microsoft.Xna.Framework.Vector2.DistanceSquared(player.Center, new(x * 16 + 8, y * 16 + 8));
+                    int limit = Math.Min(item.stack, Math.Min(200, y - top + 1));
+                    for (int count = 1; count <= limit && Fits(x, y - count + 1); count++)
                     {
-                        if (!Fits(x, y) || !MazeWand.BlockAnchor(x, y)) continue;
-                        for (int count = 1; count <= item.stack && y - count + 1 >= bottom - 3 && Fits(x, y - count + 1); count++)
-                            possible.Add((y, count, 0));
+                        var option = new JsonObject {
+                            ["id"] = $"cover_{x}_{y}_{count}_{item.type}",
+                            ["item_name"] = item.Name, ["cost"] = count,
+                            ["estimated_use_ticks"] = Math.Max(1, item.useTime) * count,
+                            ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = y,
+                                ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true, ["combat_cover"] = true }
+                        };
+                        candidates.Add((option, distance, count));
                     }
-                if (possible.Count == 0) continue;
-                var cover = possible.Select(span => (span.Start, span.Count,
-                        Npcs: enemies.Where(n => Crosses(n.Center, span.Start + span.CoveredBase, span.Count + span.CoveredBase)).ToArray(),
-                        Shots: shots.Where(s => Crosses(s.Center, span.Start + span.CoveredBase, span.Count + span.CoveredBase)).ToArray()))
-                    .Where(c => c.Npcs.Length + c.Shots.Length > 0)
-                    .OrderByDescending(c => c.Npcs.Length + c.Shots.Length).ThenBy(c => c.Count).FirstOrDefault();
-                if (cover.Count == 0) continue;
-                AddCover(side < 0 ? "left" : "right", item, x, cover.Start, cover.Count, existing, cover.Npcs, cover.Shots);
+                }
             }
         }
         finally { player.selectedItem = previous; }
-        return result;
+        return new JsonArray(enclosures.OrderBy(v => Int(v, "cost")).Select(v => (JsonNode)v)
+            .Concat(candidates.OrderBy(v => v.Distance).ThenBy(v => v.Count).Select(v => v.Option)).ToArray());
+    }
+
+    static JsonObject CoverEnclosure(Item material, Microsoft.Xna.Framework.Rectangle body, NPC target, NPC[] nearby,
+        Func<int, int, bool> canFill)
+    {
+        int nearLeft = body.Left / 16 - 1, nearRight = (body.Right - 1) / 16 + 1;
+        int nearTop = body.Top / 16 - 1, baseRow = (body.Bottom - 1) / 16 + 1;
+        bool Solid(int x, int y)
+        {
+            if (!WorldGen.InWorld(x, y)) return false;
+            var tile = Main.tile[x, y];
+            return tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]
+                && !tile.IsHalfBlock && (int)tile.Slope == 0;
+        }
+        bool HasFloor(int x)
+        {
+            if (!WorldGen.InWorld(x, baseRow)) return false;
+            var tile = Main.tile[x, baseRow];
+            return tile.HasUnactuatedTile && (Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType]);
+        }
+        if (!Enumerable.Range(nearLeft + 1, nearRight - nearLeft - 1).Any(HasFloor)) return null;
+
+        var frames = from left in Enumerable.Range(nearLeft - 2, 3)
+                     from right in Enumerable.Range(nearRight, 3)
+                     from top in Enumerable.Range(nearTop - 2, 3)
+                     from bottom in Enumerable.Range(baseRow, 3)
+                     orderby (right - left) + (bottom - top)
+                     select (left, right, top, bottom);
+        JsonObject best = null;
+        int bestCount = int.MaxValue;
+        bool bestHasExit = false;
+        foreach (var (left, right, top, bottom) in frames)
+        {
+            var perimeter = new List<(int X, int Y)>();
+            for (int y = bottom; y >= top; y--)
+            for (int x = left; x <= right; x++)
+                if ((x == left || x == right || y == top || y == bottom) && !Solid(x, y))
+                    perimeter.Add((x, y));
+            if (perimeter.Count == 0 || perimeter.Count > material.stack
+                || (target != null || bestHasExit) && perimeter.Count >= bestCount
+                || perimeter.Any(cell => !canFill(cell.X, cell.Y))) continue;
+            var interior = new Microsoft.Xna.Framework.Rectangle((left + 1) * 16, (top + 1) * 16,
+                (right - left - 1) * 16, (bottom - top - 1) * 16);
+            if (target != null && interior.Intersects(Main.LocalPlayer.Hitbox)
+                || nearby.Any(n => n != target && !n.noTileCollide && interior.Intersects(n.Hitbox))) continue;
+
+            if (target != null)
+            {
+                int nearWall = Main.LocalPlayer.Center.X < body.Center.X ? left : right;
+                perimeter = perimeter.OrderBy(cell => cell.Y == top ? 0 : cell.X == nearWall ? 1 : 2).ToList();
+            }
+            var ordered = new List<(int X, int Y)>();
+            while (perimeter.Count > 0)
+            {
+                int next = perimeter.FindIndex(cell => MazeWand.BlockAnchor(cell.X, cell.Y)
+                    || ordered.Any(built => Math.Abs(built.X - cell.X) + Math.Abs(built.Y - cell.Y) == 1));
+                if (next < 0) break;
+                ordered.Add(perimeter[next]);
+                perimeter.RemoveAt(next);
+            }
+            if (perimeter.Count != 0) continue;
+            string kind = target == null ? "shelter" : "trap";
+            var exits = new JsonArray();
+            if (target == null)
+            {
+                int feet = (body.Bottom - 1) / 16;
+                var openingRows = Enumerable.Range(body.Top / 16, feet - body.Top / 16 + 1).ToArray();
+                foreach (int side in new[] { -1, 1 })
+                {
+                    int x = side < 0 ? left : right;
+                    int outer = x + side;
+                    if (openingRows.All(y => ordered.Contains((x, y)) && WorldGen.InWorld(outer, y)
+                        && (!Main.tile[outer, y].HasUnactuatedTile || !Main.tileSolid[Main.tile[outer, y].TileType]))
+                        && Solid(outer, feet + 1))
+                        exits.Add(new JsonObject { ["direction"] = side,
+                            ["cells"] = new JsonArray(openingRows.Select(y => (JsonNode)new JsonArray(x, y)).ToArray()) });
+                }
+            }
+            bool hasExit = exits.Count > 0;
+            if (!hasExit && bestHasExit || hasExit == bestHasExit && ordered.Count >= bestCount) continue;
+            best = new JsonObject {
+                ["id"] = $"{kind}_{left}_{top}_{right}_{bottom}_{material.type}_{target?.whoAmI ?? -1}",
+                ["kind"] = kind, ["target"] = target?.whoAmI, ["target_type"] = target?.type,
+                ["item_name"] = material.Name, ["item"] = material.type.ToString(),
+                ["tile_type"] = material.createTile, ["exits"] = exits,
+                ["cost"] = ordered.Count, ["estimated_use_ticks"] = Math.Max(1, material.useTime) * ordered.Count,
+                ["bounds"] = new JsonArray(left, top, right, bottom),
+                ["cells"] = new JsonArray(ordered.Select(cell => (JsonNode)new JsonArray(cell.X, cell.Y)).ToArray())
+            };
+            bestCount = ordered.Count;
+            bestHasExit = hasExit;
+            if (bestCount == 1 && (target != null || bestHasExit)) break;
+        }
+        return best;
     }
 
     static async Task<JsonObject> BuildBridge(JsonObject args, CancellationToken token)
@@ -6110,13 +8214,23 @@ public static partial class AgentTools
                 }
             }
             if (Bool(result, "accepted")) result = await Wait("/bridge_status", "running", "/bridge_stop", 0, token);
-            if (allowed == null || allowed.Count == 0) return result;
+            bool canClear = allowed is { Count: > 0 };
+            int covered = Int(result, "placed") + Int(result, "already_there");
+            int start = Int(segment, "from_x");
+            bool reposition = Text(result, "reason") == "bridge_footing_changed"
+                && covered > 0 && covered <= Math.Abs((long)to - start);
+            if (!canClear && !reposition && start == from) return result;
             placed += Int(result, "placed");
             already += Int(result, "already_there");
             result["placed"] = placed; result["already_there"] = already;
             result["wanted"] = Math.Abs((long)from - to) + 1;
             result["cleared"] = cleared.DeepClone();
-            if (Text(result, "outcome") != "blocked" || Text(result, "reason") is not ("occupied" or "bridge_cell_unavailable")
+            if (reposition)
+            {
+                segment["from_x"] = start + Math.Sign(to - start) * covered;
+                continue;
+            }
+            if (!canClear || Text(result, "outcome") != "blocked" || Text(result, "reason") is not ("occupied" or "bridge_cell_unavailable")
                 || result["target_cell"] is not JsonArray { Count: 2 } cell || cell[1].GetValue<int>() != row)
                 return result;
             int x = cell[0].GetValue<int>();
@@ -6170,6 +8284,25 @@ public static partial class AgentTools
             || Terraria.ID.TileID.Sets.Falling[tile] || Main.tileFrameImportant[tile] && !Main.tileSolidTop[tile])
             return new JsonObject { ["error"] = "bridge_material_not_safe_support", ["item_type"] = itemType };
         var player = Main.LocalPlayer;
+        int direction = from <= to ? 1 : -1;
+        int wanted = Math.Abs(to - from) + 1;
+        int already = 0;
+        int first = from;
+        for (; already < wanted; already++, first += direction)
+        {
+            var existing = Main.tile[first, row];
+            if (!existing.HasUnactuatedTile || existing.TileType != tile) break;
+        }
+        if (already == wanted || ItemUseCoordinator.PlatformPlacementBlocker(player.inventory[slot], first, row) == "no_anchor")
+        {
+            bool complete = already == wanted;
+            if (!complete) DiagLog.Write($"[bridge] preflight no_anchor at ({first},{row}) before approach");
+            return new JsonObject { ["outcome"] = complete ? "done" : "blocked", ["running"] = false, ["phase"] = "done",
+                ["item"] = itemType.ToString(), ["dir"] = direction, ["placed"] = 0, ["already_there"] = already,
+                ["wanted"] = wanted, ["reason"] = complete ? "" : "no_anchor", ["target_cell"] = new JsonArray(first, row),
+                ["origin"] = new JsonArray(ActExecutor.OriginCx(player), ActExecutor.OriginCy(player)),
+                ["on_ground"] = player.velocity.Y == 0f, ["vel_x"] = player.velocity.X };
+        }
         if (requireAnotherEntry || ActExecutor.OriginCy(player) != row - 1)
         {
             int? entry = Enumerable.Range(-3, 7).Select(dx => from + dx).Where(x =>
@@ -6191,6 +8324,7 @@ public static partial class AgentTools
     {
         string protectAction = Bool(args, "preserve_for_action") ? Actions.ActiveHandle : null;
         bool local = Bool(args, "local");
+        bool cover = local && Bool(args, "combat_cover");
         if (local && (args["x"] == null || args["y"] == null)) throw new ArgumentException("local放置需要明确世界格坐标x/y。");
         int count = Math.Clamp(Int(args, "n", 1), 1, 200);
         int placed = 0;
@@ -6202,6 +8336,14 @@ public static partial class AgentTools
                 payload["world"] = new JsonArray(Int(args, "x") + i * Int(args, "step_x"), Int(args, "y") + i * Int(args, "step_y"));
             var result = await NativeAgent.OnMain(() =>
             {
+                if (cover && payload["world"] is JsonArray cell)
+                {
+                    int x = cell[0].GetValue<int>(), y = cell[1].GetValue<int>();
+                    string error = TacticalCoverProtected(x, y) ? "cover_cell_protected_housing"
+                        : TerrainInspection.CoverCellOccupied(TerrainInspection.CoverOccupants(), x, y) ? "cover_cell_actor_overlap" : null;
+                    if (error != null)
+                        return new JsonObject { ["error"] = error, ["outcome"] = "blocked", ["world"] = cell.DeepClone(), ["verified"] = false };
+                }
                 if (local && payload["world"] is JsonArray target
                     && PlaceAction.BlockedByStationaryActor(Text(payload, "item"), target[0].GetValue<int>(), target[1].GetValue<int>()))
                     return new JsonObject { ["error"] = "placement_player_overlap", ["outcome"] = "blocked", ["reason"] = "player_overlap",
@@ -6226,6 +8368,7 @@ public static partial class AgentTools
             {
                 placement["world"] = payload["world"]?.DeepClone();
                 placement["expected_tile"] = result["cells"]?.AsArray().FirstOrDefault()?["type"]?.DeepClone();
+                placement["expected_wall"] = result["cells"]?.AsArray().FirstOrDefault()?["wall_type"]?.DeepClone();
             }
             if (Text(result, "error") == "placement_no_progress")
                 await NativeAgent.OnMain(() => { StopInputs(preserveAttack: Actions.HasAttack); return true; }, token);
@@ -6261,8 +8404,19 @@ public static partial class AgentTools
             if (Text(result, "outcome") != "done") break;
             placed++;
         }
-        return new JsonObject { ["ok"] = placed == count, ["outcome"] = placed == count ? "done" : placed > 0 ? "partial" : "stuck",
+        var response = new JsonObject { ["ok"] = placed == count, ["outcome"] = placed == count ? "done" : placed > 0 ? "partial" : "stuck",
             ["placed"] = placed, ["wanted"] = count, ["cells"] = cells };
+        if (placed != count && cells.LastOrDefault() is JsonObject failed)
+        {
+            string reason = Text(failed, "reason");
+            if (string.IsNullOrEmpty(reason)) reason = Text(failed, "error");
+            if (!string.IsNullOrEmpty(reason)) response["reason"] = reason;
+            if ((failed["stopped_at"] ?? failed["world"]) is JsonNode target) response["stopped_at"] = target.DeepClone();
+            else if (args["x"] != null && args["y"] != null)
+                response["stopped_at"] = new JsonArray(Int(args, "x") + placed * Int(args, "step_x"), Int(args, "y") + placed * Int(args, "step_y"));
+            if (cover && failed["error"] is JsonNode error) response["error"] = error.DeepClone();
+        }
+        return response;
     }
 
     internal static JsonObject PlacementProgress(NavigationProgress progress, double elapsed, JsonObject placement)
@@ -6322,37 +8476,90 @@ public static partial class AgentTools
     internal static async Task<string> ReadWiki(string name, JsonObject args, CancellationToken token, HttpClient client = null)
     {
         bool search = name == "wiki_search";
-        string query = search
-            ? "action=query&list=search&srsearch=" + Uri.EscapeDataString(Text(args, "query")) + "&srlimit=5"
-            : "action=parse&prop=text&disablelimitreport=1&redirects=1&page=" + Uri.EscapeDataString(Text(args, "title"));
-        token.ThrowIfCancellationRequested();
-        string text = null;
-        lock (wikiResponses)
-            if (wikiResponses.TryGetValue(query, out var cached) && Stopwatch.GetElapsedTime(cached.FetchedAt).TotalMinutes < 5)
-                text = cached.Text;
-        bool fetched = text == null;
-        if (fetched)
+        async Task<JsonNode> Fetch(string query)
         {
+            token.ThrowIfCancellationRequested();
+            lock (wikiResponses)
+                if (wikiResponses.TryGetValue(query, out var cached) && Stopwatch.GetElapsedTime(cached.FetchedAt).TotalMinutes < 5)
+                    return JsonNode.Parse(cached.Text);
             using var request = new HttpRequestMessage(HttpMethod.Get, "https://terraria.wiki.gg/api.php?format=json&" + query);
             request.Headers.UserAgent.ParseAdd("TerraBlind/1.0");
             using var response = await (client ?? Wiki).SendAsync(request, token);
             response.EnsureSuccessStatusCode();
-            text = await response.Content.ReadAsStringAsync(token);
+            string text = await response.Content.ReadAsStringAsync(token);
+            var data = JsonNode.Parse(text);
+            if (text.Length <= 512_000 && (data?["query"]?["search"] is JsonArray || data?["parse"]?["text"]?["*"] != null))
+                lock (wikiResponses)
+                {
+                    if (wikiResponses.Count >= 32 && !wikiResponses.ContainsKey(query))
+                        wikiResponses.Remove(wikiResponses.MinBy(pair => pair.Value.FetchedAt).Key);
+                    wikiResponses[query] = (Stopwatch.GetTimestamp(), text);
+                }
+            return data;
         }
-        var data = JsonNode.Parse(text);
-        string html = search ? null : data?["parse"]?["text"]?["*"]?.GetValue<string>();
-        var matches = search ? data?["query"]?["search"] : null;
-        if (fetched && text.Length <= 512_000 && (matches is JsonArray || html != null))
-            lock (wikiResponses)
+
+        if (search)
+        {
+            var matches = await Fetch("action=query&list=search&srsearch=" + Uri.EscapeDataString(Text(args, "query")) + "&srlimit=5");
+            return (matches?["query"]?["search"] ?? matches).ToJsonString();
+        }
+
+        string title = Text(args, "title");
+        string requestedSection = Text(args, "section").Trim();
+        int offset = Int(args, "offset");
+        const string parse = "action=parse&disablelimitreport=1&redirects=1";
+        string pageQuery = "&page=" + Uri.EscapeDataString(title);
+        string articleQuery = parse + "&prop=text%7Csections%7Crevid" + pageQuery;
+        var article = (await Fetch(articleQuery))?["parse"];
+        string html = article?["text"]?["*"]?.GetValue<string>();
+        if (html == null) return new JsonObject { ["error"] = "wiki_not_found", ["title"] = title }.ToJsonString();
+        var sections = (article["sections"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+            .Where(entry => entry["index"] != null)
+            .Select(entry => new JsonObject
             {
-                if (wikiResponses.Count >= 32 && !wikiResponses.ContainsKey(query))
-                    wikiResponses.Remove(wikiResponses.MinBy(pair => pair.Value.FetchedAt).Key);
-                wikiResponses[query] = (Stopwatch.GetTimestamp(), text);
+                ["index"] = entry["index"].ToString(),
+                ["title"] = WikiPlainText(entry["line"]?.ToString() ?? "").Trim(),
+                ["anchor"] = entry["anchor"]?.DeepClone()
+            }).ToArray();
+        const int sectionLimit = 32;
+        JsonArray SectionList(IEnumerable<JsonObject> entries) => new(entries.Take(sectionLimit)
+            .Select(entry => entry.DeepClone()).ToArray());
+        JsonObject section = null;
+        if (requestedSection.Length > 0)
+        {
+            var matching = sections.Where(entry => string.Equals(entry["index"].ToString(), requestedSection, StringComparison.Ordinal)).ToArray();
+            if (matching.Length == 0)
+                matching = sections.Where(entry => string.Equals(entry["title"].ToString(), requestedSection, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(entry["anchor"]?.ToString(), requestedSection, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matching.Length != 1)
+                return new JsonObject { ["error"] = matching.Length == 0 ? "wiki_section_not_found" : "wiki_section_ambiguous",
+                    ["title"] = title, ["requested_section"] = requestedSection,
+                    ["sections"] = SectionList(matching.Length == 0 ? sections : matching) }.ToJsonString();
+            section = matching[0];
+            string sectionQuery = parse + "&prop=text%7Crevid" + pageQuery + "&section=" + Uri.EscapeDataString(section["index"].ToString());
+            var content = (await Fetch(sectionQuery))?["parse"];
+            html = content?["text"]?["*"]?.GetValue<string>();
+            if (html == null)
+                return new JsonObject { ["error"] = "wiki_section_unavailable", ["title"] = title, ["section"] = section.DeepClone() }.ToJsonString();
+            if (article["revid"] != null && content["revid"] != null && !JsonNode.DeepEquals(article["revid"], content["revid"]))
+            {
+                lock (wikiResponses)
+                {
+                    wikiResponses.Remove(articleQuery);
+                    wikiResponses.Remove(sectionQuery);
+                }
+                return new JsonObject { ["error"] = "wiki_revision_changed", ["title"] = title, ["section"] = section.DeepClone() }.ToJsonString();
             }
-        if (search) return (matches ?? data).ToJsonString();
-        if (html == null) return new JsonObject { ["error"] = "wiki_not_found", ["title"] = Text(args, "title") }.ToJsonString();
-        var page = WikiPage(Text(args, "title"), html);
-        await ObserveWikiTiles(page, token);
+        }
+        var page = WikiPage(title, html, offset);
+        string canonicalTitle = article["title"]?.ToString() ?? title;
+        page["url"] = "https://terraria.wiki.gg/wiki/" + Uri.EscapeDataString(canonicalTitle.Replace(' ', '_'))
+            + (section?["anchor"] is JsonValue anchor ? "#" + Uri.EscapeDataString(anchor.ToString()) : "");
+        page["revision"] = article["revid"]?.DeepClone();
+        page["section"] = section?.DeepClone();
+        page["sections"] = SectionList(sections);
+        page["sections_truncated"] = sections.Length > sectionLimit;
+        if (offset == 0 && page["error"] == null) await ObserveWikiTiles(page, token);
         return page.ToJsonString();
     }
 
@@ -6396,14 +8603,21 @@ public static partial class AgentTools
         return page;
     }
 
-    internal static JsonObject WikiPage(string title, string html)
+    static string WikiPlainText(string value) => System.Net.WebUtility.HtmlDecode(
+        System.Text.RegularExpressions.Regex.Replace(value, "<[^>]+>", " "));
+
+    internal static JsonObject WikiPage(string title, string html, int offset = 0)
     {
-        string Plain(string value) => System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(value, "<[^>]+>", " "));
+        string plain = WikiPlainText(html);
+        if (offset < 0 || offset > plain.Length || offset < plain.Length && char.IsLowSurrogate(plain[offset]))
+            return new JsonObject { ["title"] = title, ["error"] = "wiki_offset_out_of_range", ["text_length"] = plain.Length };
+        int end = offset + Math.Min(plain.Length - offset, 6000);
+        if (end < plain.Length && char.IsLowSurrogate(plain[end])) end--;
         var ids = new JsonArray();
         int total = 0;
         foreach (System.Text.RegularExpressions.Match entry in System.Text.RegularExpressions.Regex.Matches(html, @"<li\b[^>]*>(.*?)</li>", System.Text.RegularExpressions.RegexOptions.Singleline))
         {
-            string label = System.Text.RegularExpressions.Regex.Replace(Plain(entry.Groups[1].Value), @"\s+", " ").Trim();
+            string label = System.Text.RegularExpressions.Regex.Replace(WikiPlainText(entry.Groups[1].Value), @"\s+", " ").Trim();
             var match = System.Text.RegularExpressions.Regex.Match(label, @"^Internal (Item|Tile|NPC|Projectile) ID\s*:\s*(\d+)(?:\s*\((\d+)\))?$");
             if (!match.Success || !int.TryParse(match.Groups[2].Value, out int type)) continue;
             int? style = null;
@@ -6420,15 +8634,82 @@ public static partial class AgentTools
                 ["catalog_matches"] = AgentCatalog.Query(constants, type.ToString())["matches"].DeepClone(),
                 ["wiki_style"] = style, ["label"] = label });
         }
-        string plain = Plain(html);
         return new JsonObject { ["title"] = title, ["listed_ids"] = ids, ["listed_ids_truncated"] = total > 32,
             ["listed_ids_detail"] = "仅提取页面明确列出的Internal ID，catalog_matches是本机原版编号目录对应名称，不是运行时掉落验证；wiki_style不是frame_x/frame_y。来源条件仍需阅读正文，变体需现场查证。未匹配的格式不会猜测，空列表不证明没有编号。",
-            ["text"] = plain[..Math.Min(plain.Length, 6000)], ["text_truncated"] = plain.Length > 6000 };
+            ["text"] = plain[offset..end], ["offset"] = offset, ["text_length"] = plain.Length,
+            ["text_truncated"] = end < plain.Length, ["next_offset"] = end < plain.Length ? end : null };
     }
 }
 
 internal sealed class AgentContext
 {
+    internal static JsonArray NoteFields() => new("player", "world", "permanent_max_health", "agent", "other_players",
+        "task_plan", "action_tasks", "inventory_slots", "ammo_slots", "equipment_slots", "last_damage", "opportunities");
+
+    internal static JsonObject WorkNote(JsonObject state)
+    {
+        var note = new JsonObject
+        {
+            ["snapshot_tick"] = (state["snapshot_tick"] ?? state["tick"])?.DeepClone(),
+            ["world"] = state["world"]?.DeepClone(),
+            ["player"] = Pick(state["player"], "hp", "max_hp", "dead", "mana", "defense", "pos", "biome",
+                "in_liquid", "breath", "max_breath", "suffocating", "potion_delay_ticks"),
+            ["permanent_max_health"] = state["permanent_max_health"]?.DeepClone(),
+            ["agent"] = Pick(state["agent"], "player_id", "instruction_player_id", "auto_attack", "auto_dodge",
+                "pvp_target", "bot_inbox_unread", "status")
+        };
+        if (state["task_plan"] is JsonObject plan)
+        {
+            var progress = Pick(plan, "mode", "revision", "status", "current_step", "ready_steps");
+            if (plan["steps"] is JsonArray steps)
+                progress["steps"] = new JsonArray(steps.Select(s => (JsonNode)Pick(s, "id", "description", "status")).ToArray());
+            note["task_plan"] = progress;
+        }
+        if (state["action_tasks"] is JsonArray actions)
+        {
+            var live = actions.Where(a => a["status"]?.ToString() is "running" or "queued" or "paused").ToArray();
+            var current = live.Length > 0 ? live : actions.TakeLast(1);
+            note["action_tasks"] = new JsonArray(current.Select(a =>
+            {
+                var action = Pick(a, "handle", "tool", "status", "task_node", "after_handle");
+                if (a["args"] is JsonObject args) action["args"] = Pick(args, "x", "y", "target", "type", "count", "slot");
+                if (a["result"] is JsonObject result) action["result"] = Pick(result, "done", "status", "reason", "error");
+                return (JsonNode)action;
+            }).ToArray());
+        }
+        if (state["inventory_slots"] is JsonArray bag)
+            note["bag_slot_type_stack_name"] = new JsonArray(bag.Where(s => s["type"]?.GetValue<int>() > 0)
+                .Select(s => (JsonNode)new JsonArray(s["slot"]?.DeepClone(), s["type"].DeepClone(),
+                    s["stack"]?.DeepClone(), s["name"]?.DeepClone())).ToArray());
+        if (state["equipment_slots"] is JsonArray equipment)
+            note["equipment_slots"] = new JsonArray(equipment.Where(s => s["type"]?.GetValue<int>() > 0)
+                .Select(s => (JsonNode)Pick(s, "slot", "kind", "type", "name")).ToArray());
+        if (state["ammo_slots"] is JsonObject { Count: > 0 } ammo) note["ammo_slots"] = ammo.DeepClone();
+        if (state["other_players"] is JsonArray { Count: > 0 } players)
+            note["other_players"] = new JsonArray(players.Select(p => (JsonNode)Pick(p, "id", "name", "hp", "dead", "pos", "team", "pvp", "hosted_bot")).ToArray());
+        if (state["last_damage"] is JsonObject damage)
+            note["last_damage"] = Pick(damage, "tick", "damage", "npc_type", "projectile_type");
+        if (state["opportunities"] is JsonArray { Count: > 0 } opportunities)
+        {
+            note["opportunity_count"] = opportunities.Count;
+            note["selected"] = new JsonArray(opportunities.Where(o => o["status"]?.ToString() is "take" or "executing")
+                .Select(o => (JsonNode)Pick(o, "name", "x", "y", "status", "reason")).ToArray());
+        }
+        return note;
+    }
+
+    internal static void BriefReviews(JsonArray reviews)
+    {
+        foreach (var review in reviews.OfType<JsonObject>())
+        {
+            if (review["kind"]?.ToString() != "tactical_review" || review["evidence"] is not JsonObject evidence
+                || evidence["observed"] is not JsonObject observed || observed["tick"] == null) continue;
+            if (observed["choice"] != null)
+                evidence["observed"] = Pick(observed, "tick", "choice", "request_id", "outcome", "reason");
+            evidence["historical_detail"] = $"触发时记录，非当前现场。原始证据用get_state({{fields:['watch_event/{review["id"]}']}})。";
+        }
+    }
+
     JsonObject previous;
     internal void Reset() => previous = null;
 
@@ -6472,6 +8753,18 @@ internal sealed class AgentContext
             current.Remove(field);
         if (state["inventory_slots"] is JsonArray inventory)
             current["inventory_slots"] = Index(inventory.Where(item => item["type"]?.GetValue<int>() > 0), "slot");
+        if (current["terrain"]?["near_body_tiles"] is JsonArray { Count: > 1 } tiles)
+        {
+            var shared = new JsonObject();
+            foreach (var field in tiles[0].AsObject().ToArray())
+            {
+                if (field.Key is "x" or "y" or "type" || field.Value == null
+                    || !tiles.All(tile => JsonNode.DeepEquals(tile[field.Key], field.Value))) continue;
+                shared[field.Key] = field.Value.DeepClone();
+                foreach (var tile in tiles) tile.AsObject().Remove(field.Key);
+            }
+            if (shared.Count > 0) current["terrain"]["common_to_all_near_body_tiles"] = shared;
+        }
         foreach (string field in new[] { "town_npcs", "enemies" })
             if (state[field] is JsonArray entities) current[field] = Index(entities, "who");
         if (state["combat"]?["active"]?.GetValue<bool>() == false)

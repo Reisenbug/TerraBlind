@@ -12,9 +12,11 @@ public sealed class AgentTaskPlan
     int _cursor;
     int _progress;
     int _revision;
+    int _lastEditRevision;
     bool _dag;
     bool _requireActionPolicy;
     bool _passingChestsOnly;
+    bool _requireJointArrival;
     string _beforeHardmode;
     Func<int, string[]> _bossNames;
     public int Cursor => _cursor;
@@ -22,8 +24,43 @@ public sealed class AgentTaskPlan
     internal bool HasDag => _dag;
     internal string CurrentNodeId => _cursor < _steps.Count ? _steps[_cursor]["id"]?.ToString() : null;
     internal string CurrentDescription => _cursor < _steps.Count ? _steps[_cursor]["description"]?.ToString() : null;
+    internal string Objective => _goal;
+    internal bool RequireJointArrival
+    {
+        get => _requireJointArrival;
+        set
+        {
+            _requireJointArrival = value;
+            bool changed = false;
+            foreach (var step in _steps.Where(step => step["status"].ToString() != "completed"))
+            {
+                var conditions = step["conditions"].AsArray();
+                for (int i = 0; i < conditions.Count; i++)
+                {
+                    var condition = conditions[i].AsObject();
+                    if (condition["kind"].ToString() is not ("position" or "biome") || condition.ContainsKey("together") == value) continue;
+                    if (value) condition["together"] = true;
+                    else condition.Remove("together");
+                    step["best_actual"][i] = 0;
+                    step.Remove("evidence");
+                    changed = true;
+                }
+            }
+            if (changed) _lastEditRevision = ++_revision;
+        }
+    }
     public int Progress => _progress;
     internal int ExecutionRevision(string id) => (_steps.FirstOrDefault(step => step["id"]?.ToString() == id)?["revisions"] as JsonArray)?.Count ?? 0;
+    internal int? NavigationArrivalRadius(string id, int x, int y)
+    {
+        if (!_dag || id == null) return null;
+        var step = _steps.FirstOrDefault(s => s["id"]?.ToString() == id);
+        if (step == null || !Ready(step)) return null;
+        return step["conditions"].AsArray().Where(condition => condition["kind"]?.ToString() == "position"
+            && condition["x"].GetValue<int>() == x && condition["y"].GetValue<int>() == y)
+            .Select(condition => (int?)condition["radius"].GetValue<int>()).Min();
+    }
+
     internal int PassingHealthTarget(string owner, Func<JsonObject, int> measure)
     {
         if (!_dag || owner == null) return 0;
@@ -45,17 +82,20 @@ public sealed class AgentTaskPlan
         bool BiomeMatches(JsonArray checks) => checks.Where(condition => condition["kind"].ToString() == "biome")
             .All(condition => measure(condition.AsObject()) >= condition["count"].GetValue<int>());
     }
+    internal bool ReservesItem(int type) => Incomplete && _steps.Any(step =>
+        step["conditions"].AsArray().Any(c => c["kind"]?.ToString() == "item" && c["type"]?.GetValue<int>() == type));
+
     public bool RequiresNodeExecution => _dag && Incomplete;
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
     static bool PreparationOnly(JsonObject step, bool requireActionPolicy)
-        => AgentScript.PreparationOnly(step["script"].ToString())
-            || requireActionPolicy && !AgentTools.HasGoalActionPolicy(step);
+        => step["conditions"].AsArray().Count == 0 || AgentScript.PreparationOnly(step["script"].ToString())
+            || requireActionPolicy && !AgentScript.ContainsInput(step["script"].ToString());
 
     static bool NeedsPreparation(JsonObject step, Func<JsonObject, int> measure) => step?["preparation_only"]?.GetValue<bool>() == true
         && !ConditionsMet(step, measure);
 
     internal static bool ConditionsMet(JsonObject step, Func<JsonObject, int> measure)
-        => step["conditions"].AsArray().All(node =>
+        => step["conditions"].AsArray().Count > 0 && step["conditions"].AsArray().All(node =>
         {
             var condition = node.AsObject();
             int baseline = condition["kind"]?.ToString() is "npc_kills" or "chests_looted" ? condition["baseline"].GetValue<int>() : 0;
@@ -71,20 +111,22 @@ public sealed class AgentTaskPlan
         var next = _steps.Where(s => s["status"]?.ToString() != "completed"
             && (s["id"]?.ToString() == owner
                 || s["depends_on"].AsArray().All(d => d?.ToString() == owner || completed.Contains(d.ToString())))).ToArray();
-        var direct = next.Where(s => NeedsPreparation(s, measure));
+        bool NeedsPlanWork(JsonObject step) => NeedsPreparation(step, measure)
+            || _requireActionPolicy && !ConditionsMet(step, measure) && !AgentTools.HasGoalActionPolicy(step);
+        var direct = next.Where(NeedsPlanWork);
         if (prefetchFollowing && owner != null)
         {
             var activeFrontier = next.Select(s => s["id"].ToString()).ToHashSet();
             direct = direct.Concat(_steps.Where(s => s["status"]?.ToString() != "completed"
                 && !activeFrontier.Contains(s["id"].ToString())
                 && s["depends_on"].AsArray().All(d => activeFrontier.Contains(d.ToString()) || completed.Contains(d.ToString()))
-                && NeedsPreparation(s, measure)).Take(1));
+                && NeedsPlanWork(s)).Take(1));
         }
         return new JsonArray(direct
             .Select(s => s["id"].DeepClone()).ToArray());
     }
 
-    public void Reset() { _steps.Clear(); _goal = null; _cursor = _progress = 0; _dag = _requireActionPolicy = false; SetObjective(null, null); _revision++; }
+    public void Reset() { _steps.Clear(); _goal = null; _cursor = _progress = 0; _dag = _requireActionPolicy = false; SetObjective(null, null); _lastEditRevision = ++_revision; }
 
     internal void SetObjective(string objective, Func<int, string[]> bossNames)
     {
@@ -105,7 +147,8 @@ public sealed class AgentTaskPlan
         if (_passingChestsOnly)
         {
             bool ChestCondition(JsonNode condition) => condition["kind"].ToString() == "chests_looted";
-            var chestGate = steps.FirstOrDefault(step => step["conditions"].AsArray().All(ChestCondition));
+            var chestGate = steps.FirstOrDefault(step => step["conditions"].AsArray().Count > 0
+                && step["conditions"].AsArray().All(ChestCondition));
             if (chestGate != null)
                 throw new InvalidOperationException($"opportunistic_chest_gate: Remove the chests_looted condition in {chestGate["id"]}. Use automatic in-reach chest looting along the primary route. Connect main steps to their actual prerequisites.");
             foreach (var step in steps)
@@ -167,23 +210,23 @@ public sealed class AgentTaskPlan
         if (dag) ValidateProgression(parsed);
         if (requireActionPolicy && !parsed.Any(step => step["depends_on"].AsArray().Count == 0
             && step["preparation_only"]?.GetValue<bool>() == false))
-            throw new ArgumentException("action_handoff_required: 至少提交一个可立即执行的根节点及备用动作。");
+            throw new ArgumentException("action_handoff_required: 至少提交一个有实际验收条件和可执行脚本的根节点。");
         _steps.Clear(); _steps.AddRange(parsed); _goal = goal; _cursor = _progress = 0;
         _dag = dag;
         _requireActionPolicy = requireActionPolicy;
         SelectReady();
-        _revision++;
+        _lastEditRevision = ++_revision;
         return Snapshot();
     }
 
     internal void RestoreDag(JsonObject checkpoint, Func<JsonObject, int> measure)
     {
-        var restored = new AgentTaskPlan();
+        var restored = new AgentTaskPlan { RequireJointArrival = RequireJointArrival || checkpoint["joint_arrival_required"]?.GetValue<bool>() == true };
         restored.Create(checkpoint, measure);
         foreach (var saved in checkpoint["steps"].AsArray())
         {
             if (saved["status"]?.ToString() != "completed" || saved["evidence"] is not JsonArray evidence
-                || evidence.Count != saved["conditions"].AsArray().Count
+                || evidence.Count == 0 || evidence.Count != saved["conditions"].AsArray().Count
                 || evidence.Any(item => item?["met"]?.GetValue<bool>() != true)) continue;
             var step = restored._steps.First(node => node["id"].ToString() == saved["id"].ToString());
             step["status"] = "completed";
@@ -193,15 +236,16 @@ public sealed class AgentTaskPlan
             step["status"] = "pending";
         _steps.Clear();
         _steps.AddRange(restored._steps);
+        _requireJointArrival = restored.RequireJointArrival;
         _goal = restored._goal;
         _dag = _requireActionPolicy = true;
         foreach (var step in _steps) step["preparation_only"] = PreparationOnly(step, true);
         _progress = 0;
         SelectReady();
-        _revision++;
+        _lastEditRevision = ++_revision;
     }
 
-    static List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)
+    List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)
     {
         var parsed = new List<JsonObject>();
         var ids = new HashSet<string>();
@@ -209,14 +253,18 @@ public sealed class AgentTaskPlan
         {
             var step = node as JsonObject ?? throw new InvalidOperationException("步骤必须是对象。");
             string id = step["id"]?.GetValue<string>();
-            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id) || string.IsNullOrWhiteSpace(step["description"]?.GetValue<string>())
-                || step["conditions"] is not JsonArray conditions || conditions.Count == 0)
-                throw new InvalidOperationException("步骤需要唯一 id、description 和非空 conditions。");
+            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id) || string.IsNullOrWhiteSpace(step["description"]?.GetValue<string>()))
+                throw new InvalidOperationException("步骤需要唯一 id 和 description。");
             var copy = new JsonObject { ["id"] = id, ["description"] = step["description"].DeepClone(),
                 ["status"] = "pending", ["conditions"] = new JsonArray(), ["best_actual"] = new JsonArray() };
             if (dag && step["depends_on"] != null && step["depends_on"] is not JsonArray)
                 throw new InvalidOperationException($"DAG节点{id}的depends_on必须为数组。");
             var dependencies = step["depends_on"] as JsonArray ?? new JsonArray();
+            if (step["conditions"] != null && step["conditions"] is not JsonArray)
+                throw new InvalidOperationException($"节点{id}的conditions必须为数组。");
+            var conditions = step["conditions"] as JsonArray ?? new JsonArray();
+            if (conditions.Count == 0 && (!dag || dependencies.Count == 0))
+                throw new InvalidOperationException($"节点{id}需要可验收的conditions；仅后续DAG节点允许先留空。");
             string script = step["script"]?.GetValue<string>();
             if (dag && string.IsNullOrWhiteSpace(script))
             {
@@ -230,7 +278,6 @@ public sealed class AgentTaskPlan
             {
                 copy["script"] = script;
                 if (step["on_failure"] != null) copy["on_failure"] = step["on_failure"].GetValue<string>();
-                copy["preparation_only"] = PreparationOnly(copy, requireActionPolicy);
                 copy["workflow"] = "dag-" + Guid.NewGuid().ToString("N");
             }
             foreach (var condition in conditions)
@@ -241,6 +288,8 @@ public sealed class AgentTaskPlan
                     || kind is not ("permanent_health" or "position" or "biome" or "tiles" or "housing" or "chests_looted") && check["type"]?.GetValue<int>() is not > 0)
                     throw new InvalidOperationException("条件支持 permanent_health、position、biome、tiles、housing、item、equipped、npc_kills、npc_alive、chests_looted；count及物品/NPC的type必须为正数。");
                 var verified = new JsonObject { ["kind"] = kind, ["count"] = check["count"].DeepClone() };
+                if (kind is "position" or "biome" && (RequireJointArrival || check["together"]?.GetValue<bool>() == true))
+                    verified["together"] = true;
                 if (kind == "chests_looted" && check["initially_locked"] != null)
                     verified["initially_locked"] = check["initially_locked"].GetValue<bool>();
                 if (kind is "position" or "housing")
@@ -278,6 +327,7 @@ public sealed class AgentTaskPlan
                 copy["conditions"].AsArray().Add(verified);
                 copy["best_actual"].AsArray().Add(Math.Min(kind is "npc_kills" or "chests_looted" ? 0 : value, check["count"].GetValue<int>()));
             }
+            if (dag) copy["preparation_only"] = PreparationOnly(copy, requireActionPolicy);
             parsed.Add(copy);
         }
         return parsed;
@@ -332,13 +382,21 @@ public sealed class AgentTaskPlan
     {
         var step = _steps.FirstOrDefault(s => s["id"]?.ToString() == id);
         if (!_dag || step == null || !Ready(step)) throw new InvalidOperationException("需要前置已验收的DAG节点。");
+        if (step["conditions"].AsArray().Count == 0) throw new InvalidOperationException("先补齐DAG草稿的验收条件。");
         return new JsonObject { ["code"] = step["script"].DeepClone(), ["workflow"] = step["workflow"].DeepClone() };
+    }
+
+    void CheckEditRevision(JsonObject args)
+    {
+        if (args["expected_revision"] is not JsonValue value || !value.TryGetValue<int>(out int expected)
+            || expected < _lastEditRevision || expected > _revision)
+            throw new InvalidOperationException($"计划内容已改变或版本无效。当前 task_plan.revision={_revision}，请核对后再提交。");
     }
 
     public JsonObject Revise(JsonObject args, Func<JsonObject, int> measure)
     {
-        if (!_dag || !Incomplete || args["expected_revision"]?.GetValue<int>() != _revision)
-            throw new InvalidOperationException("需要当前未完成DAG的revision。");
+        if (!_dag || !Incomplete) throw new InvalidOperationException("需要未完成的DAG计划。");
+        CheckEditRevision(args);
         string reason = args["reason"]?.GetValue<string>();
         var changes = args["nodes"] as JsonArray ?? new JsonArray();
         var additions = args["add_nodes"] as JsonArray ?? new JsonArray();
@@ -354,32 +412,60 @@ public sealed class AgentTaskPlan
             step["added_revision"] = _revision;
         }
         var seen = new HashSet<string>();
+        var layoutEdits = new List<string>();
         foreach (var change in changes)
         {
             string id = change["id"]?.GetValue<string>();
             var step = revised.FirstOrDefault(s => s["id"]?.ToString() == id);
             if (step == null || !seen.Add(id) || step["status"]?.ToString() == "completed")
                 throw new InvalidOperationException("只能修改已有未完成节点，不得重复修改。");
-            if (change["script"] == null && change["depends_on"] == null && change["on_failure"] == null)
-                throw new ArgumentException("需要script、depends_on或on_failure修改。");
+            if (change["script"] == null && change["depends_on"] == null && change["on_failure"] == null && change["conditions"] == null)
+                throw new ArgumentException("需要script、depends_on、on_failure或草稿conditions修改。");
             if (change["script"] != null)
             {
                 if (string.IsNullOrWhiteSpace(change["script"].GetValue<string>())) throw new ArgumentException("script不能为空。");
                 step["script"] = change["script"].DeepClone();
             }
             if (change["on_failure"] != null) step["on_failure"] = change["on_failure"].GetValue<string>();
-            step["preparation_only"] = PreparationOnly(step, _requireActionPolicy);
             if (change["depends_on"] != null)
                 step["depends_on"] = (change["depends_on"] as JsonArray ?? throw new ArgumentException("depends_on需要数组。")).DeepClone();
+            if (change["conditions"] != null)
+            {
+                if (change["conditions"] is not JsonArray { Count: > 0 } conditions)
+                    throw new ArgumentException("conditions需要非空数组。");
+                var previous = step["conditions"].AsArray();
+                if (previous.Count > 0)
+                {
+                    if (previous.Count != conditions.Count || !previous.Zip(conditions).All(pair =>
+                        pair.First["kind"]?.ToString() == "tiles" && pair.Second?["kind"]?.ToString() == "tiles"
+                        && JsonNode.DeepEquals(pair.First["type"], pair.Second["type"])))
+                        throw new ArgumentException("现有conditions仅允许修正中间施工布局，保留条件数量和方块类型。");
+                    layoutEdits.Add(id);
+                }
+                var draft = step.DeepClone().AsObject();
+                draft["conditions"] = change["conditions"].DeepClone();
+                var prepared = ParseSteps(new JsonArray(draft), true, measure, _requireActionPolicy)[0];
+                step["conditions"] = prepared["conditions"].DeepClone();
+                step["best_actual"] = prepared["best_actual"].DeepClone();
+                step.Remove("evidence");
+            }
+            if (step["conditions"].AsArray().Count == 0 && step["depends_on"].AsArray().Count == 0)
+                throw new InvalidOperationException($"节点{id}成为根节点前需要可验收的conditions。");
+            step["preparation_only"] = PreparationOnly(step, _requireActionPolicy);
             var history = step["revisions"] as JsonArray;
             if (history == null) step["revisions"] = history = new JsonArray();
             history.Add(new JsonObject { ["reason"] = reason, ["revision"] = _revision,
                 ["before_script"] = _steps.First(s => s["id"]?.ToString() == id)["script"].DeepClone(),
                 ["before_on_failure"] = _steps.First(s => s["id"]?.ToString() == id)["on_failure"]?.DeepClone(),
                 ["before_dependencies"] = _steps.First(s => s["id"]?.ToString() == id)["depends_on"].DeepClone() });
+            if (layoutEdits.Contains(id))
+                history[^1]["before_conditions"] = _steps.First(s => s["id"]?.ToString() == id)["conditions"].DeepClone();
         }
         revised.AddRange(added);
         ValidateDependencies(revised);
+        foreach (string id in layoutEdits)
+            if (!HasDependent(_steps, id) || !HasDependent(revised, id))
+                throw new InvalidOperationException("终点施工验收条件必须保留。");
         ValidateProgression(revised);
         _steps.Clear(); _steps.AddRange(revised);
         if (!Ready(_steps[_cursor]))
@@ -387,14 +473,17 @@ public sealed class AgentTaskPlan
             if (_steps[_cursor]["status"]?.ToString() == "active") _steps[_cursor]["status"] = "pending";
             SelectReady();
         }
-        _revision++;
+        _lastEditRevision = ++_revision;
         return Snapshot();
+
+        static bool HasDependent(List<JsonObject> steps, string id)
+            => steps.Any(step => step["depends_on"].AsArray().Any(dependency => dependency.ToString() == id));
     }
 
     public JsonObject Patch(JsonObject args, Func<JsonObject, int> measure)
     {
-        if (!Incomplete || args["expected_revision"]?.GetValue<int>() != _revision)
-            throw new InvalidOperationException("计划已改变或已完成，请重新读取task_plan.revision。");
+        if (!Incomplete) throw new InvalidOperationException("需要未完成的计划。");
+        CheckEditRevision(args);
         string reason = args["reason"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(reason) || args["changes"] is not JsonArray changes || changes.Count is < 1 or > 32)
             throw new ArgumentException("修正需要reason与1..32项changes。");
@@ -439,7 +528,7 @@ public sealed class AgentTaskPlan
             if (history == null) edit.Step["condition_corrections"] = history = new JsonArray();
             history.Add(new JsonObject { ["before"] = edit.Before, ["after"] = edit.After.DeepClone(), ["reason"] = reason });
         }
-        _revision++;
+        _lastEditRevision = ++_revision;
         var result = Snapshot(); result["corrected"] = true; result["verified"] = false;
         return result;
     }
@@ -462,14 +551,34 @@ public sealed class AgentTaskPlan
         }
     }
 
-    public JsonObject Advance(string id, Func<JsonObject, int> measure)
+    public JsonObject Advance(string id, Func<JsonObject, int> measure, bool preparingHandoff = false)
     {
         var step = _steps.FirstOrDefault(s => s["id"]?.ToString() == id);
         if (step == null || !Ready(step))
             throw new InvalidOperationException("只能验证前置已完成的未完成节点。");
         Observe(measure);
+        bool passed = VerifyStep(step, measure);
+        if (preparingHandoff && _dag && passed)
+        {
+            while (Incomplete && _steps[_cursor] is { } next
+                && next["depends_on"].AsArray().Any(parent => parent.ToString() == step["id"].ToString())
+                && next["conditions"].AsArray().All(c => c["kind"].ToString() == "chests_looted")
+                && AgentScript.PreparationOnly(next["script"].ToString(), out bool usesPrograms, "collect_treasure") && !usesPrograms)
+            {
+                Observe(measure);
+                if (!VerifyStep(next, measure)) break;
+                step = next;
+            }
+        }
+        var result = Snapshot();
+        result["verified"] = passed;
+        return result;
+    }
+
+    bool VerifyStep(JsonObject step, Func<JsonObject, int> measure)
+    {
         var evidence = new JsonArray();
-        bool passed = true;
+        bool passed = step["conditions"].AsArray().Count > 0;
         foreach (var node in step["conditions"].AsArray())
         {
             var condition = node.AsObject();
@@ -487,9 +596,7 @@ public sealed class AgentTaskPlan
             if (_steps[_cursor] == step) SelectReady();
             _revision++;
         }
-        var result = Snapshot();
-        result["verified"] = passed;
-        return result;
+        return passed;
     }
 
     public void Record(string tool, string output, bool action = false, string nodeId = null)
@@ -592,6 +699,7 @@ public sealed class AgentTaskPlan
         ["goal"] = _goal, ["status"] = _steps.Count == 0 ? "none" : Incomplete ? _steps[_cursor]["status"]?.DeepClone() : JsonValue.Create("completed"),
         ["cursor"] = _cursor, ["progress_revision"] = _progress, ["revision"] = _revision,
         ["mode"] = _dag ? "dag" : "sequential",
+        ["joint_arrival_required"] = RequireJointArrival,
         ["ready_steps"] = new JsonArray(_steps.Where(Ready).Select(s => s["id"].DeepClone()).ToArray()),
         ["current_step"] = Incomplete ? _steps[_cursor]["id"]?.DeepClone() : null,
         ["steps"] = new JsonArray(_steps.Select(step => step.DeepClone()).ToArray())

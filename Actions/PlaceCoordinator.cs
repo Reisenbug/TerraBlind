@@ -14,7 +14,15 @@ namespace TerraBlind
 
 	public class PlaceCoordinator : ModSystem
 	{
-		public static volatile PlaceRequest Active;
+		sealed class ActorState
+		{
+		    public volatile PlaceRequest Active;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static PlaceRequest Active { get => BotState.Active; set => BotState.Active = value; }
 
 		public static bool IsActive => Active != null && Active.RemainingFrames > 0;
 

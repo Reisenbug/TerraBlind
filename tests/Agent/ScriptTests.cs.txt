@@ -30,10 +30,26 @@ static class ScriptTests
 
     static async Task PassingChestDetour()
     {
+        var receipt = await AgentScript.Run("""
+            const event={tool:'collect_treasure',args:{x:1,y:2,passing:true},result:{done:false,error:'navigation_incomplete',
+              arrival:{mode:'reach',check:'interaction_reach',target:{x:7,y:20}}}};
+            const failure=navigation_failure(event);
+            return {failure,success:navigation_failure({...event,result:{...event.result,done:true}}),
+              unrelated:navigation_failure({...event,result:{error:'locked',done:false}})};
+            """, 5, (_, _) => { }, (_, _, _) => throw new Exception("classification should not call tools"),
+            _ => Task.CompletedTask, default);
+        var destination = receipt["value"]?["failure"]?["destination"];
+        Check(destination?["x"]?.GetValue<int>() == 7 && destination["mode"]?.ToString() == "interact"
+            && receipt["value"]["success"] == null && receipt["value"]["unrelated"] == null,
+            "navigation recovery lost an embedded arrival or classified a non-navigation error: " + receipt);
         var calls = new List<int>();
         var result = await AgentScript.Run("""
-            return skill('passing_chest',0,{destination:{x:40,y:20},attempted:[],
-              chests:[{x:7,y:20,in_reach:true},{x:12,y:20},{x:15,y:20},{x:17,y:20}]});
+            const input={destination:{x:40,y:20},tried:{},
+              chests:[{x:7,y:20,in_reach:true},{x:12,y:20},{x:14,y:20},{x:15,y:20},{x:17,y:20}]};
+            const first=skill('passing_chest',0,input);
+            input.tried[first.key]=first.attempt;
+            input.chests=[{x:15,y:20}];
+            return {first,repeated:skill('passing_chest',0,input)};
             """, 5, (_, _) => { }, (name, args, _) =>
         {
             int x = args["x"].GetValue<int>();
@@ -41,17 +57,19 @@ static class ScriptTests
             {
                 calls.Add(x);
                 return Task.FromResult(new JsonObject { ["ok"] = true, ["approach_direct_distance"] = x,
-                    ["route_relation"] = new JsonObject { ["extra_direct_distance"] = x == 17 ? 4 : x == 15 ? 6 : 7,
+                    ["route_relation"] = new JsonObject { ["extra_direct_distance"] = x == 17 ? 4 : x == 14 ? 5 : x == 15 ? 6 : 7,
                         ["behind_player"] = x == 17 },
+                    ["direct_corridor_needs_air"] = x == 14,
                     ["direct_corridor_solid_cells"] = new JsonArray(new JsonObject { ["kind"] = "solid" }),
                     ["hazards"] = x == 17 ? new JsonArray(new JsonObject { ["kind"] = "lava", ["on_direct_corridor"] = true }) : new JsonArray() }.ToJsonString());
             }
             Check(name == "collect_treasure" && x == 15 && args["passing"].GetValue<bool>(), "passing chest bypassed the bounded approach or chose the larger detour");
-            return Task.FromResult("{\"new_chest_loot_verified\":true}");
+            return Task.FromResult("{\"outcome\":\"timeout\",\"error\":\"navigation_incomplete\"}");
         }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("passing_chest")));
-        Check(calls.SequenceEqual(new[] { 12, 15, 17 }) && result["value"]?["verified"]?.GetValue<bool>() == true,
-            "passing chest skipped a short detour because the straight line hit terrain: " + result);
-        Console.WriteLine("PASS: passing chest selects a bounded terrain-aware detour");
+        Check(calls.SequenceEqual(new[] { 12, 14, 15, 17 }) && result["value"]?["first"]?["attempt"]?.GetValue<bool>() == true
+            && result["value"]?["repeated"]?["key"] == null,
+            "passing chest missed the short detour or repeated its failed approach: " + result);
+        Console.WriteLine("PASS: passing chest selects a bounded terrain-aware detour and does not repeat failed approaches");
     }
 
     static async Task OpenAiDecisions()
@@ -72,6 +90,7 @@ static class ScriptTests
               "route":{"type":"choice","instructions":"Choose a route","criteria":{
                 "approach":{"x":18,"safe":false},"retreat":"Move away"}}}}
             """).AsObject();
+        DecisionBackend.ResetUsage();
         var answer = await ScriptDecision.Judge(http, backend, args, default);
         Check(handler.Endpoint == "https://api.openai.com/v1/decisions" && handler.Key == "test-openai-key"
             && handler.Sent["model"].ToString() == "gpt-6-luna"
@@ -85,6 +104,9 @@ static class ScriptTests
             && answer["answers"]["useful"]["noul"].GetValue<double>() == .72, "OpenAI answers broke the script contract");
         handler.Status = System.Net.HttpStatusCode.TooManyRequests;
         var failed = await ScriptDecision.Judge(http, backend, args, default);
+        Check(DecisionBackend.Usage == (2, 0), "Decision attempts must include HTTP errors");
+        DecisionBackend.ResetUsage();
+        Check(DecisionBackend.Usage == (0, 0), "Decision requests carried over to the next world");
         Check(failed["error"].ToString() == "jev_http_error" && failed["provider"].ToString() == "openai"
             && failed["status"].GetValue<int>() == 429 && failed["answers"] == null, "OpenAI HTTP error produced an action");
         handler.Status = System.Net.HttpStatusCode.OK;
@@ -96,6 +118,7 @@ static class ScriptTests
 
     public static async Task Decisions()
     {
+        await ScriptCancellationSignal();
         await OpenAiDecisions();
         await ObservationAfterDeath();
         await IntentContracts();
@@ -113,6 +136,7 @@ static class ScriptTests
         await PreparedGapHandoff(danger: true);
         await CancelledNavigationContinuation();
         await RecoveryContinuationContract();
+        IncidentalProgress();
         WaypointCorrections();
         await GatherObservationPolicy();
         BuiltinDiscovery();
@@ -164,8 +188,7 @@ static class ScriptTests
         await ReactiveHostIntegration(itemUse: true);
         await ReactiveHostIntegration(candidateMode: "ready");
         await ReactiveHostIntegration(candidateMode: "rejected");
-        await ReactiveHostIntegration(candidateMode: "no_prefix");
-        await ReactiveHostIntegration(candidateMode: "no_prefix_rejected");
+        await ReactiveHostIntegration(candidateMode: "stale");
         await ReactiveHostIntegration(longDetour: true);
         await PendingCombatNavigation();
         await PendingCombatNavigation(rejected: true);
@@ -256,6 +279,39 @@ static class ScriptTests
             Console.WriteLine("PASS: policy patch preserves unrelated handlers and keeps the active version on stale, ambiguous or invalid edits");
         }
         finally { AgentTools.Stop(); AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); agent.Unload(); }
+    }
+
+    static async Task ReactionFailureAttribution()
+    {
+        foreach (bool foregroundFails in new[] { false, true })
+        {
+            var programs = new JsonArray(
+                new JsonObject { ["name"] = "travel_probe", ["revision"] = 1,
+                    ["code"] = "tool('get_state'); tool('nav_to',{x:50,y:20});" },
+                new JsonObject { ["name"] = "reaction_probe", ["revision"] = 1,
+                    ["code"] = "tool('get_state'); return {handled:true};" });
+            var result = await AgentScript.Run("""
+                on('tick',()=>skill('reaction_probe',1));
+                skill('travel_probe',1);
+                """, 5, (_, _) => { }, async (name, _, token) =>
+            {
+                var reactions = AgentScript.CurrentReactions.Value;
+                if (name == "get_state")
+                    return foregroundFails != reactions.Handling
+                        ? "{\"error\":\"observation_failed\"}" : "{}";
+                await reactions.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
+                return "{\"done\":true}";
+            }, _ => Task.CompletedTask, default, programs: programs);
+            var calls = result["skill_calls"].AsArray();
+            var reaction = result["reactions"].AsArray().Single();
+            Check(result["ok"].GetValue<bool>() != foregroundFails
+                && (result["failure"] != null) == foregroundFails
+                && (calls[0]["last_failure"] != null) == foregroundFails
+                && (calls[1]["last_failure"] != null) != foregroundFails
+                && (reaction["last_execution"]?["failure"] != null) != foregroundFails,
+                "foreground and reaction recorded each other's failures: " + result);
+        }
+        Console.WriteLine("PASS: reaction tool failure stays with its own execution and skill");
     }
 
     static async Task TaskDropDetour()
@@ -383,7 +439,7 @@ static class ScriptTests
 
     static async Task SurvivalCombatPolicy(bool feedbackIdle = false, bool feedbackNavigation = false)
     {
-        foreach (string scenario in new[] { "navigation", "idle", "idle_after_place", "gather_scan", "fight", "boss", "unchaseable_enemy", "projectile_only", "fall_only", "quiet", "equipment_review", "ranged_review", "progress_review", "progress_stale", "progress_pending" })
+        foreach (string scenario in new[] { "navigation", "idle", "idle_after_place", "gather_scan", "fight", "boss", "unchaseable_enemy", "projectile_only", "fall_only", "quiet", "equipment_review", "ranged_review", "progress_review", "progress_stale", "progress_pending", "progress_stalled" })
         {
             bool boss = scenario == "boss", idle = scenario is "idle" or "idle_after_place" or "fight" or "gather_scan";
             bool feedbackScope=(feedbackIdle&&idle&&scenario!="gather_scan" || feedbackNavigation&&!idle)
@@ -416,8 +472,9 @@ static class ScriptTests
                             phase = i;
                             if (scenario == "idle_after_place" && i == 1) combat["player"]["pos"]["x"] = 320;
                             var reaction = await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject {
-                            ["goal"] = progress ? new JsonObject { ["status"] = "active", ["objective"] = "finish within 25 minutes", ["elapsed_seconds"] = 900 } : null,
-                            ["kind"] = "tick", ["execution"] = new JsonObject { ["tool"] = scenario == "gather_scan" ? "gather" : scenario == "idle_after_place" && i == 1 ? "place_at" : scenario == "fight" ? "fight" : idle ? "idle" : "nav_to",
+                            ["goal"] = progress ? new JsonObject { ["status"] = "active", ["objective"] = "finish within 25 minutes", ["elapsed_seconds"] = 900 }
+                                : scenario == "navigation" ? new JsonObject { ["objective"] = "reach the cave" } : null,
+                            ["kind"] = "tick", ["execution"] = new JsonObject { ["tool"] = scenario == "gather_scan" ? "gather" : scenario == "idle_after_place" && i == 1 ? "place_at" : scenario == "fight" ? "fight" : idle || scenario == "progress_stalled" ? "idle" : "nav_to",
                                 ["phase"] = scenario == "gather_scan" ? "observe_sources" : null,
                                 ["args"] = new JsonObject { ["x"] = 50, ["y"] = 20 } } }, token);
                             if (reaction?["agent_review"] != null) reviews++;
@@ -432,10 +489,17 @@ static class ScriptTests
                                 "combat policy lost the current navigation or retained an idle anchor across construction");
                         return combat.ToJsonString();
                     }
+                    if (name == "get_state" && args["fields"]?.AsArray().Any(field => field.ToString() == "healing_items") == true)
+                        return """{"player":{"potion_delay_ticks":0},"healing_items":[]}""";
+                    if (name == "get_state" && scenario == "navigation" && args["fields"] is JsonArray fields
+                        && fields.Count == 1 && fields[0]?.ToString() == "codex_goal")
+                        throw new Exception("combat re-read the goal already supplied with its navigation event");
                     if (name == "get_state") return progress ? """
                         {"codex_goal":{"native":{"status":"active","objective":"finish within 25 minutes"},"host_wall_elapsed_seconds":900},
-                         "task_plan":{"status":"active","revision":2,"current_step":"prepare","steps":[{"id":"prepare","conditions":[{"kind":"position","x":10,"y":20}]}]},
-                         "inventory_slots":[{"type":9,"stack":100}],"equipment_slots":[]}
+                         "task_plan":{"status":"active","revision":2,"current_step":"prepare","ready_steps":["prepare","resupply"],"steps":[{"id":"prepare","conditions":[{"kind":"position","x":10,"y":20}]}]},
+                         "inventory_slots":[{"type":9,"stack":100}],"equipment_slots":[],
+                         "execution_continuity":{"reason":"no_executable_action","before_first_action":false,"started_tick":100},
+                         "recovery":{"failure_history":[{"tool":"nav_to","evidence":{"reason":"walled_in"}}]}}
                         """ : "{\"codex_goal\":{\"native\":{\"objective\":\"reach the cave\"}}}";
                     if (name == "nearby_drops") return "{\"drops\":[]}";
                     if (name == "script_program") return ScriptLibrary.Example(args["name"].ToString()).ToJsonString();
@@ -459,6 +523,11 @@ static class ScriptTests
                                 && args["state"]["coordinates"]?.ToString().Contains("world tiles (16 pixels)") == true
                                 && args["state"]["current_step"].ToString() == "prepare",
                                 "progress review lost the live clock or current plan");
+                            var criteria = args["questions"]["response"]["criteria"];
+                            Check((criteria["continue"] == null) == (scenario == "progress_stalled")
+                                && criteria["advance_ready_step"] != null
+                                && args["state"]["failures"][0]["evidence"]["reason"].ToString() == "walled_in",
+                                "progress model ignored the executable action or available alternatives");
                             if (scenario == "progress_review" && decisions > 1)
                                 Check(args["state"]["previous_review_request"]?.AsObject().Count == 3
                                     && args["state"]["previous_review_request"]["elapsed_seconds"].GetValue<int>() == 900,
@@ -467,7 +536,8 @@ static class ScriptTests
                             var input = args["state"].DeepClone();
                             if (scenario == "progress_stale") input["plan_revision"] = 1;
                             return new JsonObject { ["status"] = "ready", ["request_id"] = 9, ["input_state"] = input,
-                                ["result"] = JsonNode.Parse("{\"elapsed_ms\":20,\"answers\":{\"response\":{\"choice\":\"review\"}}}") }.ToJsonString();
+                                ["result"] = new JsonObject { ["elapsed_ms"] = 20, ["answers"] = new JsonObject
+                                { ["response"] = new JsonObject { ["choice"] = scenario == "progress_stalled" ? "advance_ready_step" : "review" } } } }.ToJsonString();
                         }
                         Check(args["state"]["instruction"].ToString() == "reach the cave", "travel policy lost the current objective");
                         Check(args["state"]["terrain"]?["rows"]?[0]?.ToString() == "#.", "combat decision lost measured terrain cells");
@@ -490,7 +560,7 @@ static class ScriptTests
             bool inactive = boss || scenario == "quiet";
             Check(result["ok"].GetValue<bool>() && decisions == (inactive ? 0 : scenario == "progress_pending" ? 2 : 3)
                 && updates == (inactive || progress ? 0 : feedbackScope ? 3 : scenario == "idle_after_place" ? 1 : 2)
-                && reviews == (scenario is "equipment_review" or "ranged_review" or "progress_review" or "progress_pending" ? 1 : 0),
+                && reviews == (scenario is "equipment_review" or "ranged_review" or "progress_review" or "progress_pending" or "progress_stalled" ? 1 : 0),
                 "default combat policy blocked pending navigation, repeated a response or touched boss movement: "
                     + scenario + " feedback=" + feedbackIdle + "/" + feedbackNavigation + " decisions=" + decisions + " updates=" + updates + " " + result);
         }
@@ -517,6 +587,23 @@ static class ScriptTests
                 Check(result["error"] == null && result["overrides"]?["rules"]?[0]?["scope"]?.ToString() == "task",
                     "optional control scope was rejected or received a different lifetime: " + result);
                 AgentTools.NewTask();
+            }
+            foreach (string choice in new[] { "keep", "disable" })
+            {
+                AgentTools.ApplyPlayerSafety("unchanged", choice);
+                AgentTools.NewTask("Wait for me.");
+                var pending = AgentTools.Execute("control", new JsonObject { ["operation"] = "deny",
+                    ["behaviors"] = new JsonArray("navigation", "dodge", "attack", "survival"),
+                    ["reason"] = "Wait for instructions" }, default);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!pending.IsCompleted)
+                { Check(clock.Elapsed.TotalSeconds < 5, "wait policy stalled"); agent.PostUpdateEverything(); await Task.Delay(1); }
+                var result = JsonNode.Parse(await pending);
+                Check(result["error"] == null && AgentTools.Control.Check(ControlBehavior.Navigation, ControlChannels.Movement) != null,
+                    "wait failed to suspend navigation: " + result);
+                foreach (var behavior in new[] { ControlBehavior.Dodge, ControlBehavior.Attack, ControlBehavior.Survival })
+                    Check((AgentTools.Control.Check(behavior, ControlChannels.All) == null) == (choice == "keep"),
+                        "self-defense authorization not respected: " + result);
             }
         }
         finally
@@ -956,7 +1043,7 @@ static class ScriptTests
     static async Task SurvivalDecisionPolicy()
     {
         foreach (bool taskPolicy in new[] { false, true })
-        foreach (string scenario in new[] { "recall", "same_landing", "continue", "pending", "healthy", "healed", "near_spawn", "no_item", "boss", "recall_forbidden" })
+        foreach (string scenario in new[] { "recall", "same_landing", "continue", "pending", "healthy", "healed", "near_spawn", "no_item", "boss", "recall_forbidden", "player_forbids_recall" })
         {
             if (taskPolicy && scenario == "recall_forbidden") continue;
             int uses = 0, judgments = 0;
@@ -966,6 +1053,7 @@ static class ScriptTests
             if (scenario == "healthy") combat["player"]["hp"] = 100;
             if (scenario == "healed") player["hp"] = 100;
             if (scenario == "near_spawn") combat["player"]["near_recall_destination"] = true;
+            if (scenario == "player_forbids_recall") combat["player"]["allow_recall"] = false;
             var state = new JsonObject { ["player"] = player, ["codex_goal"] = null, ["healing_items"] = new JsonArray(),
                 ["agent"] = new JsonObject { ["auto_attack"] = true, ["combat_weapon_type"] = 24 },
                 ["inventory_slots"] = scenario == "no_item" ? new JsonArray()
@@ -1016,7 +1104,7 @@ static class ScriptTests
                 }, _ => Task.CompletedTask, default,
                 programs: new ScriptLibrary(Path.Combine(Path.GetTempPath(), "terrablind-direct-task-skills-" + Guid.NewGuid())).Callable());
             Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 2 : scenario == "same_landing" ? 1 : 0)
-                && judgments == (scenario == "recall" ? 3 : scenario is "continue" or "pending" ? 2 : scenario == "same_landing" ? 1 : 0),
+                && judgments == (scenario == "recall" ? 3 : scenario == "pending" ? 2 : scenario is "continue" or "same_landing" ? 1 : 0),
                 "survival decision blocked, repeated a recall, or called the model without need: " + scenario
                     + " task_policy=" + taskPolicy + " " + result);
         }
@@ -1042,6 +1130,8 @@ static class ScriptTests
                 ("高效率，不要死，不要回城。", Terraria.ID.ItemID.RecallPotion, false),
                 ("Return alive. No recall.", Terraria.ID.ItemID.MagicMirror, false),
                 ("不要回城，使用药水。", 288, true),
+                ("Teleport to me and don’t recall.", Terraria.ID.ItemID.RecallPotion, false),
+                ("先别回城，直接传送到我这里。", Terraria.ID.ItemID.MagicMirror, false),
                 ("回城休整", Terraria.ID.ItemID.RecallPotion, true)
             })
             {
@@ -1061,6 +1151,13 @@ static class ScriptTests
                     && (result["error"]?.ToString() == "recall_forbidden_by_task") == !allowed,
                     "task recall restriction changed the wrong item input: " + result);
             }
+            AgentTools.ApplyPlayerSafety("forbid", "unchanged");
+            AgentTools.NewTask("Hold still while I give you a weapon.");
+            Check(!AgentTools.AllowTaskRecall, "new task dropped player recall restriction");
+            using (new HostedAgentContext(new Terraria.Player()))
+                Check(AgentTools.AllowTaskRecall, "recall restriction leaked into a different player");
+            AgentTools.ApplyPlayerSafety("allow", "unchanged");
+            Check(AgentTools.AllowTaskRecall, "explicit permission did not restore recall");
         }
         finally
         {
@@ -1260,6 +1357,64 @@ static class ScriptTests
 
     static async Task NavigationRecoverySkill()
     {
+        var navigation = JsonNode.Parse("""
+            {"done":false,"outcome":"no_progress","reason":"local_route_cycle",
+             "arrival":{"mode":"reach","target":{"x":42,"y":35},"feet":{"x":40,"y":35}},
+             "movement_trace":{"columns":"start_tick,end_tick","samples":[[10,34]]}}
+            """).AsObject();
+        var relay = new JsonObject { ["name"] = "recover_navigation", ["revision"] = 1, ["code"] = "return input;" };
+        var death = await AgentScript.Run("""
+            const result={outcome:'interrupted_by_death',state_after_respawn:{hp:100}};
+            return [navigation_failure({tool:'nav_to',args:{x:10,y:10},result}),
+                navigation_failure({tool:'gather',result:{navigation:{...result,error:'navigation_interrupted_by_death'}}})];
+            """, 5, (_, _) => { }, (_, _, _) => throw new Exception("death classification invoked a tool"),
+            _ => Task.CompletedTask, default);
+        Check(death["value"]?.ToJsonString() == "[null,null]", "death triggered stale route repair: " + death);
+        var largeFailure = await AgentScript.Run("""
+            on('action_failed',event=>skill('recover_navigation',1,navigation_failure(event)));
+            return tool('nav_to',{x:42,y:35}).error;
+            """, 5, (_, _) => { }, (_, _, _) => Task.FromResult(new JsonObject
+            {
+                ["done"] = false, ["error"] = "navigation_incomplete",
+                ["movement_trace"] = new string('x', 49604), ["arrival"] = navigation["arrival"].DeepClone()
+            }.ToJsonString()), _ => Task.CompletedTask, default, programs: new JsonArray(new JsonObject
+            {
+                ["name"] = "recover_navigation", ["revision"] = 1,
+                ["code"] = "return {retry:false,reason:input.navigation.movement_trace.length===49604&&input.destination.x===42?'intact':'lost'};"
+            }));
+        var recovery = largeFailure["skill_calls"]?.AsArray().SingleOrDefault();
+        Check(largeFailure["ok"].GetValue<bool>() && recovery?["result"]?["reason"]?.ToString() == "intact"
+            && recovery["input"] == null && recovery["input_omitted_chars"].GetValue<int>() > 49604,
+            "large navigation evidence was lost or copied into the skill log: " + largeFailure["detail"]);
+        foreach (string action in new[] { "nav_to", "gather", "gather_after_arrival", "craft" })
+        {
+            var receipt = (JsonObject)navigation.DeepClone();
+            if (action == "gather_after_arrival") receipt["done"] = true;
+            var result = await AgentScript.Run("(function(){" + ScriptLibrary.Example("safety_reactions")["code"]
+                + "})();return tool('get_state');", 5, (_, _) => { }, async (_, _, token) =>
+                (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "action_failed",
+                    ["tool"] = action == "gather_after_arrival" ? "gather" : action,
+                    ["args"] = new JsonObject { ["x"] = 99, ["y"] = 88 },
+                    ["result"] = action == "nav_to" ? receipt : action == "craft" ? new JsonObject { ["error"] = "no_materials" }
+                        : new JsonObject { ["last_result"] = new JsonObject { ["result"] = new JsonObject { ["navigation"] = receipt } } }
+                }, token)).ToJsonString(), _ => Task.CompletedTask, default, programs: new JsonArray(relay.DeepClone()));
+            var input = result["value"];
+            Check(result["ok"].GetValue<bool>() && (action is "nav_to" or "gather"
+                    ? JsonNode.DeepEquals(input["navigation"], navigation) && input["tool"]?.ToString() == action
+                        && input["destination"]?["x"]?.GetValue<int>() == 42
+                        && input["destination"]?["y"]?.GetValue<int>() == 35 && input["destination"]?["mode"]?.ToString() == "interact"
+                    : input["retry"]?.GetValue<bool>() == false && result["skill_calls"].AsArray().Count == 0),
+                "the saved recovery skill received missing or unrelated route evidence: " + action + " " + result);
+        }
+        var rejected = await AgentScript.Run("""
+            on('action_failed',()=>{tool('nav_to',{x:4,y:2});return {retry:false,agent_review:{evidence:{}}};});
+            return tool('get_state');
+            """, 5, (_, _) => { }, async (name, _, token) => name == "nav_to"
+                ? """{"done":false,"error":"navigation_incomplete","arrival":{"feet":{"x":6,"y":8}}}"""
+                : (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "action_failed" }, token)).ToJsonString(),
+            _ => Task.CompletedTask, default);
+        Check(rejected["value"]?["agent_review"]?["evidence"]?["recovery_failure"]?["arrival"]?["feet"]?["x"]?.GetValue<int>() == 6,
+            "failed recovery lost the actual landing before review: " + rejected);
         foreach (string scenario in new[] { "contact", "contact_offset", "contact_offset_solid", "plate", "solid", "changed", "absent_removed", "absent_replaced", "absent_unknown", "plate_removed", "failed", "plate_unreached", "unverified", "forbidden", "explosive", "policy_contact", "policy_plate" })
         {
             bool contact = scenario is not ("plate" or "plate_removed" or "plate_unreached" or "forbidden" or "explosive" or "policy_plate");
@@ -1525,6 +1680,9 @@ static class ScriptTests
         int slot = p.selectedItem; bool dead = p.dead; float gravity = p.gravDir;
         var inventory = p.inventory.ToArray(); var npcs = Terraria.Main.npc; var shots = Terraria.Main.projectile;
         var tiles = new List<(int X, int Y, Terraria.Tile Tile)>();
+        var housing = typeof(AgentTools).GetField("housingAreas",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var previousHousing = housing.GetValue(null);
         try
         {
             AgentTools.NewTask(); AgentTools.ControlSession.Reset();
@@ -1542,63 +1700,81 @@ static class ScriptTests
                 Terraria.Main.tile[x, y] = new Terraria.Tile { HasUnactuatedTile = y >= 50, TileType = 1 };
             }
             JsonArray Read() => (JsonArray)typeof(AgentTools).GetMethod("CoverCandidates",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { p, 25 });
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { p });
+            bool Includes(JsonArray choices, int x, int y, int count) => choices.Any(c =>
+                c["action"]["x"].GetValue<int>() == x && c["action"]["y"].GetValue<int>() == y
+                && c["cost"].GetValue<int>() == count);
+            int blockedX = 46;
+            p.inventory[8].stack = 2;
+            p.velocity.Y = 1;
+            Terraria.Main.npc[0].noTileCollide = true;
             var candidates = Read();
-            Check(candidates.Count == 2 && candidates.All(c => c["side"].ToString() == "right") && p.selectedItem == slot,
-                "cover generation lost actual threat side, native state or usable footing: " + candidates);
-            int blockedX = candidates[0]["action"]["x"].GetValue<int>();
-            Terraria.Main.tile[blockedX, 49].LiquidAmount = 255;
-            Terraria.Main.tile[blockedX, 49].LiquidType = Terraria.ID.LiquidID.Water;
-            Check(Read().Count == 2, "cover generation treated ordinary water as lava");
-            Terraria.Main.tile[blockedX, 49].LiquidType = Terraria.ID.LiquidID.Honey;
-            Check(Read().Count == 2, "cover generation treated honey as lava");
-            Terraria.Main.tile[blockedX, 49].LiquidType = Terraria.ID.LiquidID.Lava;
-            Check(Read().Count == 1, "cover generation proposed placing into lava");
-            Terraria.Main.tile[blockedX, 49].LiquidAmount = 0;
+            Check(Includes(candidates, blockedX, 49, 1) && Includes(candidates, blockedX, 49, 2)
+                && Includes(candidates, 54, 49, 2) && !Includes(candidates, blockedX, 49, 3) && p.selectedItem == slot,
+                "cover generation suppressed a reachable short wall while falling, restricted it to a threat side, or exceeded available blocks");
             string denied = AgentTools.Control.Deny(new[] { ControlBehavior.Placement }, ControlLifetime.Task, null,
                 "protect construction cell", (blockedX, 49, 1, 1));
-            Check(Read().Count == 1, "cover generation ignored a placement veto");
+            Check(!Includes(Read(), blockedX, 49, 1), "cover generation ignored a placement veto");
             AgentTools.Control.Release(denied);
-            AgentTools.Control.ReplaceHousing(new[] { (blockedX, 46, blockedX, 49) });
-            Check(Read().Count == 1, "cover generation proposed a wall in a house during idle defense");
-            AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
+            housing.SetValue(null, new[] { (blockedX, 46, blockedX, 49) });
+            Check(!Includes(Read(), blockedX, 49, 1), "cover generation proposed a wall in a house during idle defense");
+            AgentTools.ClearHousingProtection();
             AgentTools.ReserveHousingConstruction(blockedX, 49, blockedX, 46);
-            Check(Read().Count == 1, "cover generation proposed a wall inside an unfinished house");
+            Check(!Includes(Read(), blockedX, 49, 1), "cover generation proposed a wall inside an unfinished house");
             AgentTools.ClearHousingConstruction();
-            Terraria.Main.npc[0].noTileCollide = true;
-            Check(Read().Count == 0, "tile-ignoring threat was described as intercepted");
-            Terraria.Main.npc[0].noTileCollide = false; p.inventory[8].favorited = true;
-            Check(Read().Count == 0, "cover generation consumed a favorite material");
-            p.inventory[8].favorited = false; p.inventory[8].stack = 3;
-            Check(Read().Count == 0, "cover generation proposed an unaffordable wall");
             Terraria.Main.tile[blockedX, 49].HasUnactuatedTile = true;
             Terraria.Main.tile[blockedX, 48].HasUnactuatedTile = true;
-            p.inventory[8].stack = 2;
             var partial = Read();
-            Check(partial.Count == 1 && partial[0]["cost"].GetValue<int>() == 2
-                && partial[0]["action"]["y"].GetValue<int>() == 47 && partial[0]["action"]["n"].GetValue<int>() == 2,
+            Check(Includes(partial, blockedX, 47, 2) && !Includes(partial, blockedX, 49, 1),
                 "cover generation discarded a partial wall or repeated completed cells");
-            p.inventory[8].stack = 20; p.velocity.Y = 1;
-            Check(Read().Count == 0, "cover construction was proposed during a fall");
+            Terraria.Main.tile[50, 44].WallType = 64;
+            Check(Includes(Read(), 50, 44, 1), "cover generation discarded an anchored overhead cell");
+            p.inventory[8].stack = 20;
             p.velocity = default;
-            Terraria.Main.npc[0].position.X = p.position.X;
-            Terraria.Main.npc[0].position.Y = p.position.Y - 72;
-            Terraria.Main.tile[50, 46].WallType = 64;
-            var overhead = Read().Single(c => c["side"].ToString() == "above");
-            Check(overhead["cost"].GetValue<int>() == 1 && overhead["action"]["x"].GetValue<int>() == 50
-                && overhead["action"]["y"].GetValue<int>() == 46 && overhead["intercepts_npcs"][0].GetValue<int>() == 3,
-                "overhead cover did not use the anchored tile on the incoming sight line");
+            var slime = Terraria.Main.npc[0];
+            slime.aiStyle = Terraria.ID.NPCAIStyleID.Slime;
+            slime.noTileCollide = false;
+            slime.position = new(856, 780);
+            var enclosures = Read();
+            var shelter = enclosures.First(c => c["kind"]?.ToString() == "shelter");
+            var trap = enclosures.First(c => c["kind"]?.ToString() == "trap");
+            Check(shelter["cells"].AsArray().Any(cell => cell[1].GetValue<int>() == shelter["bounds"][1].GetValue<int>())
+                && trap["target"].GetValue<int>() == slime.whoAmI
+                && trap["bounds"][0].GetValue<int>() >= shelter["bounds"][2].GetValue<int>(),
+                "enclosure planning omitted the roof, trapped the wrong target or enclosed the player with the enemy");
+            p.position.X += 16;
+            for (int x = 52; x <= 56; x++) Terraria.Main.tile[x, 46].HasUnactuatedTile = true;
+            for (int y = 47; y < 50; y++)
+            {
+                Terraria.Main.tile[52, y].HasUnactuatedTile = true;
+                Terraria.Main.tile[56, y].HasUnactuatedTile = y != 48;
+            }
+            var pocket = Read().First(c => c["kind"]?.ToString() == "trap");
+            Check(JsonNode.DeepEquals(pocket["cells"], new JsonArray(new JsonArray(56, 48))),
+                "trap must close the existing pocket in one placement when a smaller rectangle needs more blocks: " + pocket);
+            slime.velocity.Y = -4;
+            Check(Read().All(c => c["kind"]?.ToString() != "trap"), "airborne enemy was offered as a grounded trap");
+            slime.active = false;
+            p.position.X -= 16;
+            for (int x = 45; x <= 56; x++)
+            for (int y = 44; y < 50; y++)
+                Terraria.Main.tile[x, y].HasUnactuatedTile = false;
+            Terraria.Main.tile[48, 48].HasUnactuatedTile = true;
+            Terraria.Main.tile[53, 48].HasUnactuatedTile = true;
+            var shelterWithExit = Read().First(c => c["kind"]?.ToString() == "shelter");
+            Check(shelterWithExit["exits"].AsArray().Count > 0,
+                "shelter must prefer a recoverable enclosure when terrain obstructs both exits at the smallest footprint");
         }
         finally
         {
             foreach (var tile in tiles) Terraria.Main.tile[tile.X, tile.Y] = tile.Tile;
             Array.Copy(inventory, p.inventory, inventory.Length); Terraria.Main.npc = npcs; Terraria.Main.projectile = shots;
             p.position = position; p.velocity = velocity; p.selectedItem = slot; p.dead = dead; p.gravDir = gravity;
-            AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
+            housing.SetValue(null, previousHousing);
             AgentTools.ClearHousingConstruction();
             AgentTools.NewTask();
         }
-        Console.WriteLine("PASS: cover candidates check threat side, material, footing and permissions without changing selected equipment");
+        Console.WriteLine("PASS: falling and cross-direction cover options include short walls and overhead cells within native reach");
     }
 
     static async Task LocalPlacementContracts()
@@ -1635,9 +1811,15 @@ static class ScriptTests
             Check(result["placed"].GetValue<int>() == 2 && result["outcome"].ToString() == "partial" && starts == 3
                 && result["cells"][0]["verified"].GetValue<bool>() && result["cells"][1]["verified"].GetValue<bool>(),
                 "local placement lost partial work, skipped world verification or retried displacement: " + result);
+            AgentTools.ReserveHousingConstruction(12, 32, 13, 30);
+            var staleCover = JsonNode.Parse(await Pump(AgentTools.Execute("place_at", new JsonObject
+            { ["item"] = "777", ["x"] = 12, ["y"] = 32, ["local"] = true, ["combat_cover"] = true }, default)));
+            Check(starts == 3 && staleCover["cells"][0]["error"]?.ToString() == "cover_cell_protected_housing",
+                "the saved cover target was dispatched after the house reserved its cell: " + staleCover);
         }
         finally
         {
+            AgentTools.ClearHousingConstruction();
             for (int i = 0; i < 3; i++) Terraria.Main.tile[12, 34 - i] = oldTiles[i];
             HttpServerSystem.Handler = previous; AgentTools.Stop(); AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); agent.Unload();
         }
@@ -1695,7 +1877,62 @@ static class ScriptTests
 
     static async Task CoverDecisionContracts()
     {
-        foreach (string scenario in new[] { "build", "stale", "partial", "unverified", "disabled" })
+        var scene = JsonNode.Parse("""
+            {"player":{"pos":{"x":160.0,"y":160.0},"size_pixels":{"width":20,"height":42}},
+             "targets":[{"who":2,"x":4.0,"y":11.0,"observed_behavior":{"confirmed_hit_projectile_type":176}}],
+             "projectiles":[{"type":176,"tile_collision":true,"estimated_player_damage":25,"x":4.0,"y":11.0,
+               "vx_pixels_per_tick":4.0,"vy_pixels_per_tick":0.0,"width_tiles":0.5,"height_tiles":0.5},
+              {"type":999,"tile_collision":false,"estimated_player_damage":99,"x":4.0,"y":11.0,
+               "vx_pixels_per_tick":4.0,"vy_pixels_per_tick":0.0,"width_tiles":0.5,"height_tiles":0.5}]}
+            """).AsObject();
+        var coverOptions = JsonNode.Parse("""
+            [{"id":"miss","cost":1,"estimated_use_ticks":1,"action":{"x":8,"y":13,"n":1,"step_y":-1}},
+             {"id":"slow","cost":1,"estimated_use_ticks":15,"action":{"x":8,"y":11,"n":1,"step_y":-1}},
+             {"id":"fast","cost":1,"estimated_use_ticks":10,"action":{"x":8,"y":11,"n":1,"step_y":-1}},
+             {"id":"past_player","cost":1,"estimated_use_ticks":1,"action":{"x":12,"y":11,"n":1,"step_y":-1}}]
+            """).AsArray();
+        var ranked = TerrainInspection.CoverDecisionOptions(coverOptions, scene);
+        var effect = ranked[0]["cover_geometry"];
+        Check(ranked.Count == 3 && ranked[0]["id"].ToString() == "fast"
+            && effect["ranged_lines"][0].GetValue<int>() == 2 && effect["incoming_shots"].AsArray().Count == 1
+            && effect["incoming_shots"][0]["wall_contact_ticks"].GetValue<int>() == 15
+            && effect["incoming_shots"][0]["player_contact_ticks"].GetValue<int>() == 23
+            && ranked.Skip(1).All(c => c["cover_geometry"]["incoming_shots"].AsArray().Count == 0),
+            "cover options split equivalent materials, ignored learned ranged behavior or counted a shot that reaches the player first");
+        var deadlineOptions = JsonNode.Parse("""
+            [{"id":"late_stack","cost":2,"estimated_use_ticks":40,"action":{"x":8,"y":12,"n":2,"step_y":-1}},
+             {"id":"direct","cost":1,"estimated_use_ticks":20,"action":{"x":8,"y":11,"n":1,"step_y":-1}}]
+            """).AsArray();
+        var deadline = TerrainInspection.CoverDecisionOptions(deadlineOptions, scene);
+        Check(deadline[0]["id"].ToString() == "direct"
+            && deadline[0]["cover_geometry"]["incoming_shots"][0]["estimated_cell_ready_ticks"].GetValue<int>() == 1
+            && deadline[1]["cover_geometry"]["incoming_shots"].AsArray().Count == 0,
+            "cover credited an interception before the projectile-height cell could be placed");
+        var moving = scene.DeepClone().AsObject();
+        moving["player"]["velocity"] = new JsonObject { ["x"] = 5f, ["y"] = 0f };
+        var moved = TerrainInspection.CoverDecisionOptions(deadline.DeepClone().AsArray(), moving);
+        Check(moved.All(option => option["cover_geometry"]["incoming_shots"].AsArray().Count == 0),
+            "cover still intercepted a shot that cannot catch the moving player");
+        var occupants = new[] { new Microsoft.Xna.Framework.Rectangle(127, 160, 20, 42),
+            new Microsoft.Xna.Framework.Rectangle(151, 171, 32, 24) };
+        Check(TerrainInspection.CoverCellOccupied(occupants, 8, 11)
+            && TerrainInspection.CoverCellOccupied(occupants, 10, 11)
+            && !TerrainInspection.CoverCellOccupied(occupants, 12, 11),
+            "cover eligibility ignored a player or enemy overlap");
+        var immediate = await AgentScript.Run("const input={context:'imminent-shot'};"
+            + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
+            {
+                if (name == "combat_assess") return Task.FromResult("""
+                    {"player":{"hp":100},"targets":[],"cover_candidates":[
+                      {"id":"direct","cost":1,"action":{"item":"9","x":8,"y":11,"n":1,"local":true},
+                       "cover_geometry":{"incoming_shots":[{"damage":25,"wall_contact_ticks":7}]}}]}
+                    """);
+                Check(name == "place_at" && args["x"].GetValue<int>() == 8 && args["y"].GetValue<int>() == 11,
+                    "a confirmed projectile blocker waited for a model or placed the wrong tile");
+                return Task.FromResult("""{"ok":true,"placed":1,"cells":[{"verified":true,"world":[8,11]}]}""");
+            }, _ => Task.CompletedTask, default);
+        Check(immediate["value"]?["status"]?.ToString() == "projectile_cover", "the early placement did not return a verified result");
+        foreach (string scenario in new[] { "build", "changed", "stale", "partial", "unverified", "disabled", "phasing" })
         {
             int builds = 0, reads = 0;
             var cover = JsonNode.Parse("""
@@ -1703,10 +1940,11 @@ static class ScriptTests
                  "action":{"item":"9","x":12,"y":20,"n":4,"step_y":-1,"preserve_for_action":true}}
                 """).AsObject();
             var combat = JsonNode.Parse("""
-                {"player":{"hp":35},"targets":[{"contact_damage":20,"weapons":[]}],"projectiles":[],
+                {"player":{"hp":35},"targets":[{"who":7,"name":"Spiked Jungle Slime","contact_damage":20,"weapons":[]}],"projectiles":[],
                  "forecast":{"status":"pending","reason":"worker_warming"}}
                 """).AsObject();
             combat["cover_candidates"] = new JsonArray(cover.DeepClone());
+            if (scenario == "phasing") combat["targets"][0]["ignores_tiles"] = true;
             var result = await AgentScript.Run("const input=" + new JsonObject { ["context"] = "cover-test",
                 ["destination"] = new JsonObject { ["x"] = 30, ["y"] = 20 }, ["allow_cover"] = scenario != "disabled" }.ToJsonString()
                 + ";\n" + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
@@ -1715,16 +1953,23 @@ static class ScriptTests
                     if (name == "combat_assess")
                     {
                         response = combat.DeepClone().AsObject();
-                        if (++reads > 1 && scenario == "stale") response["cover_candidates"] = new JsonArray();
+                        if (scenario == "stale") response["cover_candidates"][0]["id"] = "moved";
+                        if (++reads > 1 && scenario == "changed") response["cover_candidates"] = new JsonArray();
                     }
                     else if (name == "jev_judge")
                     {
                         Check(args["questions"]["response"]["criteria"]?["keep_current"] != null
-                            && args["state"]["covers"]?.AsArray().Count == 1, "cover decision omitted continuing or its concrete cells");
+                            && args["state"]["covers"]?.AsArray().Count == 1
+                            && args["state"]["threats_pass_through_cover"]?.GetValue<bool>() == (scenario == "phasing")
+                            && args["questions"]["threat"]["criteria"]["critical"] != null
+                            && args["questions"]["priority_threat"]["criteria"]["npc_7"] != null,
+                            "combat decision omitted continuing, concrete cells or the threat assessment");
                         response = new JsonObject { ["status"] = "ready", ["request_id"] = 1,
                             ["input_state"] = args["state"].DeepClone(), ["result"] = JsonNode.Parse("""
-                                {"elapsed_ms":30,"answers":{"response":{"choice":"cover_right_12_20_9"},"attention":{"choice":"terrain"}}}
+                                {"elapsed_ms":30,"answers":{"response":{"choice":"cover_right_12_20_9"},"attention":{"choice":"terrain"},
+                                 "threat":{"choice":"high"},"priority_threat":{"choice":"npc_7"}}}
                                 """) };
+                        if (scenario == "stale") response["input_state"]["covers"][0]["id"] = "cover_right_12_20_9";
                     }
                     else
                     {
@@ -1738,13 +1983,82 @@ static class ScriptTests
                     }
                     return Task.FromResult(response.ToJsonString());
                 }, _ => Task.CompletedTask, default);
-            Check(result["ok"].GetValue<bool>() && builds == (scenario is "stale" or "disabled" ? 0 : 1)
-                && (result["value"]["applied"]?.GetValue<bool>() == true) == (scenario == "build"),
-                "cover accepted stale/unverified construction or needed a movement forecast: " + scenario + " " + result);
+            Check(result["ok"].GetValue<bool>() && reads == 1 && builds == (scenario is "disabled" or "phasing" or "stale" ? 0 : 1)
+                && (result["value"]["applied"]?.GetValue<bool>() == true) == (scenario is "build" or "changed"),
+                "cover rescanned candidates, accepted unverified construction or needed a movement forecast: " + scenario + " " + result);
+            if (scenario != "disabled") Check(result["value"]["threat"]?.ToString() == "high"
+                && result["value"]["priority_threat"]?.ToString() == "npc_7", "combat decision dropped its threat assessment");
             if (scenario == "build") Check(result["value"]["agent_review"] == null,
                 "verified cover redundantly woke the Agent to prepare terrain already handled locally");
+            if (scenario == "phasing") Check(result["value"]["error"]?.ToString() == "current_threats_pass_through_cover",
+                "ineffective cover was accepted against a phasing attacker");
         }
-        Console.WriteLine("PASS: cover selection works during forecast preparation, refreshes legality and verifies every placed cell");
+        var shelter = JsonNode.Parse("""
+            {"id":"shelter","kind":"shelter","bounds":[9,8,12,13],"item":"9","item_name":"Wood","cost":2,"tile_type":30,
+             "exits":[{"direction":1,"cells":[[12,12]]}],"cells":[[12,12],[11,8]]}
+            """);
+        var order = new List<string>();
+        bool doorPresent = false;
+        var recover = await AgentScript.Run(
+            "const input={context:'shelter-recovery',destination:{x:16,y:12},recover_in_shelter:true};"
+            + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
+            {
+                JsonObject response;
+                switch (name)
+                {
+                    case "combat_assess":
+                        response = JsonNode.Parse("""
+                            {"player":{"hp":40,"max_hp":100,"potion_delay_ticks":0,"pos":{"x":161,"y":145},
+                             "size_pixels":{"width":20,"height":42}},
+                             "targets":[{"who":7,"contact_damage":5,"distance_tiles":8,"weapons":[]}],"projectiles":[],
+                             "forecast":{"status":"pending"}}
+                            """).AsObject();
+                        response["cover_candidates"] = new JsonArray(shelter.DeepClone());
+                        break;
+                    case "get_state":
+                        response = JsonNode.Parse("""{"healing_items":[{"base_heal_life":50}]}""").AsObject();
+                        break;
+                    case "inventory_review":
+                        response = JsonNode.Parse("""{"inventory":[{"slot":1,"pick":35}]}""").AsObject();
+                        break;
+                    case "jev_judge":
+                        response = JsonNode.Parse("""
+                            {"status":"ready","request_id":1,"result":{"answers":{"response":{"choice":"shelter"}}}}
+                            """).AsObject();
+                        response["input_state"] = args["state"].DeepClone();
+                        break;
+                    case "place_at":
+                        bool door = args["x"].GetValue<int>() == 12;
+                        Check(args["preserve_for_action"].GetValue<bool>() != door, "the shelter protected its own exit");
+                        if (door) doorPresent = true;
+                        order.Add(door ? "door" : "roof");
+                        response = new JsonObject { ["ok"] = true, ["placed"] = 1,
+                            ["cells"] = new JsonArray(new JsonObject { ["verified"] = true,
+                                ["world"] = new JsonArray(args["x"].DeepClone(), args["y"].DeepClone()) }) };
+                        break;
+                    case "game_input":
+                        order.Add("heal");
+                        response = new JsonObject { ["health_delta"] = 50 };
+                        break;
+                    case "block_region":
+                        response = new JsonObject { ["ok"] = true, ["cells"] = doorPresent
+                            ? new JsonArray(new JsonObject { ["type"] = 30 }) : new JsonArray() };
+                        break;
+                    default:
+                        Check(name == "use_item" && args["slot"].GetValue<int>() == 1
+                            && args["x"].GetValue<int>() == 12 && args["y"].GetValue<int>() == 12,
+                            "the shelter tried to mine a cell it did not build for its exit");
+                        order.Add("open");
+                        doorPresent = false;
+                        response = new JsonObject();
+                        break;
+                }
+                return Task.FromResult(response.ToJsonString());
+            }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("build_combat_enclosure")));
+        Check(recover["ok"]?.GetValue<bool>() == true && recover["value"]["healed"]?.GetValue<int>() == 50
+            && recover["value"]["opened"]?.AsArray().Count == 1 && order.SequenceEqual(new[] { "door", "roof", "heal", "open" }),
+            "shelter recovery did not close, heal and open in order: " + recover);
+        Console.WriteLine("PASS: combat decision reports threat and verifies the selected placement without rescanning candidates");
     }
 
     static async Task ObservationAfterDeath()
@@ -2243,6 +2557,30 @@ static class ScriptTests
         Console.WriteLine("PASS: active gather scans allow tactical reactions while readonly snapshots keep their query contract");
     }
 
+    static void IncidentalProgress()
+    {
+        foreach (int gained in new[] { 0, 3 })
+        {
+            var plan = new AgentTaskPlan();
+            int chests = 2;
+            int Measure(JsonObject c) => c["kind"].ToString() == "chests_looted" ? chests : 1;
+            plan.Create(JsonNode.Parse("""
+                {"goal":"explore and return","mode":"dag","steps":[
+                  {"id":"explore","description":"explore","depends_on":[],"script":"return {};",
+                   "conditions":[{"kind":"position","x":150,"y":120,"radius":2,"count":1}]},
+                  {"id":"loot","description":"loot","depends_on":["explore"],"script":"return tool('collect_treasure',{});",
+                   "conditions":[{"kind":"chests_looted","count":1}]},
+                  {"id":"home","description":"deliver","depends_on":["loot"],"script":"return tool('inventory_give',{});",
+                   "conditions":[{"kind":"chests_looted","count":1}]}]}
+                """).AsObject(), Measure);
+            chests += gained;
+            var receipt = plan.Advance("explore", Measure, preparingHandoff: true);
+            Check(receipt["verified"].GetValue<bool>() && receipt["current_step"].ToString() == (gained > 0 ? "home" : "loot")
+                && receipt["steps"][1]["evidence"][0]["actual"].GetValue<int>() == gained,
+                "count only new progress when unlocking cumulative nodes and preserve delivery scripts");
+        }
+    }
+
     static void WaypointCorrections()
     {
         var plan = new AgentTaskPlan();
@@ -2286,6 +2624,26 @@ static class ScriptTests
             && !plan.VerifyFinal(Measure)["verified"].GetValue<bool>(),
             "corrected waypoint bypassed host verification or completed the final goal");
         Console.WriteLine("PASS: intermediate waypoint corrections preserve workflows, completed work and terminal requirements");
+    }
+
+    static async Task ScriptCancellationSignal()
+    {
+        using var cancellation = new CancellationTokenSource();
+        bool warned = false, cancelled = false;
+        void Observe(object sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+        {
+            if (e.Exception is Jint.Runtime.ExecutionCanceledException) warned = true;
+        }
+        AppDomain.CurrentDomain.FirstChanceException += Observe;
+        try
+        {
+            await AgentScript.Run("on('tick',()=>({handled:true})); while(true) {}", 5,
+                (_, _) => { }, (_, _, _) => throw new Exception("unexpected tool"),
+                _ => Task.CompletedTask, cancellation.Token, registerReaction: _ => cancellation.Cancel());
+        }
+        catch (OperationCanceledException e) when (e.CancellationToken == cancellation.Token) { cancelled = true; }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= Observe; }
+        Check(cancelled && !warned, "script cancellation must stop JS without a Jint first-chance warning");
     }
 
     static async Task CancelledNavigationContinuation()
@@ -2513,6 +2871,10 @@ static class ScriptTests
         cycle.Reset(keepBlocked: true);
         Check(cycle.TryGetBlockedContext(low, platform, out int retained) && retained == 41
             && !cycle.TryGetBlockedContext(low, exit, out _), "a new route should retain failed edges and leave unused exits available");
+        cycle.Reject(low, slope, 44);
+        cycle.Reset(keepBlocked: true);
+        Check(cycle.TryGetBlockedContext(low, slope, out int rejected) && rejected == 44
+            && !cycle.TryGetBlockedContext(low, exit, out _), "a rejected movement should survive replanning without blocking another exit");
         cycle.Reset();
         Check(!cycle.Landed(low, platform, platform, 41) && !cycle.TryGetBlockedContext(platform, low, out _)
             && cycle.Landed(platform, slope, low, 42) && cycle.TryGetBlockedContext(platform, slope, out _)
@@ -2792,7 +3154,6 @@ static class ScriptTests
         var agent = new NativeAgent(); agent.Load();
         using var lifetime = new CancellationTokenSource();
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        typeof(NativeAgent).GetField("_cancel", flags).SetValue(agent, lifetime);
         typeof(NativeAgent).GetField("_running", flags).SetValue(agent, Task.CompletedTask);
         NativeAgent.Progress("fixture model turn ended", "idle", false);
         var http = HttpServerSystem.Handler;
@@ -2829,6 +3190,7 @@ static class ScriptTests
             await Pump(first);
             Check(starts == 1 && AgentTools.Workflows[workflow].HasPreparedContinuation(AgentTools.Plan.Script("local")["code"].ToString()),
                 "handled failed leaf lost its intent continuation; starts=" + starts + " result=" + await first);
+            typeof(NativeAgent).GetField("_cancel", flags).SetValue(agent, lifetime);
             if (stop)
             {
                 NativeAgent.Stop();
@@ -2838,15 +3200,13 @@ static class ScriptTests
                 return;
             }
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            while (starts < 3 || AgentTools.Workflows[workflow].Running)
+            while (starts < 3 || AgentTools.HasRunningScriptOrAction)
             {
                 Check(timer.Elapsed.TotalSeconds < 5, "host required a model turn between intent segments: " + AgentTools.LastContinuation);
                 agent.PostUpdateEverything(); await Task.Delay(1);
             }
             Check(AgentTools.Workflows[workflow].Segment == 3 && AgentTools.Plan.Incomplete && starts == 3,
                 "intent segments repeated actions or invented DAG completion");
-            await Pump((Task)typeof(AgentTools).GetField("continuation", System.Reflection.BindingFlags.Static
-                | System.Reflection.BindingFlags.NonPublic).GetValue(null));
             Console.WriteLine($"INTENT_HOST_CONTINUOUS segments=3 starts=3 model_calls=0 handoff_ms={timer.ElapsedMilliseconds}");
         }
         finally
@@ -3115,6 +3475,33 @@ static class ScriptTests
         answered["input_state"]["x"] = -100;
         Check(channels.Poll(first, Judge)["input_state"]["x"].GetValue<int>() == 10,
             "script mutated retained decision evidence");
+        var combat = new ScriptDecisionChannels();
+        var combatStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var combatAnswer = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int combatCalls = 0;
+        Task<JsonObject> JudgeCombat(JsonObject _, CancellationToken token)
+        {
+            Interlocked.Increment(ref combatCalls);
+            combatStarted.TrySetResult(token);
+            return combatAnswer.Task.WaitAsync(token);
+        }
+        var oldCover = Request("combat");
+        combat.Poll(oldCover, JudgeCombat);
+        using var combatDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var combatToken = await combatStarted.Task.WaitAsync(combatDeadline.Token);
+        var movedCover = oldCover.DeepClone().AsObject();
+        movedCover["state"]["x"] = 20;
+        movedCover["questions"]["choice"]["criteria"].AsObject().Remove("retreat");
+        movedCover["questions"]["choice"]["criteria"]["hop"] = "Hop over the new obstacle";
+        for (int i = 0; i < 10; i++) combat.Poll(movedCover, JudgeCombat);
+        Check(combatCalls == 1 && !combatToken.IsCancellationRequested, "changing cover options restarted in-flight combat");
+        combatAnswer.SetResult(JsonNode.Parse("""{"answers":{"choice":{"choice":"retreat"}}}""").AsObject());
+        while (combat.CompletionVersion == 0) await Task.Delay(1, combatDeadline.Token);
+        var combatReply = combat.Poll(movedCover, JudgeCombat);
+        Check(combatReply["input_state"]["x"].GetValue<int>() == 10
+            && combatReply["result"]["answers"]["choice"]["choice"].ToString() == "retreat",
+            "combat reply lost the scene and options from its original request");
+        combat.Reset();
         first["interval_ms"] = 100;
         first["max_age_ms"] = 100;
         await Task.Delay(130);
@@ -3172,9 +3559,9 @@ static class ScriptTests
     {
         Console.WriteLine("DECISION_TEMPLATE_CHARS " + string.Join(' ', new[] { "decision_reactions", "joint_reactions", "joint_combat" }
             .Select(name => name + "=" + ScriptLibrary.Example(name)["code"].ToString().Length)));
-        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover" })
+        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover", "emergency_heal", "lethal_route", "unrecorded_route", "unrecorded_route_equal_damage" })
         {
-            int acted = 0, selected = 0, judged = 0;
+            int acted = 0, selected = 0, judged = 0, healed = 0;
             var input = new JsonObject { ["context"] = "journey", ["destination"] = new JsonObject { ["x"] = 50, ["y"] = 20 },
                 ["last_request"] = scenario == "replayed" ? 1 : 0 };
             var combat = JsonNode.Parse("""
@@ -3188,6 +3575,22 @@ static class ScriptTests
                 """).AsObject();
             if (scenario == "pending") combat["forecast"]["status"] = "pending";
             if (scenario == "unsafe") combat["forecast"]["plans"][1]["movement_available"] = false;
+            if (scenario is "unrecorded_route" or "unrecorded_route_equal_damage")
+            {
+                combat["player"]["hp"] = 10;
+                combat["forecast"]["prefix_source"] = "released_input_fallback";
+                combat["forecast"]["known_route_frames"] = 0;
+                if (scenario == "unrecorded_route_equal_damage")
+                {
+                    combat["forecast"]["movements"][0]["damage"] = 0;
+                    combat["forecast"]["movements"][0]["hurt_events"] = new JsonArray();
+                    combat["forecast"]["sample_targets"] = new JsonArray(new string('校', 1500));
+                    combat["forecast"]["sample_projectiles"] = new JsonArray(new string('校', 1500));
+                    combat["forecast"]["movements"][1]["path_samples_pixels"] = new JsonArray(new string('校', 1500));
+                    combat["forecast"]["movements"][1]["exposure"] = new JsonObject { ["targets"] = new JsonArray(
+                        new JsonObject { ["who"] = 1, ["end_distance_tiles"] = 6 }) };
+                }
+            }
             if (scenario is "gain_cover" or "lose_cover")
             {
                 bool exposed = scenario == "gain_cover";
@@ -3216,11 +3619,28 @@ static class ScriptTests
                 if (scenario == "projectile_only") combat["projectiles"] = new JsonArray(new JsonObject { ["damage"] = 20 });
                 else combat["fall_forecast"] = new JsonObject { ["damage"] = 50, ["frames"] = 20 };
             }
+            if (scenario is "emergency_heal" or "lethal_route")
+            {
+                combat["player"]["hp"] = 7;
+                combat["targets"][0]["distance_tiles"] = 2;
+            }
             var report = await AgentScript.Run("const input=" + input.ToJsonString() + ";\n" + ScriptLibrary.Example("joint_combat")["code"],
                 5, (_, _) => { }, (name, args, _) =>
                 {
                     JsonObject result;
                     if (name == "combat_assess") result = combat;
+                    else if (name == "get_state")
+                    {
+                        result = new JsonObject { ["player"] = new JsonObject {
+                            ["potion_delay_ticks"] = scenario == "lethal_route" ? 60 : 0 },
+                            ["healing_items"] = scenario == "emergency_heal" ? new JsonArray(1) : new JsonArray() };
+                    }
+                    else if (name == "game_input")
+                    {
+                        Check(args["action"].ToString() == "quick_heal", "lethal contact must use native quick heal");
+                        healed++;
+                        result = new JsonObject { ["health_delta"] = 50 };
+                    }
                     else if (name == "jev_judge")
                     {
                         judged++;
@@ -3233,6 +3653,18 @@ static class ScriptTests
                             Check(args["questions"]["response"]["criteria"]["left_weapon_279"] == null
                                 && args["questions"]["response"]["criteria"]["follow_route_weapon_279"]["effect"].ToString().Contains("No movement input"),
                                 "a nearby enemy with equal forecast harm caused idle sidestepping");
+                        if (scenario is "unrecorded_route" or "unrecorded_route_equal_damage")
+                            Check(args["questions"]["response"]["criteria"]["follow_route_weapon_279"]["effect"].ToString().Contains("actual navigation")
+                                && args["state"]["known_route_frames"].GetValue<int>() == 0,
+                                "unrecorded travel must still offer an escape without claiming the baseline predicts navigation");
+                        if (scenario == "unrecorded_route_equal_damage")
+                        {
+                            var payload = new JsonObject { ["model"] = "jev-latest", ["state"] = args["state"].DeepClone(),
+                                ["questions"] = args["questions"].DeepClone() };
+                            Check(payload.ToJsonString().Length <= 24000
+                                && args["state"]["movements"][1]["end_distance_tiles"]["1"].GetValue<int>() == 6,
+                                "combat transport exceeded the host limit or removed separation evidence");
+                        }
                         if (scenario is "gain_cover" or "lose_cover")
                         {
                             string change = scenario == "gain_cover" ? "gained" : "lost";
@@ -3256,12 +3688,52 @@ static class ScriptTests
                     }
                     return Task.FromResult(result.ToJsonString());
                 }, _ => Task.CompletedTask, default);
-            Check(report["ok"].GetValue<bool>() && judged == (scenario == "pending" ? 0 : 1)
-                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
+            Check(report["ok"].GetValue<bool>() && judged == (scenario is "pending" or "emergency_heal" or "lethal_route" ? 0 : 1)
+                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" or "lethal_route" or "unrecorded_route" or "unrecorded_route_equal_damage" ? 1 : 0)
+                && healed == (scenario == "emergency_heal" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
                 "joint policy waited, replayed effects or ignored an unavailable candidate: " + scenario + " " + report);
             if (scenario == "invalid") Check(report["value"]["applied"].GetValue<bool>() == false,
                 "host rejection was reported as an applied movement");
         }
+        var deferredTrap = JsonNode.Parse("""
+            {"id":"old-trap","kind":"trap","item":"9","target":2,"target_type":1,
+             "bounds":[10,10,13,13],"cells":[[10,12]]}
+            """);
+        var liveTrap = JsonNode.Parse("""
+            {"id":"fresh-trap","kind":"trap","item":"9","target":2,"target_type":1,
+             "bounds":[11,10,14,13],"cells":[[11,12]]}
+            """);
+        var cover = JsonNode.Parse("""{"id":"barrier","cost":1,"action":{"x":9,"y":12,"step_y":-1}}""");
+        int probes = 0, placements = 0;
+        var trapResult = await AgentScript.Run("""
+            const context='trap-reacquire',destination={x:15,y:12};
+            const first=skill('joint_combat',0,{context,destination,max_age_ms:5000});
+            if(first.applied||!first.intent||first.error!=='enclosure_occupant_moved')throw new Error('stale trap was used or lost');
+            return skill('joint_combat',0,{context,destination,last_request:first.request_id,intent:first.intent});
+            """, 5, (_, _) => { }, (name, args, _) =>
+        {
+            if (name == "combat_assess")
+            {
+                var options = new JsonArray(cover.DeepClone());
+                if (++probes > 1) options.Add(liveTrap.DeepClone());
+                return Task.FromResult(new JsonObject {
+                    ["player"] = new JsonObject { ["hp"] = 100 }, ["projectiles"] = new JsonArray(),
+                    ["targets"] = new JsonArray(new JsonObject { ["who"] = 2, ["type"] = 1, ["weapons"] = new JsonArray(),
+                        ["contact_damage"] = 7, ["x"] = 12.8, ["y"] = 12, ["width_tiles"] = 1, ["height_tiles"] = 1 }),
+                    ["cover_candidates"] = options, ["forecast"] = new JsonObject { ["status"] = "unavailable" }
+                }.ToJsonString());
+            }
+            if (name == "jev_judge") return Task.FromResult(probes == 1 ? new JsonObject { ["status"] = "ready", ["request_id"] = 1,
+                ["input_state"] = new JsonObject { ["covers"] = new JsonArray(deferredTrap.DeepClone()), ["plans"] = new JsonArray() },
+                ["result"] = JsonNode.Parse("""{"answers":{"response":{"choice":"old-trap"}}}""") }.ToJsonString()
+                : """{"status":"pending"}""");
+            Check(name == "place_at" && args["x"].GetValue<int>() == 11, "stale trap geometry reached placement");
+            placements++;
+            return Task.FromResult("""{"ok":true,"placed":1,"cells":[{"verified":true,"world":[11,12]}]}""");
+        }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("joint_combat"), ScriptLibrary.Example("build_combat_enclosure")));
+        Check(trapResult["value"]?["cover"]?.ToString() == "fresh-trap" && placements == 1,
+            "trap decision did not reacquire the live grounded candidate: " + trapResult);
+        Console.WriteLine("PASS: joint combat reuses a trap decision with newly validated geometry while the next decision is pending");
         Console.WriteLine("PASS: joint combat skill shares movement/weapon candidates, continues while pending, deduplicates and preserves host rejection");
     }
 
@@ -3357,6 +3829,16 @@ static class ScriptTests
 
     static void TestMovementExposure()
     {
+        var center = new Microsoft.Xna.Framework.Vector2(0, 0);
+        var contactSize = new Microsoft.Xna.Framework.Vector2(25, 36);
+        var enemyCenter = new Microsoft.Xna.Framework.Vector2(48, 0);
+        var enemyVelocity = new Microsoft.Xna.Framework.Vector2(-3, 0);
+        var advance = Enumerable.Range(1, 6).Select(frame => new Microsoft.Xna.Framework.Vector2(frame * 3, 0));
+        var retreat = advance.Select(pos => new Microsoft.Xna.Framework.Vector2(-pos.X, pos.Y));
+        Check(TerrainInspection.FirstContactFrame(center, contactSize, enemyCenter, enemyVelocity, advance, 0) == 4
+            && TerrainInspection.FirstContactFrame(center, contactSize, enemyCenter, enemyVelocity, retreat, 0) == 0
+            && TerrainInspection.FirstContactFrame(center, contactSize, enemyCenter, enemyVelocity, advance, 6) == 0,
+            "contact forecast must distinguish approaching a lethal enemy, moving away, and active immunity");
         var lineTest = Terraria.Collision.LineTest;
         var rays = new List<(Microsoft.Xna.Framework.Vector2 From, Microsoft.Xna.Framework.Vector2 To)>();
         try
@@ -3380,6 +3862,35 @@ static class ScriptTests
             Console.WriteLine("PASS: exposure uses actor centers, equal comparison frames and actual terrain rays with explicit motion assumptions");
         }
         finally { Terraria.Collision.LineTest = lineTest; }
+
+        var previousNpcs = Terraria.Main.npc;
+        var previousProjectiles = Terraria.Main.projectile;
+        bool navigationWasActive = RecedingNav.Active;
+        try
+        {
+            var player = new Terraria.Player { position = new(800, 800), statLife = 11, height = 42, controlRight = true };
+            var threat = new Terraria.NPC
+            {
+                whoAmI = 0, type = 43, active = true, damage = 34, width = 30, height = 30,
+                noTileCollide = true, position = new(816.64f, 867.51f), velocity = new(-1.725f, 1.635f)
+            };
+            Terraria.Main.npc = new[] { threat };
+            Terraria.Main.projectile = Array.Empty<Terraria.Projectile>();
+            RecedingNav.Active = true;
+            FightCoordinator.PreserveContactEscape(player, threat.whoAmI, threat.type);
+            var near = FightCoordinator.Evade(player);
+            Check(near.Apply, "navigation must not take movement back while the lethal threat can still intercept");
+            threat.position = new(1100, 1100);
+            Check(!FightCoordinator.Evade(player).Apply, "escape control must release outside the threat's interception range");
+            Console.WriteLine("PASS: lethal contact escape checks separation before returning movement to navigation");
+        }
+        finally
+        {
+            FightCoordinator.ClearContactEscape();
+            RecedingNav.Active = navigationWasActive;
+            Terraria.Main.npc = previousNpcs;
+            Terraria.Main.projectile = previousProjectiles;
+        }
     }
 
     static async Task TestTravelManeuver()
@@ -3537,7 +4048,7 @@ static class ScriptTests
     {
         var agent = new NativeAgent(); agent.Load();
         var handler = HttpServerSystem.Handler;
-        var miningRange = Reach.MineTest;
+        var miningRange = Reach.MineItemTest;
         var player = Terraria.Main.LocalPlayer;
         var oldTile = Terraria.Main.tile[20, 20];
         var oldTool = player.inventory[49];
@@ -3548,7 +4059,7 @@ static class ScriptTests
             AgentTools.NewTask(); AgentTools.Plan.Reset();
             Terraria.Main.tile[20, 20] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 12 };
             player.inventory[49] = new Terraria.Item { type = 3509, pick = 35, stack = 1 };
-            Reach.MineTest = (p, _, _) => p.selectedItem == 49 && polls >= 2;
+            Reach.MineItemTest = (p, _, _, item) => item == p.inventory[49] && polls >= 2;
             HttpServerSystem.Handler = (path, _) =>
             {
                 if (path == "/nav_recede_done") { polls++; return (200, "{\"done\":false,\"status\":\"running\"}"); }
@@ -3574,7 +4085,7 @@ static class ScriptTests
         finally
         {
             Terraria.Main.tile[20, 20] = oldTile; player.inventory[49] = oldTool;
-            Reach.MineTest = miningRange; HttpServerSystem.Handler = handler;
+            Reach.MineItemTest = miningRange; HttpServerSystem.Handler = handler;
             AgentTools.Stop(); AgentTools.Plan.Reset(); agent.Unload();
         }
     }
@@ -3808,6 +4319,7 @@ static class ScriptTests
         await PassingChestDetour();
         await CancelledNavigationContinuation();
         await RecoveryContinuationContract();
+        IncidentalProgress();
         WaypointCorrections();
         await GatherObservationPolicy();
         await QuietObservation();
@@ -3836,8 +4348,7 @@ static class ScriptTests
         await CombatApproach();
         await ReactiveHostIntegration(candidateMode: "ready");
         await ReactiveHostIntegration(candidateMode: "rejected");
-        await ReactiveHostIntegration(candidateMode: "no_prefix");
-        await ReactiveHostIntegration(candidateMode: "no_prefix_rejected");
+        await ReactiveHostIntegration(candidateMode: "stale");
         await ReactiveFightIntegration();
         await ReactiveGatherFightIntegration();
         await ReactiveGatherFightIntegration(quickEnd: true);
@@ -4013,6 +4524,7 @@ static class ScriptTests
         await TestDecisionTravel();
         await TestJointDecision();
         await TestTacticalReactions();
+        await ReactionFailureAttribution();
         await ConcurrentPolicyContext();
         await BoundedCollectUse();
         TestMovementExposure();
@@ -4108,6 +4620,7 @@ static class ScriptTests
             }
             Check(pauses == 1 && detourStarts == 1 && resumes == 1, "detour replayed completed effects or failed to restore route");
             int health = 100, crystals = 3, uses = 0, crystalCollections = 0;
+            var crystalRouteCounts = new List<int>();
             bool crystalSourceAvailable = true;
             string interruptionPoint = null;
             CancellationTokenSource interruptCrystal = null;
@@ -4120,6 +4633,7 @@ static class ScriptTests
             Task<string> CrystalTool(string name, JsonObject args, CancellationToken token)
             {
                 if (name == "get_state") return Task.FromResult(new JsonObject { ["permanent_max_health"] = health,
+                    ["depth"] = new JsonObject { ["underground"] = false, ["cavern"] = false, ["underworld"] = false },
                     ["player"] = new JsonObject { ["pos"] = new JsonObject { ["x"] = 160, ["y"] = 320 } },
                     ["inventory_slots"] = new JsonArray(new JsonObject { ["type"] = 29, ["stack"] = crystals, ["slot"] = 7 }) }.ToJsonString());
                 if (name == "use_item")
@@ -4132,6 +4646,7 @@ static class ScriptTests
                 if (name == "gather")
                 {
                     crystalCollections++;
+                    crystalRouteCounts.Add(args["crystal_route_count"].GetValue<int>());
                     if (!crystalSourceAvailable) return Task.FromResult("{\"outcome\":\"source_unavailable\"}");
                     crystals++;
                     CrystalInterrupt("after_pickup", token);
@@ -4148,7 +4663,8 @@ static class ScriptTests
             string collectCrystalCode = "return skill('use_life_crystals',1,{target_health:220,gather_args:{targets:[{item_type:29,count:1,tile_names:['Heart']}]}},'health');";
             var collectedCrystals = await AgentScript.Run(collectCrystalCode, 30, (_, _) => { }, CrystalTool, _ => Task.CompletedTask, default, new ScriptProgress(), programs: library.Callable());
             Check(collectedCrystals["value"]?["status"]?.ToString() == "target_met" && health == 220
-                && uses == 6 && crystalCollections == 3, "crystal skill failed to continue collection and use in one script");
+                && uses == 6 && crystalCollections == 3 && crystalRouteCounts.SequenceEqual(new[] { 3, 2, 1 }),
+                $"crystal skill failed to plan for the remaining crystals while collecting and using one at a time: hp={health} uses={uses} counts={string.Join(',', crystalRouteCounts)} result={collectedCrystals}");
             health = 200; crystalSourceAvailable = false;
             var unavailableCrystal = await AgentScript.Run(collectCrystalCode, 30, (_, _) => { }, CrystalTool, _ => Task.CompletedTask, default, new ScriptProgress(), programs: library.Callable());
             Check(unavailableCrystal["value"]?["collection"]?["outcome"]?.ToString() == "source_unavailable"
@@ -4175,6 +4691,108 @@ static class ScriptTests
                 && crystalCollections == 5 && crystals == 0 && uses == 7,
                 "crystal recovery must resume from inventory and health without repeating pickup or consumption");
             Console.WriteLine("PASS: crystal skill resumes after pickup or consumption without replaying verified effects");
+            int observations = 0;
+            var longCrystalRun = await AgentScript.Run("""
+                for(let i=0;i<130;i++) tool('get_state',{fields:['permanent_max_health']});
+                return 'finished';
+                """, 30, (_, _) => { }, (_, _, _) =>
+                    Task.FromResult(++observations <= 50 ? "{\"permanent_max_health\":200}" : "{\"permanent_max_health\":220}"),
+                _ => Task.CompletedTask, default);
+            Check(longCrystalRun["ok"].GetValue<bool>() && longCrystalRun["tool_calls"].GetValue<int>() == 130,
+                "verified permanent health growth must keep a productive script running beyond 100 total calls");
+            var stalledCrystalRun = await AgentScript.Run("""
+                for(let i=0;i<130;i++) tool('get_state',{fields:['permanent_max_health']});
+                """, 30, (_, _) => { }, (_, _, _) => Task.FromResult("{\"permanent_max_health\":220}"),
+                _ => Task.CompletedTask, default);
+            Check(!stalledCrystalRun["ok"].GetValue<bool>() && stalledCrystalRun["tool_calls"].GetValue<int>() == 100,
+                "repeated observations of identical health must not renew the tool budget");
+            foreach (string strategy in new[] { "local", "cave", "main", "alternate", "retreat", "auto" })
+            {
+                health = 200;
+                crystalSourceAvailable = false;
+                int descents = 0;
+                bool prefetched = false;
+                bool localCave = strategy == "cave";
+                bool auto = strategy == "auto";
+                string source = strategy == "main" ? ",gather_args:{natural_crystal_routes:true,targets:[{item_type:29,count:1,tile_names:['LifeCrystal']}]}" : "";
+                string biome = auto ? "auto" : "jungle";
+                var caveCode = "return skill('use_life_crystals',1,{target_health:240,route_biome:'" + biome + "'" + source + "},'health');";
+                var caveCrystal = await AgentScript.Run(caveCode, 30, (_, _) => { }, (name, args, token) =>
+                {
+                    if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == (health == 200 || strategy == "main")
+                        && args["targets"][0]["tile_names"][0]?.ToString() == "Heart",
+                        "cave collection must expand underground unless the caller explicitly requires natural routes");
+                    if (name == "early_descent")
+                    {
+                        Check(prefetched || auto, "local cave survey did not start alongside the long route search");
+                        if (args["local_only"]?.GetValue<bool>() == true)
+                        {
+                            var target = new JsonObject { ["x"] = 10, ["y"] = descents == 0 ? 38 : 100 };
+                            if (strategy == "alternate" && args["survey_alternatives"]?.GetValue<bool>() == true)
+                                return Task.FromResult(new JsonObject { ["found"] = false, ["alternatives"] = new JsonObject
+                                    { ["dry"] = new JsonArray(target) } }.ToJsonString());
+                            return Task.FromResult((strategy == "local" || strategy == "retreat" && descents == 0)
+                                ? new JsonObject { ["found"] = true, ["target"] = target }.ToJsonString()
+                                : """{"found":false}""");
+                        }
+                        if (auto)
+                        {
+                            Check(args["biome"] == null && !prefetched, "automatic descent prematurely chose a biome");
+                            return Task.FromResult("""
+                                {"found":true,"route":{"biome":"jungle"},"candidates":[
+                                  {"biome":"jungle","resource_yield":4,"score":180,"waypoints":[{"x":99,"y":38}]},
+                                  {"biome":"snow","reason":"unmineable_excavation","score":1,"waypoints":[{"x":20,"y":38}]},
+                                  {"biome":"forest","resource_yield":1,"score":30,"waypoints":[{"x":10,"y":38},{"x":10,"y":100}]}
+                                ]}
+                                """);
+                        }
+                        return Task.FromResult(localCave
+                            ? """{"found":true,"route":{"waypoints":[{"x":10,"y":38},{"x":10,"y":100}]}}""" : """{"found":false}""");
+                    }
+                    if (name == "descent_route")
+                    {
+                        if (args["prefetch"]?.GetValue<bool>() == true)
+                        {
+                            Check(!prefetched && args["name"]?.ToString() == (auto ? "forest" : "jungle") && args["dry"]?.GetValue<bool>() == true,
+                                "long route prefetch started more than once or used different route settings");
+                            prefetched = true;
+                            return Task.FromResult("""{"prefetch_status":"running"}""");
+                        }
+                        if (strategy is "alternate" or "retreat") return Task.FromResult("""{"found":false}""");
+                        Check(strategy == "main" && args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
+                            "cave collection requested a distant descent with a local continuation available");
+                        var line = new JsonArray(Enumerable.Range(19, 120).Select(y => (JsonNode)new JsonArray(10, y)).ToArray());
+                        return Task.FromResult(new JsonObject { ["found"] = true, ["line"] = line }.ToJsonString());
+                    }
+                    if (name == "nav_to")
+                    {
+                        Check((args["open_only"]?.GetValue<bool>() == true) == (strategy is "local" or "alternate" or "retreat"),
+                            "the local cave leg did not use the dry, terrain-preserving movement option");
+                        Check(args["x"]?.GetValue<int>() == 10 && args["y"]?.GetValue<int>() > (descents == 0 ? 20 : 90),
+                            "cave collection returned to a waypoint above the crystal detour");
+                        descents++;
+                        crystalSourceAvailable = true;
+                        return Task.FromResult("""{"done":true,"arrival":{"feet":{"x":10,"y":38}},"state":{"on_ground":true}}""");
+                    }
+                    if (name == "get_state" && health == 220)
+                    {
+                        return Task.FromResult(new JsonObject { ["permanent_max_health"] = health,
+                            ["depth"] = new JsonObject { ["underground"] = false, ["cavern"] = true, ["underworld"] = false },
+                            ["player"] = new JsonObject { ["pos"] = new JsonObject { ["x"] = 160, ["y"] = 1440 } },
+                            ["inventory_slots"] = new JsonArray(new JsonObject { ["type"] = 29, ["stack"] = crystals, ["slot"] = 7 }) }.ToJsonString());
+                    }
+                    if (name == "use_item") crystalSourceAvailable = false;
+                    return CrystalTool(name, args, token);
+                }, _ => Task.CompletedTask, default, programs: library.Callable());
+                var value = caveCrystal["value"];
+                if (strategy == "retreat")
+                    Check(value?["status"]?.ToString() == "needs_review" && health == 220 && descents == 1
+                        && value["recent_stands"]?[0]?["y"]?.GetValue<int>() == 38,
+                        "blocked exploration did not retain its last verified foothold for choosing a retreat");
+                else
+                    Check(value?["status"]?.ToString() == "target_met" && health == 240 && descents == 2,
+                        "missing cave crystal stopped the task instead of advancing and checking again");
+            }
             string recipe = ScriptLibrary.Example("sample_tile_variants")["code"].ToString();
             int recipeCalls = 0, recipeItems = 0, recipeResumes = 0;
             Task<string> RecipeTool(string name, JsonObject args, CancellationToken token)
@@ -4264,11 +4882,29 @@ static class ScriptTests
             Check(library.Get("collect")["revision"].GetValue<int>() == 3
                 && library.Get("collect")["code"].ToString().Contains("return 'patched';"),
                 "syntax rejection overwrote the runnable program or consumed a revision");
+            var archived = reopened.GetRevision("collect", 1);
+            var archivedList = reopened.List().Single(entry => entry["name"].ToString() == "collect");
+            Check(archived["code"].ToString() == firstCode && archived["archived"].GetValue<bool>()
+                && !archived["callable"].GetValue<bool>() && reopened.GetRevision("collect", 2)["code"].ToString() == secondCode
+                && reopened.GetRevision("collect", 3)["code"].ToString().Contains("return 'patched';")
+                && !reopened.GetRevision("collect", 4)["found"].GetValue<bool>()
+                && archivedList["archived_revisions"].AsArray().Select(revision => revision.GetValue<int>()).SequenceEqual(new[] { 2, 1 }),
+                "skill edits did not preserve readable immutable source history");
             Check(library.Save("parse_only", "throw new Error('saving must not execute me');", 0)["revision"].GetValue<int>() == 1,
                 "save executed code instead of parsing it");
             Check(library.Save("collect", "function main(){tool('gather',{});}", 3)["error"]?.ToString() == "program_missing_invocation"
                 && library.Get("collect")["revision"].GetValue<int>() == 3,
                 "uncalled entry function replaced the runnable continuation");
+            Check(library.Restore("collect", 5, 3)["error"]?.ToString() == "program_revision_not_found"
+                && library.Restore("collect", 1, 2)["error"]?.ToString() == "program_revision_conflict",
+                "restore accepted a missing source or overwrote a newer edit");
+            var restored = library.Restore("collect", 1, 3);
+            Check(restored["revision"]?.GetValue<int>() == 4 && restored["code"] == null
+                && reopened.Get("collect")["code"]?.ToString() == firstCode
+                && reopened.Get("collect")["restored_from_revision"]?.GetValue<int>() == 1
+                && reopened.GetRevision("collect", 3)["code"].ToString().Contains("return 'patched';")
+                && reopened.Restore("collect", 1, 4)["unchanged"]?.GetValue<bool>() == true,
+                "restore did not preserve the abandoned revision or the origin of the restored source");
             var explicitEntry = library.Save("explicit_entry", "function main(){return tool('get_state');} return main();", 0);
             int entryCalls = 0;
             var entryResult = await AgentScript.Run(explicitEntry["code"].ToString(), 5, (_, _) => { },
@@ -4685,10 +5321,12 @@ static class ScriptTests
         var stalledNavigation = await AgentScript.Run("step('walk',()=>tool('nav_to',{x:20,y:30}));", 5, (_, _) => { },
             (_, _, _) => Task.FromResult("""
                 {"outcome":"no_progress","reason":"local_oscillation","progress_idle_seconds":8,
-                 "pos":{"x":321,"y":480},"state":{"hp":96}}
+                 "pos":{"x":321,"y":480},"state":{"hp":96},
+                 "arrival":{"mode":"stand","check":"endpoint_distance","target":{"x":20,"y":30},"feet":{"x":19,"y":31}}}
                 """), _ => Task.CompletedTask, default, stalledProgress);
         Check(!stalledNavigation["ok"].GetValue<bool>()
             && stalledNavigation["failure"]?["evidence"]?["reason"]?.ToString() == "local_oscillation"
+            && stalledNavigation["failure"]?["evidence"]?["arrival"]?["feet"]?["y"]?.GetValue<int>() == 31
             && stalledProgress.Summary()["last_execution"]["failure"]["evidence"]["state"]["hp"].GetValue<int>() == 96
             && stalledProgress.Completed == 0, "navigation stall lost its cause and observed state during script handoff: " + stalledNavigation);
         var retriedNavigation = await AgentScript.Run("return step('walk',()=>tool('nav_to',{x:21,y:30}));", 5,
@@ -4959,6 +5597,68 @@ static class ScriptTests
             _ => Task.CompletedTask, default);
         Check(pressure["ok"].GetValue<bool>() && pressure["value"]["done"].GetValue<bool>() && repaired == 1 && tries == 2,
             "prepared pressure plate repair failed to retry in the same script");
+
+        var routeReports = new List<JsonObject>();
+        int stalledAttempts = 0;
+        var localReview = await AgentScript.Run("""
+            on('action_failed',event=>({
+              handled:true,
+              agent_review:{key:'failed-route',reason:'Write a different route from the measured stall',
+                evidence:{destination:event.args,trace:event.result.movement_trace}}
+            }));
+            return tool('nav_to',{x:21,y:30});
+            """, 5, (_, _) => { }, (name, args, _) =>
+        {
+            if (name == "nav_to")
+            {
+                stalledAttempts++;
+                return Task.FromResult("""
+                    {"error":"navigation_incomplete","outcome":"no_progress","reason":"local_oscillation",
+                     "movement_trace":{"columns":"start_tick,down_ticks","samples":[[210,9],[219,0]]}}
+                    """);
+            }
+            Check(name == "decision_point", "local failure handler called an unexpected tool: " + name);
+            routeReports.Add(args);
+            return Task.FromResult("""{"status":"review_queued","continue_script":true}""");
+        }, _ => Task.CompletedTask, default);
+        Check(stalledAttempts == 1 && routeReports.Count == 1
+            && routeReports[0]["reason"]?.ToString() == "Write a different route from the measured stall"
+            && routeReports[0]["evidence"]?["destination"]?["x"]?.GetValue<int>() == 21
+            && routeReports[0]["evidence"]?["trace"]?["samples"]?[1]?[1]?.GetValue<int>() == 0
+            && localReview["failure"]?["evidence"]?["reason"]?.ToString() == "local_oscillation"
+            && localReview["failure"]?["evidence"]?["movement_trace"]?["samples"]?[0]?[0]?.GetValue<int>() == 210,
+            "local failure review lost evidence, masked the underlying failure, or replayed the navigation: " + localReview);
+
+        var tileRows = new JsonArray("###", "#.#");
+        var samples = new JsonArray(Enumerable.Range(0, 200).Select(tick => (JsonNode)new JsonArray(tick, 210, 12, 480)).ToArray());
+        var navEvidence = new JsonObject
+        {
+            ["error"] = "navigation_incomplete", ["reason"] = "local_oscillation", ["detail"] = new string('x', 12000),
+            ["terrain"] = new JsonObject { ["origin"] = new JsonArray(20, 30), ["rows"] = tileRows },
+            ["movement_trace"] = new JsonObject { ["columns"] = "tick,x,down_ticks,y", ["samples"] = samples }
+        };
+        var action = new JsonObject
+        {
+            ["handle"] = "original-route", ["tool"] = "run_script", ["status"] = "failed", ["attempt"] = 3,
+            ["args"] = new JsonObject { ["code"] = new string('x', 4000) },
+            ["result"] = new JsonObject { ["failure"] = new JsonObject { ["tool"] = "nav_to",
+                ["args"] = new JsonObject { ["x"] = 21, ["y"] = 30 }, ["evidence"] = navEvidence } }
+        };
+        var compact = AgentTools.RecoveryScriptFailure(action);
+        Check(compact.ToJsonString().Length < 6000 && compact["evidence_truncated"]?.GetValue<bool>() == true
+            && compact["script_action"]?["handle"]?.ToString() == "original-route"
+            && compact["tool"]?.ToString() == "nav_to" && compact["args"]?["y"]?.GetValue<int>() == 30
+            && JsonNode.DeepEquals(compact["result"]?["terrain"]?["rows"], tileRows)
+            && compact["result"]?["movement_trace"]?["samples"]?.AsArray().Last()?[0]?.GetValue<int>() == 199
+            && navEvidence["detail"]?.ToString().Length == 12000,
+            "recovery projection lost current route evidence or modified the original action: " + compact);
+        var boundedSkill = await AgentScript.Run("const failure=" + compact.ToJsonString(AgentTools.ModelJson)
+            + ";return skill('recover_navigation',0,failure);", 5, (_, _) => { },
+            (_, _, _) => throw new Exception("unsupported local recovery attempted input"),
+            _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("recover_navigation")));
+        Check(boundedSkill["ok"]?.GetValue<bool>() == true
+            && boundedSkill["value"]?["reason"]?.ToString() == "uncovered_failure",
+            "saved recovery could not pass its bounded failure into a skill: " + boundedSkill);
 
         int observations = 0;
         string reactionState = new JsonObject { ["payload"] = new string('x', 20000) }.ToJsonString();
@@ -5382,8 +6082,8 @@ static class ScriptTests
             var focusedCombat = await Call("combat_assess", new JsonObject
                 { ["radius"] = 25, ["fields"] = new JsonArray("player", "cover_candidates") });
             Check(focusedCombat.Count == 2 && JsonNode.DeepEquals(focusedCombat["player"], fullCombat["player"])
-                && JsonNode.DeepEquals(focusedCombat["cover_candidates"], fullCombat["cover_candidates"]),
-                "focused combat changed the player record or cover proof: " + focusedCombat);
+                && focusedCombat["cover_candidates"] is JsonArray && fullCombat["cover_candidates"] == null,
+                "ordinary combat observations included construction candidates or the explicit projection lost them: " + focusedCombat);
             var tickOnly = await Call("combat_assess", new JsonObject { ["fields"] = new JsonArray("tick") });
             Check(tickOnly.Count == 1 && tickOnly["tick"]?.GetValue<ulong>() == Terraria.Main.GameUpdateCount,
                 "current tick query returned a full battle scene or stale time: " + tickOnly);
@@ -5659,7 +6359,7 @@ static class ScriptTests
 
     internal static async Task PassingCrystalHandoff()
     {
-        foreach (string scenario in new[] { "open", "wall", "arrival" })
+        foreach (string scenario in new[] { "open", "wall", "arrival", "claimed" })
         {
             var agent = new NativeAgent(); agent.Load();
             var p = Terraria.Main.LocalPlayer;
@@ -5678,6 +6378,7 @@ static class ScriptTests
             {
                 AgentTools.NewTask(); AgentTools.Plan.Reset();
                 MoveTo(100); p.velocity = default;
+                ExplorationOpportunities.TileBusy = scenario == "claimed";
                 p.dead = p.suffocating = p.wet = false; p.statLifeMax = 100;
                 p.inventory[0] = new Terraria.Item { type = 3509, pick = 35, stack = 1 };
                 p.inventory[1] = new Terraria.Item();
@@ -5696,7 +6397,8 @@ static class ScriptTests
                 request["steps"][0]["conditions"][0]["x"] = goalX;
                 request["steps"][0]["script"] = $"return tool('nav_to',{{x:{goalX},y:100,mode:'stand'}});";
                 AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
-                Reach.MineTest = (_, _, _) => p.position.X + p.width / 2f >= (x - 1) * 16 + 8;
+                Reach.MineTest = (player, tx, ty) => Math.Abs((int)(player.Center.X / 16) - tx) <= 1
+                    && Math.Abs((int)(player.Center.Y / 16) - ty) <= 1;
                 void MoveTo(int cell)
                 {
                     p.position = new(cell * 16, y * 16);
@@ -5765,8 +6467,9 @@ static class ScriptTests
                 var result = JsonNode.Parse(await task);
                 Check(result["ok"]?.GetValue<bool>() == true && result["value"]?["done"]?.GetValue<bool>() == true,
                     "main navigation did not finish: " + result);
-                Check((scenario == "arrival" || sawCrystalWhileMoving) && handle != null, "proof was not built while the original action owned navigation");
-                bool collect = scenario != "wall";
+                Check((scenario == "arrival" || sawCrystalWhileMoving) && handle != null,
+                    $"{scenario}: no crystal proof while navigation owned input, starts={originalStarts} queries={queries} stops={stops} mines={mines}");
+                bool collect = scenario is "open" or "arrival";
                 Check(detours == (scenario == "open" ? 1 : 0) && mines == (collect ? 1 : 0) && uses == mines && p.statLifeMax == (collect ? 120 : 100)
                     && originalStarts == (scenario == "open" ? 2 : 1) && (collect || stops == 0),
                     $"{scenario}: starts={originalStarts} stops={stops} detours={detours} mines={mines} uses={uses} hp={p.statLifeMax}");
@@ -5777,6 +6480,7 @@ static class ScriptTests
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); RecedingNav.Stop();
                 (p.position, p.velocity, p.statLifeMax, p.wet, p.dead, p.suffocating, p.inventory[0], p.inventory[1]) = saved;
                 Terraria.Main.tile[x, y] = savedTile; Reach.MineTest = null;
+                ExplorationOpportunities.TileBusy = false;
                 (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = savedOrigin;
                 Terraria.Collision.LineTest = line; MazeWand.ResourceApproachTest = search; HttpServerSystem.Handler = http;
                 agent.Unload();
@@ -5797,9 +6501,8 @@ static class ScriptTests
         bool readingWhileMoving = false, actingAfterStop = false;
         var actedDuringAnimation = new List<bool>();
         string original = null;
-        int refreshes = 0;
-        bool missingPrefix = candidateMode?.StartsWith("no_prefix") == true;
-        bool rejected = candidateMode is "rejected" or "no_prefix_rejected";
+        int refreshes = 0, checks = 0;
+        bool rejected = candidateMode is "rejected" or "stale";
         try
         {
             AgentTools.NewTask(); AgentTools.Plan.Reset();
@@ -5810,21 +6513,22 @@ static class ScriptTests
                 {
                     if (args["combat_candidate"]["forecast_id"].GetValue<int>() == 2) return args;
                     refreshes++;
-                    if (refreshes == 1)
-                    {
-                        Check(RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
-                            "candidate recomputation paused navigation before receiving its proof");
-                        await Task.Delay(30, token);
-                        Check(RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
-                            "candidate recomputation lost the original movement owner");
-                        if (missingPrefix) return new JsonObject { ["error"] = "combat_candidate_no_handoff_prefix" };
-                    }
-                    else Check(missingPrefix && refreshes == 2 && !RecedingNav.Active && stops == 1
-                        && AgentTools.ControlSession.Tool == null, "missing-prefix retry lacked an actual navigation handoff");
-                    if (rejected) return new JsonObject { ["error"] = "fixture_candidate_rejected" };
+                    Check(refreshes == 1 && RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
+                        "candidate recomputation replaced the active route or replayed its proof");
+                    await Task.Delay(30, token);
+                    Check(RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
+                        "candidate recomputation lost the original movement owner");
+                    if (candidateMode == "rejected") return new JsonObject { ["error"] = "fixture_candidate_rejected" };
                     var refreshed = args.DeepClone().AsObject();
                     refreshed["combat_candidate"]["forecast_id"] = 2;
                     return refreshed;
+                };
+                CombatForecast.ValidatePreparedHandler = args =>
+                {
+                    checks++;
+                    Check(RecedingNav.Active && stops == 0 && args["combat_candidate"]["forecast_id"].GetValue<int>() == 2,
+                        "handoff validation happened after stopping navigation or checked the original decision");
+                    return candidateMode == "stale" ? new JsonObject { ["error"] = "combat_candidate_changed" } : null;
                 };
                 CombatForecast.PrepareHandler = args => args;
             }
@@ -5892,13 +6596,14 @@ static class ScriptTests
             }
             var result = JsonNode.Parse(await task);
             Check(result["ok"]?.GetValue<bool>() == true && result["value"]?["done"]?.GetValue<bool>() == true
-                && starts == (missingPrefix || !rejected ? 2 : 1) && readingWhileMoving && actingAfterStop == !rejected,
+                && starts == (rejected ? 1 : 2) && stops == (rejected ? 0 : 1) && readingWhileMoving && actingAfterStop == !rejected,
                 "production reaction dispatch failed query/movement handoff: " + result + " starts=" + starts + " stops=" + stops);
             if (longDetour) Check(detour.ElapsedMilliseconds >= 8200 && polls == 4 && stops == 1,
                 "long detour was immediately mistaken for stationary navigation");
             Check(actedDuringAnimation.SequenceEqual(rejected ? Array.Empty<bool>() : itemUse ? new[] { true, false } : new[] { true }),
                 "reaction movement waited for attack animation or item use interrupted it: itemUse=" + itemUse);
-            Check(refreshes == (candidateMode == null ? 0 : missingPrefix ? 2 : 1), "candidate proof was repeated or skipped");
+            Check(refreshes == (candidateMode == null ? 0 : 1) && checks == (candidateMode is "ready" or "stale" ? 1 : 0),
+                "candidate proof or handoff validation was repeated or skipped");
             var action = AgentTools.Actions.Summary().First(a => a["handle"]?.ToString() == original);
             Check(action["attempt"].GetValue<int>() == 1 && action["status"].ToString() == "completed" && !AgentTools.ControlSession.Active,
                 "reaction replaced the original action or leaked its controls");
@@ -5916,6 +6621,7 @@ static class ScriptTests
             player.itemAnimation = animation;
             HttpServerSystem.Handler = http; agent.Unload();
             CombatForecast.RefreshHandler = null; CombatForecast.PrepareHandler = null;
+            CombatForecast.ValidatePreparedHandler = null;
         }
     }
 
@@ -5983,6 +6689,7 @@ static class ScriptTests
     {
         var agent = new NativeAgent(); agent.Load();
         var originalHttp = HttpServerSystem.Handler;
+        var originalPositionRoute = RecedingNav.OnPositionRouteStarted;
         var player = Terraria.Main.LocalPlayer;
         var position = player.position;
         bool dead = player.dead, suffocating = player.suffocating;
@@ -6004,6 +6711,10 @@ static class ScriptTests
         Task<JsonObject> Set(int revision, string code) => Call("task_policy", new JsonObject
             { ["operation"] = "set", ["expected_revision"] = revision, ["code"] = code });
         int phase = 0, polls = 0, goalX = 20;
+        string hotSkill = "policy_reload_" + Guid.NewGuid().ToString("N");
+        Task<JsonObject> SaveSkill(int revision, string message) => Call("script_program", new JsonObject
+            { ["operation"] = "save", ["name"] = hotSkill, ["expected_revision"] = revision,
+                ["code"] = "tool('say',{text:" + JsonValue.Create(message).ToJsonString() + "});return {handled:true};" });
         try
         {
             AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
@@ -6023,10 +6734,13 @@ static class ScriptTests
                  {"id":"second","description":"second leg","depends_on":["first"],"conditions":[{"kind":"position","x":40,"y":10,"radius":3,"count":1}],
                   "script":"on('nearby_chest',e=>{tool('say',{text:'local:'+e.task_node});return {handled:true};});tool('watch',{events:['low_health']});step('travel',()=>tool('nav_to',{x:40,y:10}));return {status:'yield'};"}]}
                 """).AsObject());
+            RecedingNav.OnPositionRouteStarted = (x, _, radius) =>
+            {
+                Check(radius == 3, "task policy fixture lost the measured arrival radius");
+                goalX = x; phase = x == 20 ? 1 : 2; polls = 0;
+            };
             HttpServerSystem.Handler = (path, payload) =>
             {
-                if (path == "/nav_recede")
-                { RecedingNav.Active = true; goalX = JsonNode.Parse(payload)["gx"].GetValue<int>(); phase = goalX == 20 ? 1 : 2; polls = 0; }
                 if (path == "/nav_recede_done")
                 {
                     polls++;
@@ -6060,14 +6774,15 @@ static class ScriptTests
             AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
             bool release = false, started = false, emitted = false, replaced = false, newEmitted = false;
             int navStarts = 0;
-            await Set(0, """
+            string hotPolicy = """
                 tool('watch',{events:['nearby_chest']});
                 on('nearby_chest',e=>{
-                  tool('say',{text:'old-start'});
-                  tool('act',{steps:[{keys:['right'],until:{frames:1}}]});
-                  tool('say',{text:'old-finished'});return {handled:true};
+                  if(e.evidence.x===50)tool('act',{steps:[{keys:['right'],until:{frames:1}}]});
+                  return skill('HOT_SKILL',programs.HOT_SKILL.revision,{});
                 });
-                """);
+                """.Replace("HOT_SKILL", hotSkill, StringComparison.Ordinal);
+            Check((await SaveSkill(0, "old-finished"))["revision"].GetValue<int>() == 1, "failed to save first skill revision");
+            await Set(0, hotPolicy);
             HttpServerSystem.Handler = (path, payload) =>
             {
                 if (path == "/nav_recede") { navStarts++; RecedingNav.Active = true; }
@@ -6088,10 +6803,17 @@ static class ScriptTests
             var action = await Call("run_script", new JsonObject { ["code"] = "return tool('action_start',{tool:'nav_to',args:{x:60,y:10}});" });
             string handle = action["value"]["handle"].ToString();
             await Pump(() => started);
-            var updated = await Set(1, "tool('watch',{events:['nearby_chest']});on('nearby_chest',e=>{tool('say',{text:'new-policy'});return {handled:true};});");
+            Check((await SaveSkill(1, "new-policy"))["revision"].GetValue<int>() == 2, "failed to save replacement skill revision");
+            var pinned = await Call("task_policy", new JsonObject { ["operation"] = "get" });
+            Check(pinned["loaded_skill_revisions"]?[hotSkill]?.GetValue<int>() == 1,
+                "saving a skill changed the running policy without an explicit reload");
+            var updated = await Call("task_policy", new JsonObject { ["operation"] = "reload", ["expected_revision"] = 1 });
             replaced = true;
-            Check(updated["revision"].GetValue<int>() == 2 && navStarts == 1,
+            Check(updated["revision"].GetValue<int>() == 2 && updated["loaded_skill_revisions"]?[hotSkill]?.GetValue<int>() == 2 && navStarts == 1,
                 "updating policy restarted the route or failed to publish a revision");
+            var unchanged = await Call("task_policy", new JsonObject { ["operation"] = "reload", ["expected_revision"] = 2 });
+            Check(unchanged["unchanged"]?.GetValue<bool>() == true && unchanged["revision"].GetValue<int>() == 2,
+                "reload without a skill change replaced the running closure");
             var bad = await Set(2, "tool('watch',{events:['nearby_tile'],tile_types:[12]});throw new Error('broken candidate');");
             Check(bad["error"] != null && AgentTools.TaskPolicyStatus()["revision"].GetValue<int>() == 2
                 && AgentTools.Watches.Subscribed("nearby_chest") && !AgentTools.Watches.WatchesTile(12),
@@ -6141,11 +6863,15 @@ static class ScriptTests
             AgentTools.NewTask();
             Check(!AgentTools.TaskPolicyStatus()["active"].GetValue<bool>() && AgentTools.TaskPolicyStatus()["revision"].GetValue<int>() == 0,
                 "new task inherited a stale policy");
-            Console.WriteLine("PASS: task policy spans DAG nodes, preserves closure/ownership, supports local overrides and updates without restarting active work");
+            Console.WriteLine("PASS: task policy spans DAG nodes, preserves closure/ownership and reloads saved skill revisions without restarting active work");
         }
         finally
         {
             AgentTools.ClearTaskPolicy(true); AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.Watches.Reset();
+            RecedingNav.OnPositionRouteStarted = originalPositionRoute;
+            File.Delete(Path.Combine(Terraria.Main.SavePath, "TerraBlindAgent", "programs", hotSkill + ".json"));
+            string runtime = Path.Combine(Terraria.Main.SavePath, "TerraBlindAgent", "programs", "runtime");
+            if (Directory.Exists(runtime)) File.Delete(Path.Combine(runtime, hotSkill + ".json"));
             player.position = position; player.dead = dead; player.suffocating = suffocating;
             HttpServerSystem.Handler = originalHttp; agent.Unload();
         }

@@ -1,11 +1,15 @@
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind;
 
@@ -14,8 +18,11 @@ public sealed class VanillaWorkerConnection : IDisposable
     Process process;
     TcpClient client;
     StreamReader reader;
-    StreamWriter writer;
+    NetworkStream stream;
+    readonly ArrayBufferWriter<byte> outgoing = new();
     readonly SemaphoreSlim serial = new(1);
+    readonly object scheduling = new();
+    CancellationTokenSource lookahead;
     readonly SemaphoreSlim writes = new(1);
     long nextRequest;
     TextWriter log;
@@ -75,18 +82,54 @@ public sealed class VanillaWorkerConnection : IDisposable
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(90), cancellation);
             worker.client = new TcpClient { NoDelay = true };
             await worker.client.ConnectAsync(IPAddress.Loopback, port, cancellation);
-            worker.reader = new StreamReader(worker.client.GetStream());
-            worker.writer = new StreamWriter(worker.client.GetStream()) { AutoFlush = true };
+            worker.stream = worker.client.GetStream();
+            worker.reader = new StreamReader(worker.stream);
             lock (worker.lifetime) worker.StartupTiming["connected_ms"] = timer.Elapsed.TotalMilliseconds;
             return worker;
         }
         catch { worker.client?.Dispose(); worker.Dispose(); throw; }
     }
 
+    static JsonObject WorkerRequest(JsonObject request)
+    {
+        if (request["snapshot"] is not JsonObject state || state["tiles"] == null) return request;
+        var data = VanillaFrame.ReadTiles(state);
+        bool changed = false;
+        for (int i = 0; i < data.Length; i += 10)
+        {
+            if (data[i + 2] >= WallID.Count)
+            {
+                data[i + 2] = 0;
+                changed = true;
+            }
+            int type = data[i + 1];
+            if (type < TileID.Count) continue;
+            changed = true;
+            if (type >= Main.tileSolid.Length) throw new InvalidDataException($"Unknown terrain type {type}");
+            // The worker has its own content registry. Preserve collision, never send a foreign ID.
+            if (Main.tileSolidTop[type]) data[i + 1] = TileID.Platforms;
+            else if (Main.tileSolid[type]) data[i + 1] = TileID.Stone;
+            else if (Main.tileRope[type]) data[i + 1] = TileID.Rope;
+            else data[i] = data[i + 1] = 0;
+            data[i + 3] = data[i + 4] = 0;
+        }
+        if (!changed) return request;
+        var wire = request.DeepClone().AsObject();
+        wire["snapshot"]["tiles"] = VanillaFrame.PackInts(data);
+        return wire;
+    }
+
     async Task Write(JsonObject request)
     {
         await writes.WaitAsync();
-        try { await writer.WriteLineAsync(request.ToJsonString()); }
+        try
+        {
+            outgoing.ResetWrittenCount();
+            using (var json = new Utf8JsonWriter(outgoing)) WorkerRequest(request).WriteTo(json);
+            outgoing.GetSpan(1)[0] = (byte)'\n';
+            outgoing.Advance(1);
+            await stream.WriteAsync(outgoing.WrittenMemory);
+        }
         finally { writes.Release(); }
     }
 
@@ -96,10 +139,35 @@ public sealed class VanillaWorkerConnection : IDisposable
         catch (Exception error) when (error is IOException or ObjectDisposedException) { }
     }
 
-    public async Task<JsonObject> Send(JsonObject request, CancellationToken cancellation = default)
+    internal bool ReadyForOptionalRequest => serial.CurrentCount > 0;
+
+    public async Task<JsonObject> Send(JsonObject request, CancellationToken cancellation = default, bool waitForSlot = true)
     {
         long queuedAt = Stopwatch.GetTimestamp();
-        await serial.WaitAsync(cancellation);
+        var caller = cancellation;
+        if (waitForSlot)
+        {
+            Task slot;
+            lock (scheduling)
+            {
+                slot = serial.WaitAsync(cancellation);
+                if (!slot.IsCompleted) lookahead?.Cancel();
+            }
+            await slot;
+        }
+        else
+        {
+            bool speculative = request["terminal"]?.GetValue<bool>() == false;
+            lock (scheduling)
+            {
+                if (!serial.Wait(0, cancellation)) return null;
+                if (speculative)
+                {
+                    lookahead = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    cancellation = lookahead.Token;
+                }
+            }
+        }
         try
         {
             var timer = Stopwatch.StartNew();
@@ -125,7 +193,19 @@ public sealed class VanillaWorkerConnection : IDisposable
             result["response_wait_ms"] = responseMs;
             return result;
         }
-        finally { serial.Release(); }
+        catch (OperationCanceledException) when (lookahead != null && !caller.IsCancellationRequested && cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            lock (scheduling)
+            {
+                lookahead?.Dispose();
+                lookahead = null;
+                serial.Release();
+            }
+        }
     }
 
     void OnProcessExit(object sender, EventArgs args) => Dispose();

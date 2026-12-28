@@ -1,6 +1,8 @@
+using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ObjectData;
 
 namespace TerraBlind
 {
@@ -16,42 +18,98 @@ namespace TerraBlind
 
 	public class ItemUseCoordinator : ModSystem
 	{
-		private static volatile ItemUseRequest _active;
-		private static int _ticksLeft;
-		private static bool _snapped;    // has this request already snapped its target this session?
-		private static int _watchType = -1;  // TileType of the collect target we're watching; -1 = not watching
+		sealed class ActorState
+		{
+		    public volatile ItemUseRequest _active;
+		    public int _ticksLeft;
+		    public bool _snapped;
+		    public int _watchType = -1;
+		    public MiningProgress Mining;
+		    public int _placeType = -1;
+		    public bool PlacingWall;
+		    public int _swings;
+		    public int _prevAnim;
+		    public bool _preHadTile;
+		    public int _singleUseType;
+		    public int _singleUseStack;
+		    public bool _singleUsePressed;
+		    public bool _singleUseAnimating;
+		    public int _elapsed;
+		    public int _outOfReachFrames;
+		    public int SnappedWx = -1;
+		    public int SnappedWy = -1;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ItemUseRequest _active { get => BotState._active; set => BotState._active = value; }
+		private static ref int _ticksLeft => ref BotState._ticksLeft;
+		private static ref bool _snapped => ref BotState._snapped;    // has this request already snapped its target this session?
+		private const string InputOwner = "item-use";
+		internal static void ReleaseInput() => AxisLock.Release(InputOwner);
+		private static ref int _watchType => ref BotState._watchType;  // TileType of the collect target we're watching; -1 = not watching
 		// PLACEMENT has its own eye, mirroring the collect one. Collect watches a tile DISAPPEAR; placement watches
 		// the target cell GAIN the tile this item creates (item.createTile, the placement counterpart of pick/axe/
 		// hammer). Without this a place action had nothing observable at all and always ended "n/a", which upper
 		// layers read as success: 20 ropes could fail silently and every single call reported fine.
-		private static int _placeType = -1;  // TileType this item will create; -1 = not a placing item
-		private static int _swings;          // COMPLETED swings (itemAnimation falling edge), not frames pressed
-		private static int _prevAnim;        // last frame's itemAnimation, for that falling edge
-		private static bool _preHadTile;     // something (not ours) occupied the target before we swung
-		private static int _singleUseType, _singleUseStack;
-		private static bool _singleUsePressed, _singleUseAnimating;
+		private static ref int _placeType => ref BotState._placeType;  // TileType this item will create; -1 = not a placing item
+		private static ref int _swings => ref BotState._swings;          // COMPLETED swings (itemAnimation falling edge), not frames pressed
+		private static ref int _prevAnim => ref BotState._prevAnim;        // last frame's itemAnimation, for that falling edge
+		private static ref bool _preHadTile => ref BotState._preHadTile;     // something (not ours) occupied the target before we swung
+		private static ref int _singleUseType => ref BotState._singleUseType;
+		private static ref int _singleUseStack => ref BotState._singleUseStack;
+		private static ref bool _singleUsePressed => ref BotState._singleUsePressed;
+		private static ref bool _singleUseAnimating => ref BotState._singleUseAnimating;
 		// How many full swings a placement gets before we call it refused. One is enough when it works, the extra
 		// two absorb a swing eaten by a stance change or an item swap.
 		private const int PlaceSwingGrace = 3;
 		// hard ceiling in frames for one placement attempt, so the attempt ends even if no swing ever completes.
 		private const int PlaceFrameCeiling = 90;
-		private static int _elapsed;         // ticks since this action started (for the no-progress grace window)
+		private static ref int _elapsed => ref BotState._elapsed;         // ticks since this action started (for the no-progress grace window)
 		// 挥这么多帧还是零伤害 = 工具啃不动,早停别耗到超时("两下没动静,换工具")
 		private const int ProgressGrace = 45;
-		private static int _outOfReachFrames;
+		private static ref int _outOfReachFrames => ref BotState._outOfReachFrames;
 		private const int ReachLostGrace = 30;
 
 		// 镐/斧/锤挥出去是为了让某一格消失,那格找不到就没有终点可等。药水炸弹不算
-		private static bool IsCollectTool(Item it) => it.pick > 0 || it.axe > 0 || it.hammer > 0;
+		internal static bool IsCollectTool(Item it) => it != null && !it.IsAir && (it.pick > 0 || it.axe > 0 || it.hammer > 0);
+
+		internal struct MiningProgress
+		{
+			private (int X, int Y, int Type) target;
+			private int damage;
+			public int IdleFrames { get; private set; }
+
+			public bool Update(Player player, int x, int y)
+			{
+				var current = (x, y, (int)Main.tile[x, y].TileType);
+				int hit = TileMineDamage(player, x, y);
+				bool advanced = current == target && hit > damage;
+				IdleFrames = advanced || current != target ? 0 : IdleFrames + 1;
+				target = current;
+				damage = hit;
+				return advanced;
+			}
+		}
+
+		internal static void HoldTool(Player player, int slot, int x, int y)
+		{
+			player.selectedItem = slot;
+			Cursor.AimTile(x, y);
+			player.controlUseItem = true;
+		}
 
 		// the tile the target snapped to (for HTTP reporting); -1,-1 if no snap happened.
-		public static int SnappedWx = -1;
-		public static int SnappedWy = -1;
+		public static ref int SnappedWx => ref BotState.SnappedWx;
+		public static ref int SnappedWy => ref BotState.SnappedWy;
 		// 采集:removed/no_progress/timeout。放置:placed/already_there/not_placed/no_swing。
 		// n/a 只留给药水炸弹这种既不采也不放的。没有可观测的目标格
-		public static string Outcome = "idle";
+		public static ref string Outcome => ref BotState.Outcome;
 		// 采集:blocked/tool_weak/out_of_reach。放置:occupied/no_anchor/out_of_reach/wrong_item/out_of_stock
-		public static string Reason = "";
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool IsActive => _active != null;
 
@@ -61,6 +119,7 @@ namespace TerraBlind
 			_ticksLeft = r.DurationTicks > 0 ? r.DurationTicks : int.MaxValue;
 			_snapped = false;
 			_watchType = -1;
+			BotState.Mining = default;
 			_placeType = -1;
 			_swings = 0;
 			_prevAnim = 0;
@@ -81,8 +140,9 @@ namespace TerraBlind
 		}
 
 		// 这一趟是挖还是放,自己知道。两者 vanilla 的距离公式不同(放多一项 blockRange)
-		static bool InReachNow(Player p)
-			=> _placeType >= 0 ? Reach.CanPlace(p, SnappedWx, SnappedWy) : Reach.CanMine(p, SnappedWx, SnappedWy);
+		static bool InReachNow(Player p, int slot)
+			=> _placeType >= 0 ? Reach.CanPlace(p, SnappedWx, SnappedWy, p.inventory[slot])
+				: Reach.CanMine(p, SnappedWx, SnappedWy, p.inventory[slot]);
 
 		public static void ApplyControls()
 		{
@@ -117,7 +177,11 @@ namespace TerraBlind
 					_watchType = wt.TileType;
 				}
 
-				if (_elapsed >= ProgressGrace && TileMineDamage(p, SnappedWx, SnappedWy) <= 0)
+				if (req.Slot >= 0 && InReachNow(p, req.Slot))
+					BotState.Mining.Update(p, SnappedWx, SnappedWy);
+				else
+					BotState.Mining = default;
+				if (BotState.Mining.IdleFrames >= ProgressGrace)
 				{
 					// 零伤害要分清原因:上面压着树/箱子是结构问题(换镐没用),否则才是镐不够硬
 					Reason = WorldGen.CanKillTile(SnappedWx, SnappedWy) ? "tool_weak" : "blocked";
@@ -143,7 +207,7 @@ namespace TerraBlind
 			if (_placeType >= 0)
 			{
 				var pt = Main.tile[req.TargetWx, req.TargetWy];
-				if (pt.HasTile && pt.TileType == _placeType)
+				if (BotState.PlacingWall ? pt.WallType == _placeType : pt.HasTile && pt.TileType == _placeType)
 				{ Outcome = "placed"; _active = null; return; }
 			}
 
@@ -179,6 +243,7 @@ namespace TerraBlind
 					_active = null;
 					return;
 				}
+				req.Slot = slot;
 			}
 			// selectedItem only holds items in the hotbar (0-9). A backpack slot (10-49) can't be held, swap it
 			// into a hotbar slot first (prefer an empty one, else slot 0), then use from there.
@@ -224,15 +289,18 @@ namespace TerraBlind
 						if (st.HasTile) _watchType = st.TileType;   // watch this tile for removal (chop/mine done)
 					}
 					// 放置不吸附:给的坐标就是要填的那格。登记期望出现的 tile,放置才有可观测结果
-					if (_watchType < 0 && it.createTile >= 0)
+					if (_watchType < 0 && (it.createTile >= 0 || it.createWall > 0))
 					{
-						_placeType = it.createTile;
+						if (!WorldGen.InWorld(req.TargetWx, req.TargetWy, 1))
+						{ Outcome = "no_swing"; Reason = "out_of_bounds"; _active = null; return; }
+						BotState.PlacingWall = it.createTile < 0;
+						_placeType = BotState.PlacingWall ? it.createWall : it.createTile;
 						SnappedWx = req.TargetWx; SnappedWy = req.TargetWy;
 						// 只有【同类型】才算已经放过了:草和藤蔓那格照样放得进去,不挥等于白白少放一次
 						var pre = Main.tile[req.TargetWx, req.TargetWy];
-						if (pre.HasTile && pre.TileType == _placeType)
+						if (BotState.PlacingWall ? pre.WallType == _placeType : pre.HasTile && pre.TileType == _placeType)
 						{
-							Outcome = "already_there"; Reason = pre.TileType.ToString();
+							Outcome = "already_there"; Reason = _placeType.ToString();
 							_active = null; return;
 						}
 						_preHadTile = pre.HasTile;
@@ -248,7 +316,7 @@ namespace TerraBlind
 					}
 
 					// 够不着就是挥空(原版会把目标钳回来),挖脚下还会把人挪走让批量作废。直接报,别耗宽限窗口
-					if ((_watchType >= 0 || _placeType >= 0) && !InReachNow(p))
+					if ((_watchType >= 0 || _placeType >= 0) && !InReachNow(p, slot))
 					{
 						Outcome = _placeType >= 0 ? "no_swing" : "no_progress";
 						Reason = "out_of_reach"; _active = null; return;
@@ -260,10 +328,18 @@ namespace TerraBlind
 			// 每帧复查,但给宽限。挖矿本来就会小幅位移,一出界就放弃太脆。
 			if ((_watchType >= 0 || _placeType >= 0) && SnappedWx >= 0)
 			{
-				if (InReachNow(p))
-					_outOfReachFrames = 0;
-				else if (++_outOfReachFrames >= ReachLostGrace)
+				if (InReachNow(p, slot))
 				{
+					if (_outOfReachFrames > 0)
+						DiagLog.Write($"[item_use] resumed ({SnappedWx},{SnappedWy}) after transient displacement");
+					_outOfReachFrames = 0;
+				}
+				else
+				{
+					// 躲避后正在回落，别把返回工具范围的时间算作失去进展，也不要隔空挥动。
+					if (_watchType >= 0 && p.velocity.Y * (SnappedWy * 16 + 8 - p.Center.Y) > 0
+						&& Reach.CanMine(p, SnappedWx, (int)(p.Center.Y / 16), p.inventory[slot])) return;
+					if (++_outOfReachFrames < ReachLostGrace) return;
 					Outcome = _placeType >= 0 ? "no_swing" : "no_progress";
 					Reason = "out_of_reach";
 					DiagLog.Write($"[item_use] out_of_reach at ({SnappedWx},{SnappedWy}) after {_elapsed}f — 被挪开了");
@@ -271,11 +347,26 @@ namespace TerraBlind
 				}
 			}
 
+			ControlBehavior? edit = _placeType >= 0 ? ControlBehavior.Placement
+				: _watchType >= 0 ? ControlBehavior.Mining : null;
+			if (edit is { } behavior
+				&& (!AgentTools.ControlAllows(behavior, ControlChannels.ItemUse, delegated: true)
+					|| AgentTools.Control.ForbiddenAt(behavior, SnappedWx, SnappedWy)))
+			{
+				Outcome = "no_progress"; Reason = "control_forbidden"; _active = null;
+				p.controlUseItem = false; return;
+			}
 			if ((_placeType >= 0 && LavaSafety.IsLava(req.TargetWx, req.TargetWy))
 				|| (IsCollectTool(p.inventory[slot]) && !LavaSafety.CanMine(SnappedWx, SnappedWy)))
 			{
 				Outcome = "no_progress"; Reason = "lava_risk"; _active = null;
 				p.controlUseItem = false; return;
+			}
+			if (_placeType >= 0 && PlatformPlacementBlocker(p.inventory[slot], req.TargetWx, req.TargetWy) is string blockage)
+			{
+				Outcome = "not_placed"; Reason = blockage; _active = null;
+				DiagLog.Write($"[item_use] refused placement at ({req.TargetWx},{req.TargetWy}) before swing: {blockage}");
+				return;
 			}
 			float worldX = req.TargetWx * 16f + 8f;
 			float worldY = req.TargetWy * 16f + 8f;
@@ -283,6 +374,12 @@ namespace TerraBlind
 			{
 				Outcome = "no_progress"; Reason = "combat_constraint"; _active = null;
 				p.controlUseItem = false; return;
+			}
+			if (!AxisLock.Take(InputOwner, Ax.Use)) return;
+			if (_watchType >= 0 && IsCollectTool(p.inventory[slot]))
+			{
+				HoldTool(p, slot, SnappedWx, SnappedWy);
+				return;
 			}
 			Cursor.AimPx(worldX, worldY);
 			p.selectedItem = slot;
@@ -307,15 +404,37 @@ namespace TerraBlind
 		{
 			int x = req.TargetWx, y = req.TargetWy;
 			if (!InBounds(x, y)) return "out_of_bounds";
-			var it = p.inventory[p.selectedItem];
+			var it = p.inventory[req.Slot];
 			if (it == null || it.IsAir) return "empty_hand";
-			if (it.createTile != _placeType) return "wrong_item";
+			if ((BotState.PlacingWall ? it.createWall : it.createTile) != _placeType) return "wrong_item";
 			if (it.stack <= 0) return "out_of_stock";
-			if (!Reach.CanPlace(p, x, y)) return "out_of_reach";
+			if (!Reach.CanPlace(p, x, y, it)) return "out_of_reach";
 			var t = Main.tile[x, y];
-			if (t.HasTile) return "occupied";
+			if (BotState.PlacingWall ? t.WallType > 0 : t.HasTile) return "occupied";
 			// 挥了、格子空、够得着、东西对、有货,却没出现。原版自己拒的。如实报,附个不具约束力的提示
 			return HasAnchor(x, y) ? "rejected" : "rejected_no_anchor_hint";
+		}
+
+		internal static string PlatformPlacementBlocker(Item item, int x, int y)
+		{
+			int type = item.createTile;
+			if (type < 0 || type >= Main.tileSolid.Length || TileObjectData.CustomPlace(type, item.placeStyle)) return null;
+			bool platform = TileID.Sets.Platforms[type];
+			if (!platform && (!Main.tileSolid[type] || Main.tileFrameImportant[type])) return null;
+			if (!WorldGen.InWorld(x, y, 1)) return "out_of_bounds";
+			var target = Main.tile[x, y];
+			if (target.HasTile && target.TileType == type) return null;
+			if (PlaceSpot.Blocks(x, y))
+				return Main.LocalPlayer.TileReplacementEnabled && Main.LocalPlayer.GetBestPickaxe() != null
+					&& WorldGen.WouldTileReplacementWork((ushort)type, x, y) && WorldGen.IsTileReplacable(x, y)
+					? null : "occupied";
+			if (!target.HasTile && Main.tileSolid[type]
+				&& (platform || !Main.LocalPlayer.Hitbox.Intersects(new Rectangle(x * 16, y * 16, 16, 16)))
+				&& !Collision.EmptyTile(x, y, ignoreTiles: true))
+				return "actor_overlap";
+			if (!platform) return null;
+			if (target.HasTile || MazeWand.PlatformAnchor(x, y)) return null;
+			return "no_anchor";
 		}
 
 		// 绳子只能从已有绳子或天花板往下接,对着半空放是静默失败。以前这种情况会误报成功
@@ -415,9 +534,7 @@ namespace TerraBlind
 				{
 					var it = p.inventory[p.selectedItem];
 					if (it != null && !it.IsAir)
-						toolOk = it.axe > 0 ? Main.tileAxe[type]
-							: it.hammer > 0 ? Main.tileHammer[type]
-							: it.pick > 0 && Main.tileSolid[type] && !Main.tileAxe[type] && !Main.tileHammer[type];
+						toolOk = Main.tileAxe[type] ? it.axe > 0 : Main.tileHammer[type] ? it.hammer > 0 : it.pick > 0;
 					dmg = TileMineDamage(p, SnappedWx, SnappedWy);
 				}
 			}
@@ -427,7 +544,7 @@ namespace TerraBlind
 
 		// Accumulated mining damage on a tile from this player's swings (hitTile buffers it, decaying after 60 ticks
 		// of no hits). >0 means the tool is actually chipping the tile; 0 after the grace window means it isn't.
-		private static int TileMineDamage(Player p, int x, int y)
+		internal static int TileMineDamage(Player p, int x, int y)
 		{
 			int id = p.hitTile.TryFinding(x, y, 1);   // hitType 1 = TILE
 			if (id < 0) return 0;

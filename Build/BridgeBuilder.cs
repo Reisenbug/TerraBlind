@@ -25,32 +25,67 @@ namespace TerraBlind
 	public static class BridgeBuilder
 	{
 		private enum Ph { Idle, Lay, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _slot = -1;
+		    public int _tileType;
+		    public bool _exactSegment;
+		    public bool AcceptFooting;
+		    public int _dir = 1;
+		    public int _want;
+		    public int _placed;
+		    public int _already;
+		    public int _targetWx;
+		    public int _rowWy;
+		    public int _lastOriginCx;
+		    public int _walkStall;
+		    public bool _swingIssued;
+		    public int _reachStall;
+		    public int _digStall;
+		    public int _frames;
+		    public int _sinceProgress;
+		    public int _lastDone;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _slot = -1;
-		private static int _tileType;
-		private static bool _exactSegment;
-		private static int _dir = 1;           // +1 right, -1 left
-		private static int _want, _placed, _already;
-		private static int _targetWx, _rowWy;  // cell being placed into; the row the bridge runs along
-		private static int _lastOriginCx, _walkStall;
-		private static bool _swingIssued;
-		private static int _reachStall;          // 手够不着、脚又走不动 = 真卡住了
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _tileType => ref BotState._tileType;
+		private static ref bool _exactSegment => ref BotState._exactSegment;
+		private static ref int _dir => ref BotState._dir;           // +1 right, -1 left
+		private static ref int _want => ref BotState._want;
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _already => ref BotState._already;
+		private static ref int _targetWx => ref BotState._targetWx;
+		private static ref int _rowWy => ref BotState._rowWy;  // cell being placed into; the row the bridge runs along
+		private static ref int _lastOriginCx => ref BotState._lastOriginCx;
+		private static ref int _walkStall => ref BotState._walkStall;
+		private static ref bool _swingIssued => ref BotState._swingIssued;
+		private static ref int _reachStall => ref BotState._reachStall;          // 手够不着、脚又走不动 = 真卡住了
 
 		private const int WalkStallLimit = 120;
-		private static int _digStall;
+		private static ref int _digStall => ref BotState._digStall;
 		private const int DigStallLimit = 60 * 20;   // 挖 20 秒还没通,那就是真过不去
 		private const int ReachStallLimit = 240;
 		// 上面那几个计数器只在【人没挪列】时才涨,人来回蹭两列就全被清零。于是整套一格
 		// 没铺也永远不超时。所以另记两笔:总帧数,和"上次铺成到现在过了多久"
-		private static int _frames, _sinceProgress, _lastDone;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _sinceProgress => ref BotState._sinceProgress;
+		private static ref int _lastDone => ref BotState._lastDone;
 		private const int MaxFrames = 60 * 120;
 		private const int NoProgressLimit = 60 * 15;
 
 		public static bool IsRunning => _ph == Ph.Lay;
-		public static string Outcome = "idle";   // idle running done no_item blocked stuck
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done no_item blocked stuck
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 		public static int NextWx => _targetWx;   // 停在哪一格没铺。换料续铺要从这儿接上
 		public static int RowWy => _rowWy;
@@ -72,7 +107,7 @@ namespace TerraBlind
 
 		// startWx/startWy: 从哪一格开始铺。传了就照着铺,人自己走过去够。铺哪儿是调用方定的,
 		// 不该跟着身体停在哪儿走。不传(int.MinValue)才退回"从我站的地方往外铺"。
-		public static bool Start(string itemName, string dir, int n, int startWx, int startWy, out string why, bool exactSegment = false)
+		public static bool Start(string itemName, string dir, int n, int startWx, int startWy, out string why, bool exactSegment = false, bool acceptFooting = false)
 		{
 			why = "";
 			var p = Main.LocalPlayer;
@@ -102,6 +137,7 @@ namespace TerraBlind
 			_want = n < 1 ? 1 : n; _placed = 0; _already = 0;
 			_tileType = p.inventory[_slot].createTile;
 			_exactSegment = exactSegment;
+			BotState.AcceptFooting = acceptFooting;
 			_swingIssued = false;
 			Outcome = "running"; Reason = "";
 			_ph = Ph.Lay;
@@ -200,19 +236,29 @@ namespace TerraBlind
 			}
 			if (_placed + _already >= _want) { Finish("done"); return; }
 			if (handReady && _exactSegment && (AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, _targetWx, _rowWy)
-				|| Predicates.IsLava(_targetWx, _rowWy) || Predicates.IsGround(_targetWx, _rowWy)))
+				|| Predicates.IsLava(_targetWx, _rowWy)))
 			{
 				Reason = "bridge_cell_unavailable";
 				Finish("blocked");
 				return;
 			}
+			if (handReady && (PlaceSpot.Blocks(_targetWx, _rowWy) || _exactSegment && Predicates.IsGround(_targetWx, _rowWy)))
+			{
+				Reason = "occupied";
+				Finish("blocked");
+				return;
+			}
+
+			var material = p.inventory[_slot];
+			if (handReady && (material.IsAir || material.createTile != _tileType))
+			{ Reason = "bridge_material_unavailable"; Finish("no_item"); return; }
 
 			// 3) 手空着且够得着 → 这一帧就挥
-			bool inReach = Reach.CanPlace(p, _targetWx, _rowWy);
+			bool inReach = Reach.CanPlace(p, _targetWx, _rowWy, material);
 			if (handReady && !ItemUseCoordinator.IsActive && !_swingIssued && inReach)
 			{
-				if (_exactSegment && (p.inventory[_slot].IsAir || p.inventory[_slot].createTile != _tileType))
-				{ Reason = "bridge_material_unavailable"; Finish("no_item"); return; }
+				if (ItemUseCoordinator.PlatformPlacementBlocker(material, _targetWx, _rowWy) is string blockage)
+				{ Reason = blockage; Finish("blocked"); return; }
 				ItemUseCoordinator.Start(new ItemUseRequest
 				{ TargetWx = _targetWx, TargetWy = _rowWy, Slot = _slot, DurationTicks = 0, Strict = false });
 				_swingIssued = true;
@@ -223,6 +269,14 @@ namespace TerraBlind
 			// 前面那格还没铺出来 --- 人一步跨出桥面边缘就掉下去(现场:桥面1051,人掉到1073)。
 			// 踩不住就站着挥,铺出来了自然走得过去
 			bool advance = (!inReach || ShouldAdvance(p)) && NextStepStandable(p);
+			if (_exactSegment && handReady && !inReach && !advance && p.velocity.Y == 0f
+				&& ActExecutor.OriginCy(p) != _rowWy - 1 && VanillaTerrainPlan.HasSupport(p))
+			{
+				Reason = "bridge_footing_changed";
+				DiagLog.Write($"[bridge] footing changed origin=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)}) next=({_targetWx},{_rowWy})");
+				Finish("bad_stand");
+				return;
+			}
 			if (advance)
 			{
 				if (_dir > 0) p.controlRight = true; else p.controlLeft = true;
@@ -324,7 +378,8 @@ namespace TerraBlind
 		{
 			if (!InBounds(x, y)) return false;
 			var t = Main.tile[x, y];
-			return t.HasUnactuatedTile && t.TileType == _tileType;
+			return t.HasUnactuatedTile && (t.TileType == _tileType || BotState.AcceptFooting &&
+				Predicates.IsGround(x, y) && !TerrainInspection.BurnsOnContact(Main.LocalPlayer, x, y) && !Predicates.IsLava(x, y));
 		}
 
 		private static bool InBounds(int x, int y) => x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY;

@@ -1,0 +1,140 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+using Terraria.UI;
+using Terraria.IO;
+using Terraria.GameContent.UI.Elements;
+using System.Collections.Generic;
+using TerraBlind;
+
+namespace MPProbe;
+
+public sealed class MPProbe : ModSystem
+{
+    const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
+    static object Field(object o, string name) => o.GetType().GetField(name, Flags).GetValue(o);
+    int ticks;
+    string snap;
+    string role;
+    bool opened;
+    public override void Load()
+    {
+        role = Environment.GetEnvironmentVariable("TB_MP_ROLE");
+        if (role is "bot" or "owner" or "solo" && File.Exists(Path.Combine(Main.SavePath,"probe-only")))
+            On_Main.Update += Enter;
+        else role = null;
+    }
+    public override void Unload() => On_Main.Update -= Enter;
+    void Enter(On_Main.orig_Update orig, Main game, GameTime time)
+    {
+        orig(game,time);
+        if (opened || Main.menuMode != 0) return;
+        opened = true;
+        Console.WriteLine($"Probe volume {Main.musicVolume}/{Main.soundVolume}/{Main.ambientVolume}");
+        Main.menuMultiplayer = role != "solo";
+        Main.LoadPlayers();
+        var file = Main.PlayerList.Single(f => f.Player.name == (role == "bot" ? "Koishi" : "Youmu"));
+        if (Main.menuMultiplayer)
+        {
+            var row = new UICharacterListItem(file,0);
+            var control = row.Children.OfType<UITextPanel<string>>().Last();
+            if (role == "bot")
+            {
+                control.LeftClick(new UIMouseEvent(control,Vector2.Zero));
+                file.Player.inventory[0].SetDefaults(ItemID.CopperAxe);
+            }
+            Console.WriteLine($"Probe role {role} {control.Text}");
+            file.SetAsActive();
+            Netplay.SetRemoteIP("127.0.0.1:19139");
+            Main.StartClientGameplay();
+        }
+        else
+        {
+            WorldGen.clearWorld();
+            WorldFile.GetAllMetadata(Path.Combine(Main.SavePath,"Worlds","11-video.wld"),false).SetAsActive();
+            file.SetAsActive();
+            WorldGen.playWorld();
+        }
+    }
+    static IEnumerable<UIElement> Tree(UIElement e)
+    {
+        yield return e;
+        foreach (var child in e.Children)
+            foreach (var nested in Tree(child)) yield return nested;
+    }
+    public override void PostUpdateEverything()
+    {
+        if (role == null || Main.gameMenu) return;
+        if (++ticks % 15 != 0) return;
+        var panel = ModContent.GetInstance<AgentPanel>();
+        var state = Field(panel, "state");
+        var dir = Main.SavePath;
+        if (ticks % 60 == 0)
+        {
+            var players = Main.player.Where(p => p.active).Select(p => $"{p.whoAmI}:{p.name}@{p.Center.X/16:F1},{p.Center.Y/16:F1} hp={p.statLife}");
+            var chat = ((System.Collections.IEnumerable)Field(panel,"messages")).Cast<object>().LastOrDefault();
+            File.AppendAllText(Path.Combine(dir,"trace.log"), $"{DateTime.Now:HH:mm:ss} tick={ticks} local={Main.myPlayer} owner={AgentNetwork.OwnerPlayer} {string.Join(" ",players)} notice={Field(panel,"notice")} last={chat}\n");
+        }
+        string path = Path.Combine(dir,"ui.txt");
+        if (!File.Exists(path)) return;
+        var cmd = File.ReadAllText(path).Trim().Split(' ',2);
+        File.Delete(path);
+        try
+        {
+            if (cmd[0] == "inventory") Main.playerInventory = true;
+            else if (cmd[0] == "capture") snap = Path.Combine(dir, Path.GetFileName(cmd[1]) + ".rgba");
+            else if (cmd[0] == "right") right = int.Parse(cmd[1]);
+            else
+            {
+                var target = cmd[0] switch
+                {
+                    "head" => ((UIElement)Field(state,"roster")).Children.First(),
+                    "plus" => ((UIElement)Field(state,"roster")).Children.Last(),
+                    "button" => Tree((UIElement)state).OfType<UITextPanel<string>>().First(b=> b.Text == cmd[1]),
+                    _ => (UIElement)Field(state,cmd[0])
+                };
+                var center = target.GetDimensions().Center();
+                if (target.Parent == null || !target.ContainsPoint(center) || center.X < 0 || center.Y < 0 ||
+                    center.X >= Main.screenWidth || center.Y >= Main.screenHeight) throw new Exception("Control hidden " + center);
+                if (cmd[0] == "draft") target.GetType().GetMethod("SetText",Flags,null,new[]{typeof(string)},null).Invoke(target,new object[]{cmd[1]});
+                else
+                {
+                    var evt = new UIMouseEvent(target,center);
+                    target.LeftMouseDown(evt);
+                    target.LeftMouseUp(evt);
+                    target.LeftClick(evt);
+                }
+            }
+            File.AppendAllText(Path.Combine(dir,"trace.log"), $"UI {ticks} {string.Join(" ",cmd)}\n");
+        }
+        catch (Exception ex) { File.AppendAllText(Path.Combine(dir,"trace.log"), "FAIL " + ex + "\n"); }
+    }
+    internal static int right;
+    public override void PostDrawInterface(Microsoft.Xna.Framework.Graphics.SpriteBatch batch)
+    {
+        if (snap == null) return;
+        var path = snap;
+        snap = null;
+        var device = Main.instance.GraphicsDevice;
+        var pp = device.PresentationParameters;
+        var data = new byte[pp.BackBufferWidth * pp.BackBufferHeight * 4];
+        device.GetBackBufferData(data);
+        File.WriteAllBytes(path, data);
+        Console.WriteLine($"Probe image {pp.BackBufferWidth}x{pp.BackBufferHeight}");
+    }
+}
+public sealed class MPDriver : ModPlayer
+{
+    public override void PreUpdateMovement()
+    {
+        if (MPProbe.right <= 0 || Player.whoAmI != Main.myPlayer) return;
+        Player.velocity.X = 2.5f;
+        if (MPProbe.right % 60 == 0 && Player.velocity.Y == 0) Player.velocity.Y = -6;
+        MPProbe.right--;
+    }
+}
