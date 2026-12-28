@@ -3853,6 +3853,19 @@ namespace TerraBlind
                     && !_miss.ContainsKey((curCx, curCy, cell.cx, cell.cy))
                     && routeCells.Contains(cell);
             }
+            bool HasOpenContinuation(SSNode landing, (int X, int Y) cell, int h)
+            {
+                if (cell == (goalWx, goalWy)) return true;
+                foreach (var (dx, dy) in new[] { (0, 1), (-1, 0), (1, 0) })
+                {
+                    if (!field.TryGetValue((cell.X + dx, cell.Y + dy), out int onward) || onward >= h) continue;
+                    var position = new Vector2(landing.Px + dx * 16, landing.Py + dy * 16);
+                    if (!Collision.SolidCollision(position, p.width, p.height)
+                        && VanillaContactRegion.SafeBody(position, p.width, p.height))
+                        return true;
+                }
+                return false;
+            }
             if (ctx.GrappleItem != null && !preferGrappleProgress)
                 ctx.ShotSearch = new NavigationGrapple.ShotSearch(p, ctx.GrappleItem, goalWx, goalWy, field,
                     () => best.HasValue && bestTotal < curH && field.GetValueOrDefault(bestCell, int.MaxValue) < curH,
@@ -3921,6 +3934,16 @@ namespace TerraBlind
                 if (nH < curH && total < bestDropTotal)
                 { bestDropTotal = total; bestDropCell = (ncx, ncy); }
                 jigglePool.Add(((next, frames, cost, pillar, digTiles), (ncx, ncy), nH, total));
+                if (preferGrappleProgress && goalWy > curCy && landed.Py >= cur.Py + p.height
+                    && landed.Grounded && total == bestTotal && total < curH && pen == 0 && !alters
+                    && frames is { Count: > 0 } && !frames[0].Grapple.HasValue
+                    && !RepeatedLanding((curCx, curCy), (ncx, ncy))
+                    && FallSafety.SafeTrajectory(p, p.position, frames)
+                    && HasOpenContinuation(landed, (ncx, ncy), nH))
+                {
+                    DiagLog.Write($"[recede-direct-descent] from=({curCx},{curCy}) to=({ncx},{ncy}) gain={curH - total:0.0} frames={frames.Count}");
+                    break;
+                }
                 if (preferGrappleProgress && frames is { Count: > 0 } && frames[0].Grapple.HasValue
                     && total == bestTotal && total < curH && !RepeatedLanding((curCx, curCy), (ncx, ncy))
                     && OnwardGrappleLanding(landed))
