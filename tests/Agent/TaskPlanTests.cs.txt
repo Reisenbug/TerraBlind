@@ -238,6 +238,11 @@ static class TaskPlanTests
             && NativeAgent.ResolveReaction("request", "agent", "teleport_while_following", "direct", "unchanged") == "agent"
             && NativeAgent.ResolveReaction("request", "teleport_to_player", "other", "direct", "allow") == "teleport_to_player",
             "guidance must not reverse the leader and a rendezvous alone does not request fast teleport");
+        Check(NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "direct", "allow") == "teleport_while_following"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "direct", "walk") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "direct", "unchanged") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "teleport_while_following", "ordered", "allow") == "agent",
+            "only an immediate authorized teleport can refine ordinary follow");
         Check(NativeAgent.ChatLookup("find_biome") && NativeAgent.ChatLookup("recipe")
             && !NativeAgent.ChatLookup("follow_teammate") && !NativeAgent.ChatLookup("script_program")
             && !NativeAgent.ChatLookup("give_to_sender"), "chat may look up facts without taking control");

@@ -859,6 +859,8 @@ public partial class NativeAgent : ModSystem
         if (kind == "contribution" && reaction is "continue_follow" or "update_collection" or "follow_only")
             return "agent";
         if (kind == "contribution") return reaction;
+        if (reaction == "continue_follow" && continuity == "teleport_while_following" && permission == "allow")
+            return continuity;
         static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
         if (continuity is null or "other") return reaction;
         if (reaction == "agent" && continuity is not ("continue_follow" or "assist_mining" or "update_collection")
@@ -1138,7 +1140,7 @@ public partial class NativeAgent : ModSystem
                 CanPlanNext: true);
         if (AgentTools.CanJoinTeammate(player))
         {
-            yield return new("teleport_to_player", "Teleport this bot to the human once on explicit request. Keep current work including follow. This never abandons a task.",
+            yield return new("teleport_to_player", "玩家现在让你传送到他身边，包括省略「送」的口语。Teleport to the human now, even if already following. Preserve the current task. Exclude ordinary approach, item transfer and future requests.",
                 replace ? InstructionText("Teleported to you. Current task retained.", "已传送到你身边，原任务保留。")
                     : InstructionText("Teleported to you.", "已传送到你身边。"),
                 () => StartRendezvous(player, text, false, planner, false), CanPlanNext: true, CanOverlay: true);
@@ -1724,11 +1726,11 @@ public partial class NativeAgent : ModSystem
                 questions["travel_permission"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Does the latest message authorize teleporting the bot to the player right away? Exclude hypothetical, conditional, delayed, denied or quoted teleports.",
+                    ["instructions"] = "判断玩家现在对 Bot 的移动要求。联机游戏中「传」可指角色传送，省略「送」也可以。区分传送角色、传递物品、普通靠近。单纯靠近不授权传送。禁止传送选 walk，附带条件、未来安排、假设、引用或提问选 unchanged。",
                     ["criteria"] = new JsonObject
                     {
                         ["walk"] = "Explicitly requires walking or forbids teleporting.",
-                        ["allow"] = "Explicitly requests or permits teleporting to the human immediately, without waiting for an event.",
+                        ["allow"] = "要求或明确允许 Bot 立即传送到玩家身边，包括口语、缩写和省略说法。不包括等待复活或其他条件。",
                         ["unchanged"] = "Neither, including later or conditional permission."
                     }
                 };
