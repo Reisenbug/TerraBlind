@@ -61,6 +61,9 @@ namespace TerraBlind
 		[DefaultValue(true)]
 		public bool AgentDecisionEnabled = true;
 
+		[DefaultValue(true)]
+		public bool BossDecisionEnabled = true;
+
 		[DefaultValue("")]
 		[CustomModConfigItem(typeof(ConfigText))]
 		public string OpenAiDecisionKey = "";

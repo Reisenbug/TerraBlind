@@ -16,7 +16,7 @@ public partial class NativeAgent
         var bot = player ?? Main.LocalPlayer;
         var human = player == null ? AgentTools.BoundLeader : Main.LocalPlayer;
         if (human is not { active: true, dead: false } || human == bot || bot.dead) return;
-        var backend = DecisionBackend.For(player);
+        var backend = DecisionBackend.ForBoss(player);
         if (string.IsNullOrWhiteSpace(backend.Key)) return;
 
         var self = _instance;

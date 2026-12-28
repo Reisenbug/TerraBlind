@@ -29,6 +29,7 @@ internal readonly struct DecisionBackend
     { Key = key; UsesOpenAi = openAi; }
 
     internal static DecisionBackend Select() => For(NativeAgent.TaskActor);
+    internal static DecisionBackend ForBoss(Terraria.Player player) => Config.I.BossDecisionEnabled ? For(player) : default;
 
     static int openAiRequests, typeSafeRequests;
     internal static (int OpenAi, int TypeSafe) Usage => (Volatile.Read(ref openAiRequests), Volatile.Read(ref typeSafeRequests));

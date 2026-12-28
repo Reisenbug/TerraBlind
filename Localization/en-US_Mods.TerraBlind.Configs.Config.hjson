@@ -8,6 +8,11 @@ AgentDecisionEnabled: {
 	Tooltip: TerraBlind relies heavily on Decision for chat routing, loot, equipment and combat. Frequent calls may be billed separately from Codex. Turning this off limits reactions for all bots but keeps the main Agent and saved settings.
 }
 
+BossDecisionEnabled: {
+	Label: Boss movement decisions
+	Tooltip: With Decision enabled, bots can follow positioning calls during boss fights and choose moves and skills. Turn this off to keep local dodging without those requests. Exploration and chat are unaffected.
+}
+
 OpenAiDecisionKey: {
 	Label: OpenAI Decisions API key
 	Tooltip: Use a key with Decisions access. Overrides automatic provider selection for bots using defaults. Leave blank for environment or file settings and TypeSafe fallback. Stored in plain text in ModConfigs.

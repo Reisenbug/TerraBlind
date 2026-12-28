@@ -68,11 +68,20 @@ static class CodexTests
                 Check(DecisionBackend.For(first).UsesOpenAi && DecisionBackend.For(first).Key == "test-only"
                     && !DecisionBackend.For(second).UsesOpenAi && !string.IsNullOrEmpty(DecisionBackend.For(second).Key),
                     "live Decision key did not respect the bot provider");
+                config.BossDecisionEnabled = false;
+                Check(string.IsNullOrEmpty(DecisionBackend.ForBoss(first).Key)
+                    && string.IsNullOrEmpty(DecisionBackend.ForBoss(second).Key)
+                    && DecisionBackend.For(first).Key == "test-only" && !string.IsNullOrEmpty(DecisionBackend.For(second).Key),
+                    "boss switch must disable both movement providers without changing exploration decisions");
+                config.BossDecisionEnabled = true;
+                Check(DecisionBackend.ForBoss(first).UsesOpenAi && DecisionBackend.ForBoss(second).Key == DecisionBackend.For(second).Key,
+                    "boss switch lost saved bot providers");
                 config.AgentDecisionEnabled = false;
+                Check(string.IsNullOrEmpty(DecisionBackend.ForBoss(first).Key), "boss decisions bypassed the master switch");
                 Check(string.IsNullOrEmpty(DecisionBackend.For(first).Key)
                     && string.IsNullOrEmpty(DecisionBackend.For(second).Key), "Decision master switch bypassed");
             }
-            finally { config.AgentDecisionEnabled = true; config.OpenAiDecisionKey = ""; }
+            finally { config.AgentDecisionEnabled = config.BossDecisionEnabled = true; config.OpenAiDecisionKey = ""; }
             Check(b.Decision == 2 && !string.IsNullOrEmpty(DecisionBackend.For(second).Key), "lost saved Decision provider");
             b.Decision = 0;
             a.Decision = 1;

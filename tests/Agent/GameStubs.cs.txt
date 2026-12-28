@@ -700,7 +700,7 @@ namespace TerraBlind
         public static readonly Config I = new();
         public bool AiClient, AgentEnabled = true;
         public bool AgentUseCodex;
-        public bool AgentCodexFast = true, AgentDecisionEnabled = true;
+        public bool AgentCodexFast = true, AgentDecisionEnabled = true, BossDecisionEnabled = true;
         public string OpenAiDecisionKey = "";
         public string AgentCodexPath = "", AgentCodexModel = "";
         public string AgentApiKey = "test-key", AgentModel = "test-model", AgentBaseUrl = "http://localhost/v1", AgentPersona = "test", TypeSafeKey = "test-jev-key";

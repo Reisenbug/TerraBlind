@@ -8,6 +8,11 @@ AgentDecisionEnabled: {
 	Tooltip: TerraBlind 高度依赖 Decision 分配聊天、判断拾取、选择装备和战斗。高频调用可能在 Codex 之外单独计费。关闭会限制所有 Bot 的临场反应，主 Agent 仍可用，各 Bot 的设置会保留。
 }
 
+BossDecisionEnabled: {
+	Label: Boss 走位决策
+	Tooltip: 启用 Decision 后，Bot 能在 Boss 战中听取走位指令，选择动作和技能。关闭此项后保留本地避险，停止这些模型请求。开荒和聊天不受影响。
+}
+
 OpenAiDecisionKey: {
 	Label: OpenAI Decisions API 密钥
 	Tooltip: 填入有 Decisions 权限的密钥，优先于自动选择，仅影响默认或指定 OpenAI 的 Bot。留空沿用环境变量、密钥文件或 TypeSafe。密钥会以明文保存在 ModConfigs。

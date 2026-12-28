@@ -40,6 +40,8 @@ namespace TerraBlind
 		    public int AttackEta, AttackSupport;
 		    public NPC ObservedBoss;
 		    public Port.BattleOrders Orders;
+		    public bool LocalOnly;
+		    public ulong NextLocalMove;
 		    public Port.FeatherfallMotion Featherfall = new();
 		    public Port.SafeCircle? SafeZone;
 		    public Port.CombatSnapshot _snapshot;
@@ -134,7 +136,7 @@ namespace TerraBlind
 		{
 			var state = actorStates.For(actor);
 			boss = state.ObservedBoss;
-			return state.Enabled && state._inFight && boss is { active: true } ? state.Orders : null;
+			return Config.I.BossDecisionEnabled && state.Enabled && state._inFight && boss is { active: true } ? state.Orders : null;
 		}
 
 		static Player Teammate(Player p) => HostedBot.IsHosted(p) ? Main.player[0] : AgentTools.BoundLeader;
@@ -245,10 +247,27 @@ namespace TerraBlind
 				_appliedAction.Vertical == Size.Small && Vec(_appliedAction.Direction).Y > 0 &&
 				Port.GameMovement.CanGlide(p) && p.velocity.Y < p.maxFallSpeed);
 			state.SafeZone = ArenaObserver.Find(p, boss);
+			var backend = DecisionBackend.ForBoss(NativeAgent.TaskActor);
+			bool localOnly = !RandomBrain && (string.IsNullOrWhiteSpace(backend.Key) ||
+				_clock.ElapsedMilliseconds < System.Threading.Interlocked.Read(ref _billingRetryAt));
+			if (state.LocalOnly != localOnly)
+			{
+				state.LocalOnly = localOnly;
+				state.Orders = null;
+				state.NextLocalMove = 0;
+				state.Skills.Reset();
+				_pending = null;
+				_appliedSequence = _requestSequence;
+				_actAt = -100000;
+				Action = DodgeAction.Idle;
+				LatencyMs = 0;
+				DiagLog.Write(localOnly ? "[dodge] local movement" : "[dodge] decision movement");
+			}
 			if (state.ObservedBoss is not { active: true }) state.Orders = null;
-			state.Orders ??= new();
+			if (!localOnly) state.Orders ??= new();
 			if (state.ObservedBoss != boss)
 			{
+				state.NextLocalMove = 0;
 				state.ObservedBoss = boss;
 				state.Charges = new();
 				state.Sequence = new();
@@ -281,16 +300,26 @@ namespace TerraBlind
 				BattleOverlay.Observe(p, boss, charge, state.Charges,
 					state.ExpectedAttack == null ? null : BossEvents.For(boss).AttackName(state.ExpectedState), state.AttackEta, path, state.SafeZone);
 			}
+			if (localOnly)
+			{
+				if (_snapshot == null || Main.GameUpdateCount >= state.NextLocalMove)
+				{
+					_appliedSequence = ++_requestSequence;
+					_snapshot = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);
+					if (_snapshot == null) return false;
+					_snapshot = FocusTarget(p, _snapshot);
+					state.NextLocalMove = Main.GameUpdateCount + Port.DecisionFacts.DodgeForecastTicks / 3;
+				}
+				return true;
+			}
 			var done = _pending;
 			if (done != null)
 			{
 				_pending = null;
 				if (!RandomBrain) Parse(done);
 			}
-			var backend = DecisionBackend.Select();
 			if (RandomBrain) RandomPick(boss.type);
-			else if (!string.IsNullOrWhiteSpace(backend.Key) && !_busy && _pending == null
-				&& _clock.ElapsedMilliseconds >= System.Threading.Interlocked.Read(ref _billingRetryAt))
+			else if (!_busy && _pending == null)
 			{
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
 				if (_snapshot == null) return false;
@@ -390,7 +419,7 @@ namespace TerraBlind
 				&& AttackState == "no firing solution"
 				&& TryDryFiringStep(p, boss, out action);
 			var state = BotState;
-			bool canBridge = !fresh && !manualInput && !localEscape && !reposition && !RandomBrain
+			bool canBridge = !state.LocalOnly && !fresh && !manualInput && !localEscape && !reposition && !RandomBrain
 				&& _snapshot != null && !RecedingNav.Active && !AgentTools.ControlSession.PrimaryActive;
 			if (!canBridge)
 			{
@@ -406,7 +435,7 @@ namespace TerraBlind
 			}
 			bool bridging = state._waitingAction is { };
 			if (bridging) action = state._waitingAction.Value;
-			if (manualInput || _snapshot == null || !fresh && !localEscape && !reposition && !bridging)
+			if (manualInput || _snapshot == null || !state.LocalOnly && !fresh && !localEscape && !reposition && !bridging)
 			{
 				AxisLock.Release(Owner);
 				_movement.Release(p);
@@ -503,8 +532,8 @@ namespace TerraBlind
 		{
 			OwnsMovement = true;
 			var state = BotState;
-			bool modelMove = !RandomBrain && !locallyValidated && action == Action;
-			if (modelMove)
+			bool checkMove = !RandomBrain && !locallyValidated && action == Action;
+			if (checkMove)
 			{
 				if (state._expiredJumpSequence == _appliedSequence)
 				{
@@ -512,7 +541,7 @@ namespace TerraBlind
 					action = horizontal == 0 ? DodgeAction.Idle :
 						new DodgeAction(horizontal < 0 ? Dir.Left : Dir.Right, action.Horizontal, Size.None, action.HookTarget);
 				}
-				int responseTicks = DecisionTicks(LatencyMs);
+				int responseTicks = state.LocalOnly ? Port.DecisionFacts.DodgeForecastTicks : DecisionTicks(LatencyMs);
 				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks);
 				int contact = -1;
 				if (!p.immune || p.immuneTime < lookahead)
@@ -566,8 +595,8 @@ namespace TerraBlind
 						DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(escape)}");
 				}
 			}
-			if (modelMove && state._dodgeFallback is { } replacement) action = replacement;
-			else if (modelMove && p.mount.Active && _movement.ContinueMount(p, ToIntent(action), _appliedSequence) is { } keep)
+			if (checkMove && state._dodgeFallback is { } replacement) action = replacement;
+			else if (checkMove && p.mount.Active && _movement.ContinueMount(p, ToIntent(action), _appliedSequence) is { } keep)
 			{
 				var live = _sensor.Capture(p, (ulong)_appliedSequence, keep, 0);
 				int horizon = Port.DecisionFacts.DodgeForecastTicks;
@@ -588,7 +617,7 @@ namespace TerraBlind
 				Glide = p.controlUp && !p.controlJump && input.Applied.VerticalSize == Port.Magnitude.None
 			};
 			var result = _movement.Apply(p, ToIntent(action), execution, recoverAttachment, action.Glide);
-			if (modelMove && result.Reason is "grapple target lost" or "grapple completed" or "grapple cooling down"
+			if (checkMove && result.Reason is "grapple target lost" or "grapple completed" or "grapple cooling down"
 				or "vertical mount unavailable" or "vertical mount completed" or "jump unavailable in air" or "upper boundary")
 			{
 				if (Vec(action.Direction).Y < 0)
