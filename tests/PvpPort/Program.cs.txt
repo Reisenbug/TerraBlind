@@ -340,6 +340,15 @@ class Program
     }
 }
 
+namespace TerraBlind.JevariaCombat
+{
+    internal static class ProjectileMotion
+    {
+        internal static bool IsBeam(Projectile shot) => false;
+        internal static Vector2 Velocity(Projectile shot) => shot.velocity * shot.MaxUpdates;
+    }
+}
+
 namespace TerraBlind
 {
     public static class DiagLog { public static void Write(string text) => Console.WriteLine(text); }
