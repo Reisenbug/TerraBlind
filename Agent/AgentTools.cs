@@ -5386,20 +5386,26 @@ public static partial class AgentTools
                     wantedWood = 0;
                 }
                 else if (wantedWood < 1 || wantedWood > 9999) return "{\"error\":\"count 必须在 1 到 9999 之间。\"}";
-                var harvestBackend = await NativeAgent.OnMain(DecisionBackend.Select, token);
-                if (string.IsNullOrWhiteSpace(harvestBackend.Key))
-                    return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = harvestBackend.Provider }.ToJsonString();
-                await NativeAgent.OnMain(() => { StateSpacePlanner.PreserveTerrain = true; return true; }, token);
-                try
+                string constraints = Text(args, "constraints");
+                Func<JsonObject, CancellationToken, Task<string>> chooseTree = null;
+                if (!string.IsNullOrWhiteSpace(constraints))
                 {
+                    var harvestBackend = await NativeAgent.OnMain(DecisionBackend.Select, token);
+                    if (string.IsNullOrWhiteSpace(harvestBackend.Key))
+                        return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = harvestBackend.Provider }.ToJsonString();
                     var decision = new WoodHarvestDecision(HarvestHttp, harvestBackend);
-                    result = await WoodHarvest.Run(wantedWood, Text(args, "constraints"), new GameWoodHarvest(), async (scene, ct) =>
+                    chooseTree = async (scene, ct) =>
                     {
                         var clock = Stopwatch.StartNew();
                         string choice = await decision.Choose(scene, ct);
                         await NativeAgent.OnMain(() => { DiagLog.Write($"[harvest] jev choice={choice} ms={clock.ElapsedMilliseconds} scene={scene}"); return true; }, ct);
                         return choice;
-                    }, token, wantedTrees);
+                    };
+                }
+                await NativeAgent.OnMain(() => { StateSpacePlanner.PreserveTerrain = true; return true; }, token);
+                try
+                {
+                    result = await WoodHarvest.Run(wantedWood, constraints, new GameWoodHarvest(), chooseTree, token, wantedTrees);
                 }
                 finally
                 {

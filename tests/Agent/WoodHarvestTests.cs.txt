@@ -36,6 +36,21 @@ static class WoodHarvestTests
         Check(world.Approaches == 4 && world.Chops == 0 && result["outcome"].ToString() == "no_available_trees", "failed targets retried without bound");
         Console.WriteLine("PASS: harvest recovery supplies failure evidence and bounds retries without chopping unreachable trees");
 
+        world = new World { FailFirstApproach = true };
+        int requests = handler.Calls;
+        result = await WoodHarvest.Run(15, "", world, null, default);
+        Check(result["outcome"].ToString() == "enough" && result["jev_calls"].GetValue<int>() == 0
+            && handler.Calls == requests && world.Approached.SequenceEqual(new[] { "one", "two" }) && world.Chops == 1,
+            "unconstrained harvest waited on a provider or retried the blocked tree before a fresh candidate");
+        world = new World();
+        try
+        {
+            await WoodHarvest.Run(15, "保护所有候选树", world, null, default);
+            throw new Exception("protected trees entered local harvest without a selector");
+        }
+        catch (ArgumentException) { }
+        Check(world.Approaches == 0, "local harvest ignored the player's constraints");
+
         world = new World { Drops = 0 };
         result = await WoodHarvest.Run(15, "", world, decision.Choose, default);
         Check(result["trees_felled"].GetValue<int>() == 2 && result["gained"].GetValue<int>() == 0
@@ -78,6 +93,7 @@ static class WoodHarvestTests
     sealed class World : IWoodHarvestWorld
     {
         readonly HashSet<string> removed = new();
+        public readonly List<string> Approached = new();
         public int Wood = 100, Drops = 15, Chops, Approaches;
         public bool FailFirstApproach, AlwaysFail;
         public CancellationTokenSource Cancel;
@@ -91,6 +107,7 @@ static class WoodHarvestTests
         public Task<JsonObject> Approach(JsonObject tree, CancellationToken token)
         {
             Approaches++;
+            Approached.Add(tree["id"].ToString());
             Cancel?.Cancel(); token.ThrowIfCancellationRequested();
             return Task.FromResult(AlwaysFail || FailFirstApproach && Approaches == 1
                 ? new JsonObject { ["error"] = "cannot_reach_tree" } : new JsonObject { ["ok"] = true });

@@ -22,6 +22,8 @@ public static class WoodHarvest
     public static async Task<JsonObject> Run(int wanted, string constraints, IWoodHarvestWorld world,
         Func<JsonObject, CancellationToken, Task<string>> choose, CancellationToken token, int treesWanted = 0)
     {
+        if (choose == null && !string.IsNullOrWhiteSpace(constraints))
+            throw new ArgumentException("Constrained harvest requires a tree selector.", nameof(choose));
         var timer = Stopwatch.StartNew();
         var attempts = new Dictionary<string, int>();
         var initial = await world.Observe(token);
@@ -45,8 +47,14 @@ public static class WoodHarvest
             scene["gained"] = gained;
             scene["constraints"] = constraints;
             scene["last_failure"] = failure?.DeepClone();
-            string selected = await choose(scene, token);
-            decisions++;
+            string selected;
+            if (choose == null)
+                selected = trees.OrderBy(t => attempts.GetValueOrDefault(t["id"].ToString())).First()["id"].ToString();
+            else
+            {
+                selected = await choose(scene, token);
+                decisions++;
+            }
             if (selected == "stop") { outcome = "needs_agent_decision"; break; }
             var tree = trees.FirstOrDefault(t => t["id"].ToString() == selected)
                 ?? throw new InvalidOperationException("Jev 选择了不存在的树。");
