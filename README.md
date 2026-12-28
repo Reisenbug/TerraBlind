@@ -2,27 +2,30 @@
 
 [中文](#中文) · [English](#english)
 
-**想找个 Bot 一起玩？** [玩家指南](docs/PLAYING.md#中文) · **Want a bot teammate?** [Player guide](docs/PLAYING.md#english)
+带上 AI 队友一起玩泰拉瑞亚。你可以让几个 Bot 分头采矿、钓鱼和搭平台，也可以教一个队友用模组武器，在 Boss 战中直接告诉它该往哪边走。
 
-> **当前开发版高度依赖 Decision 模型。** 主模型（Codex 或支持工具调用的 API）负责对话、规划和执行任务。另配 **OpenAI Decisions 或 TypeSafe**，Bot 才能在游戏中频繁判断谁来回应、要不要绕路拿资源、怎样选装和应战。只配主模型仍能聊天和派任务，但临场反应会受限。**登录 Codex 不会自动配置 Decision，后者可能单独计费。**
->
-> **The current development build relies heavily on a Decision model.** Codex or a tool-calling API handles conversations and plans tasks. Configure **OpenAI Decisions or TypeSafe** separately for frequent choices about who responds, when to detour for loot, what to equip and how to fight. Without it you can still chat and assign tasks, but real-time reactions are limited. **Signing in to Codex does not configure Decision. Calls may be billed separately.**
+Bring AI teammates into Terraria. Send them off to mine, fish and build an arena, or teach a teammate to use a modded weapon and call out where to move during a boss fight.
 
-**让 AI 在真实游戏中理解目标、作出判断，并持续行动。**
+**[下载 TerraBlind 2.1.0 · Download .tmod](https://github.com/Reisenbug/TerraBlind/releases/download/v2.1.0/TerraBlind.tmod)** · [玩家指南](docs/PLAYING.md#中文) · [Player guide](docs/PLAYING.md#english) · [Release notes](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.1.0)
 
-TerraBlind 是一个以 Terraria 为载体的实时游戏 Agent 项目，运行于 tModLoader。LLM 负责规划、调查和编写行为脚本，Jev 负责快速情境判断，游戏执行层负责感知、寻路、瞄准与逐帧操作。
+**tModLoader 2026.10.3.1 · Terraria 1.4.4.9** · 试玩前请备份人物和世界。Back up your characters and worlds before playing.
 
-**An AI agent that plans, decides and acts in a live game.**
+| [![五个 AI 队友和一名玩家](docs/cover-team-zh.png)](https://www.bilibili.com/video/BV1Cz2FzzEtS/) | [![Five AI teammates and one player](docs/cover-team-en.png)](https://www.youtube.com/watch?v=MWEmHpv6kaI) |
+|:---:|:---:|
+| [哔哩哔哩 · 当 AI 能流畅地和你一起玩泰拉瑞亚，甚至是模组……](https://www.bilibili.com/video/BV1Cz2FzzEtS/) | [YouTube · What If AI Could Keep Up With You in Modded Terraria?](https://www.youtube.com/watch?v=MWEmHpv6kaI) |
 
-TerraBlind uses Terraria as an environment for building a real-time game agent. An LLM plans and writes executable behavior, Jev makes fast contextual decisions, and the game runtime handles perception, navigation, aiming and frame-level control.
+### 模型配置 / Model setup
 
-![agent](https://img.shields.io/badge/AI-LLM%20Agent%20%2B%20Jev-brightgreen) ![runtime](https://img.shields.io/badge/runtime-tModLoader-blue)
+**主模型**负责对话、规划和编写行动脚本。默认使用本机已安装并登录的 Codex CLI，也可改用支持工具调用的兼容 API。
 
-**[下载 TerraBlind 2.0 Alpha 1 (.tmod) · Download](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod)** · [发布说明 / Release notes](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) · [安装](#开始使用) / [Setup](#getting-started)
+**TerraBlind 高度依赖 Decision 模型**来快速判断谁来回应、是否绕路拿资源、如何选装和应战。请单独配置 OpenAI Decisions 或 TypeSafe 的 Jev。只配主模型仍能聊天和派任务。**登录 Codex 不会自动配置 Decision，后者可能单独计费。**
 
-上方下载链接是旧版 Alpha 1，构建于 **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**。下方界面和设置说明适用于当前开发版。
+The **main model** handles conversation, planning and action scripts. Install and sign in to the Codex CLI locally, or configure a compatible API with tool calling.
 
-The download above is the older Alpha 1 build for **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**. The controls and setup below describe the current development build.
+**TerraBlind relies heavily on a Decision model** for quick choices about chat, loot, equipment and combat. Configure OpenAI Decisions or TypeSafe’s Jev separately. With just the main model, you can still chat and assign tasks. **Signing in to Codex does not enable Decision. Calls may be billed separately.**
+
+<details>
+<summary>早期演示与验证记录 · Earlier demos and tests</summary>
 
 ## Agent 任务 / Agent task
 
@@ -48,6 +51,8 @@ In a controlled run, the agent collected Life Crystals, reacted to a nearby ches
 
 The earlier fixed pipeline takes 14 minutes 15 seconds at 3× speed. Its assistance settings are described below.
 
+</details>
+
 ---
 
 ## 中文
@@ -65,7 +70,7 @@ The earlier fixed pipeline takes 14 minutes 15 seconds at 3× speed. Its assista
 | 部分 | 职责 | 具体做什么 |
 | --- | --- | --- |
 | **LLM Agent** | 理解目标、规划和改写策略 | 查询配方、物品与 Wiki；拆解任务；编写 JavaScript；准备后继和恢复脚本 |
-| **Jev 决策模型** | 根据现场快速作出类型化判断 | Boss 走位；局部移动与武器选择；通过脚本接入沿途机会、路线和战术判断 |
+| **Decision 模型** | 根据现场快速作出类型化判断 | Boss 走位；局部移动与武器选择；通过脚本接入沿途机会、路线和战术判断 |
 | **游戏执行层** | 持续执行、测量与验证 | 感知世界；导航与物理推演；挖掘、放置、拾取、瞄准；输入交接与结果核验 |
 
 ~~~mermaid
@@ -74,17 +79,17 @@ flowchart TD
     Agent --> Plan[DAG：前置依赖与完成条件]
     Plan --> Script[JavaScript 策略与技能]
     World[真实游戏状态] --> Agent
-    World --> Jev[Jev：现场判断]
-    Jev --> Script
+    World --> Decision[Decision：现场判断]
+    Decision --> Script
     Script --> Runtime[执行层：持续操作与逐帧控制]
-    Jev --> Runtime
+    Decision --> Runtime
     Runtime --> World
     World --> Verify[宿主：验证实际结果]
     Verify --> Plan
     Verify --> Agent
 ~~~
 
-**慢循环**调查未知、修改计划和准备策略。**快循环**在游戏内执行已经准备好的行为，处理事件，并使用 Jev 判断现场选择。模型准备下一步时，当前后台动作可以继续运行；已保存的后继脚本由宿主按依赖与验收结果调度。
+**慢循环**调查未知、修改计划和准备策略。**快循环**在游戏内执行已经准备好的行为，处理事件，并使用 Decision 判断现场选择。模型准备下一步时，当前后台动作可以继续运行；已保存的后继脚本由宿主按依赖与验收结果调度。
 
 ### Agent 写代码来玩游戏
 
@@ -102,9 +107,11 @@ Agent 通过 `run_script` 执行 JavaScript，用 `tool(...)` 组合游戏能力
 
 目标完成由宿主读取游戏状态验证。详细接口见 [Agent/README.md](Agent/README.md)。
 
-### Jev 如何参与战斗
+### Decision 与本地闪避
 
-[Jev](https://docs.typesafe.ai) 是 TypeSafe 的 System One 模型。这里用它在结构化候选中作出选择，执行代码把选择落实成游戏操作。
+本地代码会预测短时间内的移动和碰撞，选择风险较低的动作。敌人变向、新弹幕出现，或所有路线都有危险时，Bot 仍会受伤。关闭 **Boss 走位决策** 后，本地闪避照常运行。
+
+启用 **Decision** 和 **Boss 走位决策** 并配置 OpenAI Decisions 或 [Jev](https://docs.typesafe.ai) 后，你可以在战斗中说“靠我近点”。Bot 会优先考虑能靠近你的走位，同时继续避险。
 
 Boss 战的输入包含玩家与 Boss 状态、部件、弹幕、运动方向、地形边界和当前可用动作。移动选择表达**方向及水平、竖直幅度**，由当前装备对应的执行方式支撑，例如普通移动、跳跃、二段跳、钩爪或坐骑。瞄准、动作时序和可用性检查由执行层处理。
 
@@ -176,7 +183,7 @@ python3 scripts/dev_client.py run --role agent
 
 ### 单人 Bot 队友
 
-新版源码在单人世界提供 Bot 队友。可在 AI 面板创建、发消息、切换镜头和接管操作。Bot 随世界保存，未完成的指令会在重进后暂停待续。安装方式和按键见[玩家指南](docs/PLAYING.md#中文)。
+在单人世界打开背包，点装备栏左侧的 **+** 添加队友。可在 AI 面板创建、发消息、切换镜头和接管操作。Bot 随世界保存，未完成的指令会在重进后暂停待续。安装方式和按键见[玩家指南](docs/PLAYING.md#中文)。
 
 Bot 的执行方式参考了 ErkySSC。感谢 Erky 和 [ErkySSC](https://steamcommunity.com/sharedfiles/filedetails/?id=3639850705)。
 
@@ -199,7 +206,7 @@ A player gives a natural-language objective. The agent investigates the world an
 | Component | Responsibility |
 | --- | --- |
 | **LLM agent** | Understand objectives, query knowledge, build task DAGs, write JavaScript, prepare successors and recovery |
-| **Jev decision model** | Make fast typed choices for boss movement and script-driven local tactics, weapons and opportunities |
+| **Decision model** | Make fast typed choices for boss movement and script-driven local tactics, weapons and opportunities |
 | **Game runtime** | Observe the world, navigate, forecast movement, mine, place, collect, aim, coordinate input and verify outcomes |
 
 The slow loop investigates and prepares behavior. The fast loop executes prepared behavior inside the game and handles local events. Background actions can keep running while the agent prepares changes; the host schedules saved successors after checking their prerequisites and completion conditions.
@@ -208,9 +215,13 @@ The agent uses `run_script` to execute JavaScript, composing game capabilities t
 
 Failed actions retain evidence for inspection and recovery. The host verifies task completion against actual game state. See [Agent/README.md](Agent/README.md) for the interfaces and configuration.
 
-### Jev-driven combat
+### Decision and local dodging
 
-[Jev](https://docs.typesafe.ai) makes choices from structured candidates. Boss observations include the player, boss parts, projectiles, motion, terrain boundaries and available actions. Movement decisions express a direction and a magnitude for each axis; execution uses the available movement abilities and equipment. Code handles aiming, timing and availability checks.
+Local code predicts movement and collisions over a short time window and picks lower-risk moves. New projectiles, sudden turns and unavoidable hits can still cost health. Turning off **Boss movement decisions** keeps local dodging active.
+
+With **Enable Decision** and **Boss movement decisions** on and OpenAI Decisions or [Jev](https://docs.typesafe.ai) configured, you can say “Stay close to me” mid-fight. The bot favors moves that bring it closer while it dodges.
+
+Boss observations include the player, boss parts, projectiles, motion, terrain boundaries and available actions. Movement decisions express a direction and a magnitude for each axis; execution uses the available movement abilities and equipment. Code handles aiming, timing and availability checks.
 
 Boss instructions live in [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs) and can be adjusted through `BossPlaybook` in the mod config. The video above demonstrates Master-mode pre-Hardmode boss fights.
 
@@ -272,7 +283,7 @@ The project is developed with AI coding tools. The author defines requirements, 
 
 ### Single-player bot teammate
 
-The newer source build includes a single-player bot teammate. Create a bot, send instructions, switch cameras or take control from the AI panel. The world saves the bot and queues unfinished instructions for manual resume. See the [player guide](docs/PLAYING.md#english) for setup and controls.
+In single-player, open your inventory and click **+** next to the equipment slots. Create a bot, send instructions, switch cameras or take control from the AI panel. The world saves the bot and queues unfinished instructions for manual resume. See the [player guide](docs/PLAYING.md#english) for setup and controls.
 
 Thanks to Erky and [ErkySSC](https://steamcommunity.com/sharedfiles/filedetails/?id=3639850705) for the bot execution design.
 
