@@ -89,7 +89,7 @@ Configs: {
 		}
 
 		AgentBaseUrl: {
-			Tooltip: "API root for the default profile, for example https://api.openai.com/v1. A full /chat/completions URL also works."
+			Label: Default API URL
 			Tooltip: API root for the default profile, for example https://api.openai.com/v1. A full /chat/completions URL also works.
 		}
 
