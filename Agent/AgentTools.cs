@@ -7155,6 +7155,8 @@ public static partial class AgentTools
                 }
             }
             else if (!exact && !stand) reach = true;
+            int? radius = useTaskArrival && !followTeammate && (mode == "travel" || mode.Length == 0 && !exact && !stand && !Bool(args, "reach"))
+                ? Plan.NavigationArrivalRadius(owner, x, y) : null;
             if (exact && WorldGen.InWorld(x, y))
             {
                 var tile = Main.tile[x, y];
@@ -7162,12 +7164,13 @@ public static partial class AgentTools
                     reach = true;
             }
             return new JsonObject { ["gx"] = x, ["gy"] = y, ["exact"] = exact && !reach, ["reach"] = reach,
-                ["stand"] = stand, ["avoid_pressure_plates"] = avoidPlates, ["tool_reach_boost"] = toolReachBoost };
+                ["stand"] = stand, ["avoid_pressure_plates"] = avoidPlates, ["tool_reach_boost"] = toolReachBoost,
+                ["arrival_radius"] = radius };
         }, token);
         if (Rejected(request)) return request;
         int gx = Int(request, "gx"), gy = Int(request, "gy");
         int? boost = request["tool_reach_boost"]?.GetValue<int>();
-        int? arrivalRadius = null;
+        int? arrivalRadius = request["arrival_radius"]?.GetValue<int>();
         bool CanReach(Player player) => (!arrivalRadius.HasValue
                 || AgentTaskEvidence.PositionMatches(player, gx, gy, arrivalRadius.Value))
             && (boost is int range ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy));

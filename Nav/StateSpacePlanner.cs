@@ -190,6 +190,7 @@ namespace TerraBlind
             internal bool RequireFrameReplay;
             internal bool StartupSegment;
             internal bool ControlledDive;
+            internal bool KeepSubmerged;
             internal int? EscapeRouteCost;
             public List<(float px, float py)> Explored = new();
             public int GoalWx, GoalWy; // goal after snapping to a standable cell
@@ -2626,17 +2627,33 @@ namespace TerraBlind
             return true;
         }
 
+        static bool CanSuppressFlotation(Player player) => player.wet && player.canFloatInWater
+            && !player.honeyWet && !player.lavaWet && !player.shimmerWet && player.gravDir == 1f
+            && player.grapCount == 0 && !player.dead && (player.gills || player.accMerman
+                || NavigationAirPocket.BreathBudget(player) > NavigationAirPocket.EscapeReserveFrames);
+
+        internal static bool HasFloatingFooting(Player player)
+        {
+            if (!CanSuppressFlotation(player)) return false;
+            bool up = Collision.up, down = Collision.down;
+            try
+            {
+                return Collision.TileCollision(player.position, Vector2.UnitY, player.width, player.height,
+                    fallThrough: true, fall2: true).Y <= .01f;
+            }
+            finally { Collision.up = up; Collision.down = down; }
+        }
+
         internal static SSResult PlanControlledDive(Player player, int goalWx, int goalWy,
             Dictionary<(int, int), int> routeField, NavigationHazards.Trap[] traps)
         {
-            if (!player.wet || !player.ShouldFloatInWater || player.honeyWet || player.lavaWet || player.shimmerWet
-                || player.dead || player.gravDir != 1f || player.grapCount > 0
+            if (!CanSuppressFlotation(player)
                 || player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return null;
 
             var from = StandCell(player.position.X, player.position.Y);
-            if (goalWy <= from.cy || !routeField.TryGetValue(from, out int startCost)) return null;
+            if (!routeField.TryGetValue(from, out int startCost)) return null;
             int breath = player.gills || player.accMerman ? int.MaxValue : NavigationAirPocket.BreathBudget(player);
-            int frameLimit = Math.Min(48, breath - NavigationAirPocket.EscapeReserveFrames);
+            int frameLimit = Math.Min(100, breath - NavigationAirPocket.EscapeReserveFrames);
             if (frameLimit <= 0) return null;
 
             var start = player.position;
@@ -2646,7 +2663,9 @@ namespace TerraBlind
             bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
             bool honey = Collision.honey, shimmer = Collision.shimmer;
             SSResult result = null;
-            int bestCost = startCost;
+            int bestCost = int.MaxValue;
+            bool bestClearsBodyHeight = false;
+            bool descendingRoute = (goalWy - from.cy) * 16 >= player.height;
             int toward = goalWx < from.cx ? -1 : 1;
             try
             {
@@ -2663,19 +2682,27 @@ namespace TerraBlind
                         if (!LocalStepSafe(player, previous, next, traps, allowLiquid: true)) break;
                         input.Px = state.Px; input.Py = state.Py; input.Vx = state.Vx; input.Vy = state.Vy;
                         frames.Add(input);
-                        var to = StandCell(state.Px, state.Py);
-                        if (to.cy <= from.cy || to.cy > goalWy || state.Py - start.Y < 8f
-                            || !routeField.TryGetValue(to, out int cost) || cost >= bestCost) continue;
-                        if (!state.Grounded && !Collision.WetCollision(next, player.width, player.height)) break;
-                        if (RecedingNav.BlocksCycleEdge(player, from, to)
-                            || !FallSafety.SafeTrajectory(player, start, frames)) continue;
-                        bestCost = cost;
-                        result = new SSResult { Found = true, StartPx = start.X, StartPy = start.Y, GoalWx = to.cx,
-                            GoalWy = to.cy, CurH = startCost, CostFrames = frames.Count,
-                            RequireFrameReplay = true, ControlledDive = true };
-                        result.Steps.Add(new ExecStep { Frames = new(frames), TargetCx = to.cx, TargetCy = to.cy,
-                            LandPx = state.Px, LandPy = state.Py });
+                        if (!Collision.WetCollision(next, player.width, player.height)
+                            || state.Grounded && Vector2.DistanceSquared(previous, next) < .01f) break;
                     }
+                    if (frames.Count == 0) continue;
+                    var land = frames[^1];
+                    var to = StandCell(land.Px, land.Py);
+                    float depth = land.Py - start.Y;
+                    bool clearsBodyHeight = descendingRoute && depth >= player.height;
+                    if (to.cy <= from.cy || depth < 8f || !routeField.TryGetValue(to, out int cost)
+                        || !clearsBodyHeight && cost >= startCost
+                        || result != null && (bestClearsBodyHeight && !clearsBodyHeight
+                            || bestClearsBodyHeight == clearsBodyHeight && cost >= bestCost)
+                        || RecedingNav.BlocksCycleEdge(player, from, to)
+                        || !FallSafety.SafeTrajectory(player, start, frames)) continue;
+                    bestCost = cost;
+                    bestClearsBodyHeight = clearsBodyHeight;
+                    result = new SSResult { Found = true, StartPx = start.X, StartPy = start.Y, GoalWx = to.cx,
+                        GoalWy = to.cy, CurH = startCost, CostFrames = frames.Count,
+                        RequireFrameReplay = true, ControlledDive = true };
+                    result.Steps.Add(new ExecStep { Frames = frames, TargetCx = to.cx, TargetCy = to.cy,
+                        LandPx = land.Px, LandPy = land.Py });
                 }
             }
             finally
@@ -3228,6 +3255,7 @@ namespace TerraBlind
                 }
             }
             bool busy = IsActive || SkillExecutor.IsActive || MineCoordinator.IsActive || BridgeBuilder.IsRunning || SettleAt.IsRunning;
+            bool waterFooting = p.controlDown && HasFloatingFooting(p);
 
             // 看门狗:每个动作都有死线。所有计划层的免疫机制(miss/revisit/shock/循环检测)都活在重规划周期里,而重规划要等 ExecRunning 清零
             //。一个永不终止的执行器(77s 的 PillarWait)就能饿死整套免疫系统。软钟(动就续)防误杀,硬钟(绝对)防步内自嗨死循环。
@@ -3291,7 +3319,10 @@ namespace TerraBlind
             }
             if (_ssDispatched)
             {
-                if (p.velocity.Y != 0f && !NavigationGrapple.Holding && _lastExecResult?.ControlledDive != true) return;
+                bool finishedFloatingDig = _stepPhase == StepPhase.Mining && MineCoordinator.Outcome == "done"
+                    && p.wet && p.ShouldFloatInWater;
+                if (p.velocity.Y != 0f && !waterFooting && !NavigationGrapple.Holding && _lastExecResult?.ControlledDive != true
+                    && !finishedFloatingDig) return;
                 if (_lastExecResult?.ControlledDive == true)
                     DiagLog.Write($"[recede-dive-finish] planned=({_ssPrevStep.TargetCx},{_ssPrevStep.TargetCy}) actual={StandCell(p.position.X, p.position.Y)}"
                         + $" depth_px={p.position.Y - _lastExecResult.StartPy:0.##}");
@@ -3311,7 +3342,7 @@ namespace TerraBlind
                     _execDone = true; DiagLog.EndRun(); return;
                 }
             }
-            if (busy || p.velocity.Y != 0f && !NavigationGrapple.Holding
+            if (busy || p.velocity.Y != 0f && !waterFooting && !NavigationGrapple.Holding
                 && _lastExecResult?.StartupSegment != true && _lastExecResult?.ControlledDive != true) return;
 
             var st = _ssSteps[_ssStepIdx];
@@ -5025,6 +5056,8 @@ namespace TerraBlind
             if (_execFrames == null) { WatchUnplannedFall(); return; }
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { StopExec(); return; }
+            if (_lastExecResult?.KeepSubmerged == true && CanSuppressFlotation(p)
+                && (_execIdx >= _execFrames.Count || !_execFrames[_execIdx].Jump)) p.controlDown = true;
             if (_airPlace.HasValue && !AirPlaceTick(p)) return;
             if (_execIdx >= _execFrames.Count)
             {
@@ -5037,15 +5070,16 @@ namespace TerraBlind
                 return;
             }
             var f = _execFrames[_execIdx];
-            if (_lastExecResult?.StartupSegment == true)
+            if (_lastExecResult is { } local && (local.StartupSegment || local.ControlledDive))
             {
-                var expected = _execIdx == 0 ? new Vector2(_lastExecResult.StartPx, _lastExecResult.StartPy)
+                var expected = _execIdx == 0 ? new Vector2(local.StartPx, local.StartPy)
                     : new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py);
                 var offset = p.position - expected;
-                if (offset.LengthSquared() > 16f || !StartupStepSafe(p, p.position,
-                    new Vector2(f.Px, f.Py) + offset, RecedingNav.HazardSnapshot))
+                if (offset.LengthSquared() > (local.ControlledDive ? 64f : 16f) || !LocalStepSafe(p, p.position,
+                    new Vector2(f.Px, f.Py) + offset, RecedingNav.HazardSnapshot, allowLiquid: local.ControlledDive))
                 {
                     DiagLog.Write($"[recede-local-invalidated] frame={_execIdx} drift={offset}");
+                    if (local.ControlledDive) _execFailCode = "local_edge_drift";
                     StopExec(); StopSteps(); return;
                 }
             }

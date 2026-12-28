@@ -6689,6 +6689,7 @@ static class ScriptTests
     {
         var agent = new NativeAgent(); agent.Load();
         var originalHttp = HttpServerSystem.Handler;
+        var originalPositionRoute = RecedingNav.OnPositionRouteStarted;
         var player = Terraria.Main.LocalPlayer;
         var position = player.position;
         bool dead = player.dead, suffocating = player.suffocating;
@@ -6733,10 +6734,13 @@ static class ScriptTests
                  {"id":"second","description":"second leg","depends_on":["first"],"conditions":[{"kind":"position","x":40,"y":10,"radius":3,"count":1}],
                   "script":"on('nearby_chest',e=>{tool('say',{text:'local:'+e.task_node});return {handled:true};});tool('watch',{events:['low_health']});step('travel',()=>tool('nav_to',{x:40,y:10}));return {status:'yield'};"}]}
                 """).AsObject());
+            RecedingNav.OnPositionRouteStarted = (x, _, radius) =>
+            {
+                Check(radius == 3, "task policy fixture lost the measured arrival radius");
+                goalX = x; phase = x == 20 ? 1 : 2; polls = 0;
+            };
             HttpServerSystem.Handler = (path, payload) =>
             {
-                if (path == "/nav_recede")
-                { RecedingNav.Active = true; goalX = JsonNode.Parse(payload)["gx"].GetValue<int>(); phase = goalX == 20 ? 1 : 2; polls = 0; }
                 if (path == "/nav_recede_done")
                 {
                     polls++;
@@ -6864,6 +6868,7 @@ static class ScriptTests
         finally
         {
             AgentTools.ClearTaskPolicy(true); AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.Watches.Reset();
+            RecedingNav.OnPositionRouteStarted = originalPositionRoute;
             File.Delete(Path.Combine(Terraria.Main.SavePath, "TerraBlindAgent", "programs", hotSkill + ".json"));
             string runtime = Path.Combine(Terraria.Main.SavePath, "TerraBlindAgent", "programs", "runtime");
             if (Directory.Exists(runtime)) File.Delete(Path.Combine(runtime, hotSkill + ".json"));

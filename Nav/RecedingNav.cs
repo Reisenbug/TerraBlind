@@ -915,6 +915,9 @@ namespace TerraBlind
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
             }
+            bool waterFooting = p.wet && p.canFloatInWater && _goalWy >= StateSpacePlanner.StandCell(p.position.X, p.position.Y).cy
+                && StateSpacePlanner.HasFloatingFooting(p);
+            if (waterFooting) p.controlDown = true;
             if (NavigationGrapple.TickClimb(p, HazardSnapshot) || NavigationGrapple.TickCorridor(p, HazardSnapshot)
                 || NavigationGrapple.Tick(p, HazardSnapshot)) return;
             if (BotState.RefreshLeader != null && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
@@ -1139,6 +1142,7 @@ namespace TerraBlind
             if (StateSpacePlanner.NativeReplayMatches(p)) StuckSentinel.Reset();
             if (StuckSentinel.Tick(p, _goalWx, _goalWy))
             {
+                if (FallBackFromOpenSurface("stuck")) return;
                 // 【判死之前先叫一次 A*】。sentinel 数满四次说的正是"贪心蹭不动了",
                 // 而那恰恰是 A* 该接手的时刻。可 A* 的唯一入口是 Trap(候选里没有一条降 H),
                 // 黑曜石那种"每步降 3 分却走不出去"的局面够不上 Trap,A* 从头到尾没被叫过。
@@ -1177,7 +1181,8 @@ namespace TerraBlind
             if (p.velocity.Y != 0 && !StateSpacePlanner.ExecRunning && ContinueAirborneFollow(p)) return;
             bool splicing = LegacyMovementLookahead.CanSplice;
             if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff && !splicing) return;
-            if (!StateSpacePlanner.ExecRunning && p.wet && p.ShouldFloatInWater && _mode != Mode.Mine)
+            bool diveHandoff = StateSpacePlanner.ReplayAtHandoff && StateSpacePlanner.LastExecResult?.ControlledDive == true;
+            if ((!StateSpacePlanner.ExecRunning || diveHandoff) && !waterFooting && p.wet && p.canFloatInWater && _mode != Mode.Mine)
             {
                 var dive = StateSpacePlanner.PlanControlledDive(p, _goalWx, _goalWy, routeField, HazardSnapshot);
                 if (dive != null)
@@ -1188,7 +1193,7 @@ namespace TerraBlind
                     return;
                 }
             }
-            if (p.velocity.Y != 0f) return;                   // wait until landed + settled
+            if (p.velocity.Y != 0f && !waterFooting) return;                   // wait until landed + settled
             if (AgentTools.YieldFollowLanding(p)) return;
             var prepared = LegacyMovementLookahead.Take(p, _goalWx, _goalWy);
             if (StateSpacePlanner.ExecRunning && prepared == null) return;
@@ -1248,9 +1253,6 @@ namespace TerraBlind
                         RecoverNoProgress(p, cell, "local_route_cycle");
                         return;
                     }
-                }
-                if (!StateSpacePlanner.ExecRunning && !hit && StateSpacePlanner.RepeatedLanding(cell, f))
-                {
                     if (!StateSpacePlanner.ExecRunning && !StateSpacePlanner.PreserveTerrain && cell.Item2 < _goalWy
                         && StateSpacePlanner.PlanPlatformDescent(p, _goalWx) is { } descent)
                     {
@@ -1259,6 +1261,9 @@ namespace TerraBlind
                         DispatchLegacy(descent, cell);
                         return;
                     }
+                }
+                if (!StateSpacePlanner.ExecRunning && !hit && StateSpacePlanner.RepeatedLanding(cell, f))
+                {
                     RecoverNoProgress(p, cell, "repeated_missed_landing");
                     return;
                 }
@@ -1401,12 +1406,12 @@ namespace TerraBlind
                 LastStop = "walled_in"; Stop(); Chatter.Say("[TerraBlind] receding: walled in"); return;
             }
 
-            _altered += res.Altered;
-            if (res.Steps.Exists(step => step.Dig || step.Pillar || step.Bridge
-                || step.MineTiles?.Count > 0 || step.Frames?.Exists(frame => frame.Place) == true))
             if (_mode != Mode.Mine && p.ZoneOverworldHeight && _goalWy <= cell.Item2
                 && res.Steps[0] is { Dig: true, DigDir: MineDir.Down } && StartLocalSegment(p)) return;
 
+            _altered += res.Altered;
+            if (res.Steps.Exists(step => step.Dig || step.Pillar || step.Bridge
+                || step.MineTiles?.Count > 0 || step.Frames?.Exists(frame => frame.Place) == true))
                 VanillaNavBridge.TerrainAction();
             BeginAttempt(p);
             if (res.Steps.Exists(step => step.Frames is { Count: > 0 } frames && frames[0].Grapple.HasValue)
@@ -1433,15 +1438,15 @@ namespace TerraBlind
                 return true;
             }
 
+            if (!FieldReady && player.velocity.Y == 0f && PrefersOpenSurface(ActExecutor.OriginCy(player), _goalWy))
+                return false;
+
             int mobility = HashCode.Combine(player.releaseJump, player.wet, player.slowFall, player.mount.Active,
                 player.gravDir, player.grapCount, player.maxRunSpeed, player.jumpSpeedBoost);
             var stamp = (player.position, player.velocity, TerrainStamp(player), mobility, AgentTools.Control.Revision);
             if (_noStartupPath == stamp) return false;
             if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.StartCorridor(player, _goalWx, _goalWy, HazardSnapshot))
                 return true;
-            if (!FieldReady && player.velocity.Y == 0f && PrefersOpenSurface(ActExecutor.OriginCy(player), _goalWy))
-                return false;
-
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             var segment = StateSpacePlanner.PlanStartupSegment(player, destination, HazardSnapshot);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, "startup_segment");
@@ -1519,6 +1524,7 @@ namespace TerraBlind
                 }
             }
             TrackLanding(player, cell, res);
+            res.KeepSubmerged = !res.ControlledDive && player.controlDown && StateSpacePlanner.HasFloatingFooting(player);
             StateSpacePlanner.DispatchRecedingEdge(res);
             if (StateSpacePlanner.ExecRunning && !res.ControlledDive)
             {

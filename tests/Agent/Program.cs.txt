@@ -227,6 +227,16 @@ static class Tests
         Check(direct["value"]?["direction"]?.ToString() == input["direction"].ToString()
             && direct["value"]["own"].GetValue<bool>() && !direct["value"]["inherited"].GetValue<bool>(),
             "saved program input must round-trip as JSON data");
+        var testPlayer = new Terraria.Player { position = new(29 * 16, 59 * 16), velocity = new(1, -3) };
+        var previousTile = Terraria.Main.tile[32, 59];
+        try
+        {
+            Terraria.Main.tile[32, 59] = new Terraria.Tile { HasUnactuatedTile = true, TileType = Terraria.ID.TileID.MinecartTrack };
+            Check(AgentTools.RailBoostTargets(testPlayer).Any(rail => rail["x"]?.GetValue<int>() == 32),
+                "a reachable single track should be a candidate while airborne");
+        }
+        finally { Terraria.Main.tile[32, 59] = previousTile; }
+
         var directory = System.IO.Directory.CreateTempSubdirectory("tb-learned-follow-");
         try
         {

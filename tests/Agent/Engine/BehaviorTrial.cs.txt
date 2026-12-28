@@ -2178,15 +2178,18 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_TASK_RECALL_CHECK") == "1")
         {
             var origin = new Vector2((Main.spawnTileX + 40) * 16, Main.spawnTileY * 16);
-            foreach (bool restricted in new[] { true, false })
+            foreach (var (restricted, pickaxe) in new[] { (true, false), (true, true), (false, true) })
             {
                 await OnMain(() =>
                 {
                     AgentTools.NewTask(restricted ? "继续探索，不要回城。" : "继续探索。");
                     Config.I.AgentEnabled = true;
                     var p = Main.LocalPlayer;
+                    foreach (var item in p.inventory) item.TurnToAir();
                     p.inventory[0].SetDefaults(ItemID.RecallPotion);
                     p.inventory[0].stack = 2;
+                    if (pickaxe) p.inventory[1].SetDefaults(ItemID.CopperPickaxe);
+                    p.statLife = p.statLifeMax2;
                     p.position = origin; p.velocity = Vector2.Zero;
                     for (int x = (int)origin.X / 16 - 1; x <= (int)origin.X / 16 + 2; x++)
                     for (int y = (int)origin.Y / 16 - 1; y <= (int)origin.Y / 16 + 3; y++)
@@ -2207,15 +2210,17 @@ public sealed partial class BehaviorTrial : ModSystem
                         suffocated |= p.suffocating;
                         return new JsonObject { ["frames"] = (int)(Main.GameUpdateCount - start),
                             ["suffocated"] = suffocated, ["dead"] = p.dead,
+                            ["still_suffocating"] = p.suffocating, ["hp"] = p.statLife,
                             ["potions"] = p.inventory.Where(i => i.type == ItemID.RecallPotion).Sum(i => i.stack),
                             ["distance"] = Vector2.Distance(origin, p.position) };
                     });
-                } while (observation["frames"].GetValue<int>() < 90);
+                } while (observation["frames"].GetValue<int>() < 150);
                 if (observation["dead"].GetValue<bool>() || !observation["suffocated"].GetValue<bool>()
                     || observation["potions"].GetValue<int>() != (restricted ? 2 : 1)
-                    || (observation["distance"].GetValue<float>() > 256) == restricted)
-                    throw new Exception("native recall policy check failed restricted=" + restricted + " " + observation);
-                Console.WriteLine("TASK_RECALL_NATIVE_PASS restricted=" + restricted + " " + observation);
+                    || (observation["distance"].GetValue<float>() > 256) == restricted
+                    || observation["still_suffocating"].GetValue<bool>() != (restricted && !pickaxe))
+                    throw new Exception($"native recall policy check failed restricted={restricted} pickaxe={pickaxe} " + observation);
+                Console.WriteLine($"TASK_RECALL_NATIVE_PASS restricted={restricted} pickaxe={pickaxe} " + observation);
             }
             return;
         }
@@ -5356,6 +5361,116 @@ public sealed partial class BehaviorTrial : ModSystem
             || observed["dx"].GetValue<float>() > 8 || observed["dy"].GetValue<float>() > 8)
             throw new Exception("native cancelled navigation did not resume without repeating the completed craft: " + report);
         Console.WriteLine("CANCELLED_NAVIGATION_NATIVE_PASS " + observed.ToJsonString());
+    }
+
+    async Task CaveSealTrial()
+    {
+        var cases = await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            var stinger = new Projectile();
+            stinger.SetDefaults(ProjectileID.Stinger);
+            var found = new Dictionary<int, (Vector2 start, Vector2 shot, int side, int column, int bottom)>();
+            int stands = 0, exits = 0, openings = 0;
+            int origin = (int)(p.Center.X / 16);
+            int low = Math.Max(20, origin - 350), high = Math.Min(Main.maxTilesX - 20, origin + 350);
+            for (int floor = (int)Main.worldSurface + 12; floor < Main.UnderworldLayer && found.Count < 2; floor++)
+            for (int x = low; x <= high && found.Count < 2; x++)
+            {
+                var start = new Vector2(x * 16 + 8 - p.width / 2f, floor * 16 - p.height);
+                if (!WorldGen.SolidTile(x, floor) || Collision.SolidCollision(start, p.width, p.height)) continue;
+                stands++;
+                var center = start + new Vector2(p.width / 2f, p.height / 2f);
+                foreach (int side in new[] { -1, 1 })
+                {
+                    if (!WorldGen.SolidTile(x - side * 4, floor) || !Enumerable.Range(1, 4).All(d =>
+                        Main.tile[x - side * d, floor - 1].LiquidAmount == 0
+                        && !Collision.SolidCollision(start - new Vector2(side * d * 16, 0), p.width, p.height))) continue;
+                    exits++;
+                    for (int d = 2; d <= 5; d++)
+                    for (int row = floor - 1; row >= floor - 3 && row * 16 + 8 >= start.Y; row--)
+                    {
+                        int column = x + side * d;
+                        if (Main.tile[column, row].HasTile) continue;
+                        int top = Main.tile[column, row - 1].HasTile ? row : row - 1;
+                        int bottom = Main.tile[column, row + 1].HasTile ? row : row + 1;
+                        int count = bottom - top + 1;
+                        if (count > 2 || found.ContainsKey(count) || !WorldGen.SolidTile(column, top - 1)
+                            || !WorldGen.SolidTile(column, bottom + 1)) continue;
+                        openings++;
+                        var shot = new Vector2((column + side) * 16 + 8, row * 16 + 8);
+                        int swept = (int)Math.Abs(shot.X - center.X);
+                        var half = new Vector2(stinger.width / 2f, stinger.height / 2f);
+                        if (Enumerable.Range(0, swept + 1).Any(dx => Collision.SolidCollision(
+                            shot - new Vector2(side * dx, 0) - half, stinger.width, stinger.height))) continue;
+                        if (found.Values.Any(other => Vector2.Distance(other.start, start) < 200)) continue;
+                        found[count] = (start, shot, side, column, bottom);
+                    }
+                }
+            }
+            Console.WriteLine($"CAVE_SEAL_SCAN stands={stands} exits={exits} openings={openings} usable={found.Count}");
+            return found;
+        });
+        var results = new JsonArray();
+        foreach (var (count, site) in cases.OrderBy(pair => pair.Key))
+        {
+            await OnMain(() =>
+            {
+                NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); Manual.On = false;
+                AgentPermissions.Attack = AgentPermissions.Dodge = false; Combat.Enabled = Dodge.Enabled = false;
+                var p = Main.LocalPlayer;
+                foreach (var npc in Main.npc) npc.active = false;
+                foreach (var shot in Main.projectile) shot.active = false;
+                foreach (var item in p.inventory) item.TurnToAir();
+                p.inventory[3].SetDefaults(ItemID.Wood); p.inventory[3].stack = count;
+                p.Teleport(site.start); p.velocity = Vector2.Zero;
+                p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                p.statLife = p.statLifeMax2; p.immune = false; p.immuneTime = 0;
+                p.itemAnimation = p.itemTime = 0;
+                return true;
+            });
+            var placed = await Call("place_at", new JsonObject { ["item"] = ItemID.Wood.ToString(), ["local"] = true,
+                ["x"] = site.column, ["y"] = site.bottom, ["n"] = count, ["step_y"] = -1 }).WaitAsync(TimeSpan.FromSeconds(6));
+            var result = new JsonObject { ["blocks"] = count, ["column"] = site.column, ["bottom"] = site.bottom, ["placement"] = placed.DeepClone() };
+            results.Add(result);
+            if (placed["placed"]?.GetValue<int>() != count || placed["ok"]?.GetValue<bool>() != true) continue;
+            var shot = await OnMain(() =>
+            {
+                var p = Main.LocalPlayer;
+                int id = Projectile.NewProjectile(p.GetSource_Misc("cave-seal-probe"), site.shot,
+                    new Vector2(-site.side * 5, 0), ProjectileID.Stinger, 15, 0);
+                return (Slot: id, Hp: p.statLife);
+            });
+            await Task.Delay(650);
+            var stopped = await OnMain(() => !Main.projectile[shot.Slot].active
+                && Math.Abs(Main.projectile[shot.Slot].Center.X - (site.column * 16 + 8)) <= 24
+                && Main.LocalPlayer.statLife == shot.Hp);
+            var destination = await OnMain(() => new JsonObject {
+                ["x"] = (int)((site.start.X + Main.LocalPlayer.width / 2f) / 16f) - site.side * 4,
+                ["y"] = (int)((site.start.Y + Main.LocalPlayer.height) / 16f) - 1, ["mode"] = "stand" });
+            var travel = await Call("nav_to", destination).WaitAsync(TimeSpan.FromSeconds(12));
+            float exit = await OnMain(() => -site.side * (Main.LocalPlayer.position.X - site.start.X));
+            await OnMain(() =>
+            {
+                var p = Main.LocalPlayer;
+                var pickup = site.start + new Vector2(p.width / 2f - site.side * 4 * 16, p.height / 2f);
+                int slot = Item.NewItem(p.GetSource_Misc("cave-seal-exit-pickup"), pickup, ItemID.Stinger);
+                Main.item[slot].velocity = Vector2.Zero;
+                return true;
+            });
+            var gathered = await Call("gather", new JsonObject { ["targets"] = new JsonArray(new JsonObject {
+                ["item_type"] = (int)ItemID.Stinger, ["count"] = 1 }) }).WaitAsync(TimeSpan.FromSeconds(16));
+            result["stinger_blocked"] = stopped;
+            result["exit_pixels"] = exit;
+            result["exit_arrived"] = travel["done"]?.GetValue<bool>() == true;
+            result["exit_result"] = gathered["outcome"]?.DeepClone();
+        }
+        File.WriteAllText(Path.Combine(Main.SavePath, "cave-seal-native.json"), results.ToJsonString());
+        Console.WriteLine("CAVE_SEAL_MEASURED " + results.ToJsonString());
+        if (results.Count == 0 || results.Any(r => r["stinger_blocked"]?.GetValue<bool>() != true
+            || r["exit_arrived"]?.GetValue<bool>() != true || r["exit_pixels"]?.GetValue<float>() < 48
+            || r["exit_result"]?.ToString() != "enough"))
+            throw new Exception("natural cave seal probe did not pass");
     }
 
     async Task CoverTrial()

@@ -418,7 +418,7 @@ namespace TerraBlind
             int minY = System.Math.Max(0, System.Math.Min(sy, gy) - m), maxY = System.Math.Min(Main.maxTilesY - 1, System.Math.Max(sy, gy) + m);
 
             var dist = new CostField(miningTool, dry);
-            var standCosts = new Dictionary<(int, int), int>();
+            var cellKinds = new Dictionary<(int, int), Cell>();
             int miningStride = maxX - minX + 3;
             int miningCacheSize = miningStride * (maxY - minY + 4);
             const int MiningCacheLimit = 1 << 18;
@@ -469,6 +469,7 @@ namespace TerraBlind
                 }
 
                 StepPrice cellCost = default;
+                Cell? cellKind = null;
                 bool cellPrepared = false;
 
                 for (int i = 0; i < 4; i++)
@@ -476,33 +477,39 @@ namespace TerraBlind
                     int nx = cx + dxs[i], ny = cy + dys[i];
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
                     if (closed.Contains((nx, ny))) continue;
-                    if (dry && (nx != sx || ny != sy) && HeadInLiquid(nx, ny)) continue;
                     bool known = dist.TryGetValue((nx, ny), out int old);
-                    if (known && openSurface && standCosts.TryGetValue((nx, ny), out int knownStand)
-                        && cost + (i < 2 ? MoveSide : cy > ny ? MoveDown : MoveUp) + knownStand >= old)
+                    if (known && openSurface && cellKinds.TryGetValue((nx, ny), out var knownKind)
+                        && cost + (i < 2 ? MoveSide : cy > ny ? MoveDown : MoveUp) + StandPenalty(knownKind) >= old)
                     {
                         dominatedEdges++;
                         continue;
                     }
+                    if (dry && (nx != sx || ny != sy) && HeadInLiquid(nx, ny)) continue;
                     long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (!cellPrepared)
                     {
                         cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames, control);
+                        if (cellCost.fixedCost < 0 && cellCost.digFrames == 0 && !VanillaNavBridge.Enabled)
+                        {
+                            if (!cellKinds.TryGetValue(cur, out var kind))
+                                cellKinds[cur] = kind = CellKind.Of(cx, cy);
+                            cellKind = kind;
+                        }
                         cellPrepared = true;
                     }
-                    int sc = StepCost(cx, cy, nx, ny, cellCost);
+                    int sc = StepCost(cx, cy, nx, ny, cellCost, cellKind);
                     stepTicks += System.Diagnostics.Stopwatch.GetTimestamp() - stepStarted;
                     if (sc == Impassable) continue;   // 挖不动 → 这条边不存在,别入队(直接相加会溢出)
                     // H = 站在 (nx,ny) 还要多少,先问站不站得住。悬空格照发 H 会在空中连成
                     // 一条 H 递减的假路把人吸进死角(腐化区 1341..1343 那次)
-                    if (!standCosts.TryGetValue((nx, ny), out int stand))
+                    if (!cellKinds.TryGetValue((nx, ny), out var destinationKind))
                     {
                         long standStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                        stand = StandPenalty(nx, ny);
+                        cellKinds[(nx, ny)] = destinationKind = CellKind.Of(nx, ny);
                         standTicks += System.Diagnostics.Stopwatch.GetTimestamp() - standStarted;
-                        standCosts[(nx, ny)] = stand;
                     }
                     else standCacheHits++;
+                    int stand = StandPenalty(destinationKind);
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
                     if (known && nc >= old) continue;
@@ -539,7 +546,7 @@ namespace TerraBlind
             catch { }
             bool mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
             EventLog.W(Ev.Field, $"goal=({gx},{gy}) {sw.Elapsed.TotalMilliseconds:0}ms cells={dist.Count} {(mainThread ? "MAIN" : "bg")} dry={dry} caller={who}");
-            DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={standCosts.Count} stand_cache_hits={standCacheHits} dominated_edges={dominatedEdges} main={mainThread}");
+            DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={cellKinds.Count} stand_cache_hits={standCacheHits} dominated_edges={dominatedEdges} main={mainThread}");
             return dist;
         }
 
@@ -597,6 +604,7 @@ namespace TerraBlind
                     int nx = cx + dxs[i], ny = cy + dys[i];
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
                     if (closed[Index(nx, ny)]) continue;
+                    if (dry && HeadInLiquid(nx, ny)) continue;
                     int sc = StepCost(cx, cy, nx, ny, cellCost, cellKind);
                     if (sc == Impassable) continue;   // 挖不动 → 这条边不存在,别入队(直接相加会溢出)
                     // 和 BuildField 同一条:站不住的格不该发 H
@@ -604,7 +612,6 @@ namespace TerraBlind
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
                     if (dist.TryGetValue((nx, ny), out int old) && nc >= old) continue;
-                    if (dry && HeadInLiquid(nx, ny)) continue;
                     dist[(nx, ny)] = nc;
                     pq.Enqueue((nx, ny), (nc, nx, ny));
                 }
@@ -619,19 +626,19 @@ namespace TerraBlind
             return dist;
         }
 
-        // exposed for /descent_route to price a traced detour path edge by edge in BOTH directions
-        // (going down a chasm is cheap, climbing back out is not, a one-way field hides that).
-        public static int StepCostPublic(int cx, int cy, int nx, int ny)
-            => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool()));
-        public static int StepCostPublic(int cx, int cy, int nx, int ny, int pickPower)
-            => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool(pickPower)));
-
         internal static bool HeadInLiquid(int x, int standY)
         {
             if (!WorldGen.InWorld(x, standY - 2, 1)) return true;
             var tile = Main.tile[x, standY - 2];
             return tile.LiquidAmount >= 128 && (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType]);
         }
+
+        // exposed for /descent_route to price a traced detour path edge by edge in BOTH directions
+        // (going down a chasm is cheap, climbing back out is not, a one-way field hides that).
+        public static int StepCostPublic(int cx, int cy, int nx, int ny)
+            => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool()));
+        public static int StepCostPublic(int cx, int cy, int nx, int ny, int pickPower)
+            => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool(pickPower)));
 
         internal static List<(int x, int y)> TraceDescent(Dictionary<(int, int), int> field, int x, int y,
             (int power, float swingFrames) miningTool)
@@ -727,8 +734,6 @@ namespace TerraBlind
 
         // 人要【站在】这一格得先付多少。站得住=0;站不住就得自己造落脚点,那是真代价。
         // 判据只此一份(CellKind),不在这儿另编。
-        static int StandPenalty(int x, int y) => StandPenalty(CellKind.Of(x, y));
-
         static int StandPenalty(Cell kind)
         {
             switch (kind)
@@ -775,12 +780,12 @@ namespace TerraBlind
             int cx, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames = null,
             AgentControlPolicy control = null)
         {
+            control ??= AgentTools.Control;
             for (int row = 0; row < 3; row++)
             {
                 if (control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return new(Impassable);
                 if (control.ForbiddenAt(ControlBehavior.Mining, cx, cy - row)
                     && SolidAnyShape(cx, cy - row)) return new(Impassable);
-            control ??= AgentTools.Control;
             }
             // 岩浆=重开,所以是【真禁行】不是"贵"。以前记的是有限高价,绕路一贵线就直接从岩浆里穿过去。
             // 而且人有 3 格高:只看脚下那格,贴着岩浆面走(头胸泡在里面)照样算干燥。

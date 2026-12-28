@@ -4708,6 +4708,45 @@ static class RuntimeTests
                 await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 100, ["y"] = 100 }, default));
             }
             Console.WriteLine("PASS: coordinate navigation preserves the requested waypoint instead of snapping downward");
+            {
+                var player = Game.LocalPlayer;
+                var original = (player.position, player.statLife, player.active);
+                string previousNode = ActionTasks.NodeContext.Value;
+                try
+                {
+                    player.active = true; player.statLife = 100;
+                    player.position = new System.Numerics.Vector2(106 * 16 + 8 - player.width / 2f, 100 * 16 + 8 - player.height / 2f);
+                    AgentTools.Plan.Create(JsonNode.Parse("""
+                        {"goal":"Reach the waypoint and continue","mode":"dag","steps":[
+                          {"id":"approach","description":"Enter the measured arrival region","depends_on":[],
+                           "script":"return tool('nav_to',{x:100,y:100});","conditions":[{"kind":"position","x":100,"y":100,"radius":5,"count":1}]},
+                          {"id":"next","description":"Continue","depends_on":["approach"],
+                           "script":"return tool('nav_to',{x:200,y:100});","conditions":[{"kind":"position","x":200,"y":100,"radius":5,"count":1}]}]}
+                        """).AsObject(), AgentTaskEvidence.Measure);
+                    ActionTasks.NodeContext.Value = "approach";
+                    HttpServerSystem.Handler = (path, payload) => (200, path == "/nav_recede_done" ? "{\"done\":true}" : "{\"accepted\":true}");
+                    var waypoint = new JsonObject { ["x"] = 100, ["y"] = 100 };
+                    var early = await Execute(AgentTools.Navigate(waypoint, default, useTaskArrival: true));
+                    Check(RecedingNav.LastArrivalRadius == 5 && !early["done"].GetValue<bool>()
+                        && !AgentTools.Plan.Advance("approach", AgentTaskEvidence.Measure)["verified"].GetValue<bool>(),
+                        "route and DAG disagreed on the out-of-radius interaction position");
+                    waypoint["mode"] = "interact";
+                    var interaction = await Execute(AgentTools.Navigate(waypoint, default, useTaskArrival: true));
+                    Check(interaction["done"].GetValue<bool>(), "explicit interaction incorrectly required waypoint arrival");
+                    waypoint["mode"] = "travel";
+                    player.position.X -= 16;
+                    var arrived = await Execute(AgentTools.Navigate(waypoint, default, useTaskArrival: true));
+                    Check(arrived["done"].GetValue<bool>() && AgentTools.Plan.Advance("approach", AgentTaskEvidence.Measure)["verified"].GetValue<bool>()
+                        && AgentTools.Plan.Snapshot()["ready_steps"].AsArray().Any(id => id.ToString() == "next"),
+                        "entering the required radius did not unlock the prepared successor");
+                }
+                finally
+                {
+                    RecedingNav.Stop(); AgentTools.Plan.Reset(); ActionTasks.NodeContext.Value = previousNode;
+                    (player.position, player.statLife, player.active) = original;
+                }
+                Console.WriteLine("PASS: waypoint navigation uses task arrival evidence and preserves explicit interaction reach");
+            }
             foreach (string mode in new[] { "travel", "mine", "interact", "stand" })
             {
                 HttpServerSystem.Handler = (path, payload) =>

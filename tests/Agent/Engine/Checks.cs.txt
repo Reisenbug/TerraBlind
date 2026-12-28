@@ -127,6 +127,86 @@ public sealed partial class BehaviorTrial
     int[] learningTargets = Array.Empty<int>();
     readonly Vector2 learningOrigin = new(3200, 3158);
 
+    async Task RecordedFloodNavigation(Player bot)
+    {
+        var origin = new Vector2(54407.26f, 7825.241f);
+        await OnMain(() =>
+        {
+            NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); MazeWand.InvalidateField();
+            Manual.On = Combat.Enabled = Dodge.Enabled = false;
+            VanillaNavBridge.Enabled = false;
+            Main.playerInventory = false;
+            if (Collision.SolidCollision(origin, bot.width, bot.height)
+                || !Collision.WetCollision(origin, bot.width, bot.height))
+                throw new Exception("saved pool does not match the measured start");
+            foreach (var item in bot.armor) item.TurnToAir();
+            bot.armor[5].SetDefaults(ItemID.FloatingTube);
+            bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+            bot.position = origin; bot.velocity = new Vector2(0, -.4f);
+            bot.fallStart = bot.fallStart2 = (int)(origin.Y / 16);
+            return true;
+        });
+        void DisableSpawns(On_NPC.orig_SpawnNPC original) { }
+        On_NPC.SpawnNPC += DisableSpawns;
+        if (Environment.GetEnvironmentVariable("TB_RECORDED_FLOOD_INPUT") == "1")
+        {
+            try
+            {
+                foreach (string direction in new[] { "left", "right", "down" })
+                {
+                    var start = new Vector2(54394.01f, 7824.01f);
+                    await OnMain(() =>
+                    {
+                        Halt.All(); bot.position = start; bot.velocity = new Vector2(0, -.4f); bot.breath = bot.breathMax;
+                        return true;
+                    });
+                    var keys = direction == "down" ? new JsonArray("down") : new JsonArray("down", direction);
+                    var action = await Call("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject {
+                        ["keys"] = keys, ["until"] = new JsonObject { ["frames"] = 100 } }) });
+                    await OnMain(() =>
+                    {
+                        Console.WriteLine($"RECORDED_FLOOD_NATIVE direction={direction} delta={bot.position - start} wet={bot.wet} breath={bot.breath} outcome={action["outcome"]}");
+                        return true;
+                    });
+                }
+            }
+            finally { await OnMain(() => { On_NPC.SpawnNPC -= DisableSpawns; return true; }); }
+            return;
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+        var samples = new JsonArray();
+        int down = 0, horizontal = 0;
+        JsonObject result;
+        try
+        {
+            await OnMain(() =>
+            {
+                sampleAirPocket = () =>
+                {
+                    if (bot.controlDown) down++;
+                    if (bot.controlLeft || bot.controlRight) horizontal++;
+                    if (Main.GameUpdateCount % 12 == 0) samples.Add(new JsonObject {
+                        ["tick"] = Main.GameUpdateCount, ["x"] = bot.position.X, ["y"] = bot.position.Y,
+                        ["vy"] = bot.velocity.Y, ["wet"] = bot.wet, ["floating"] = bot.ShouldFloatInWater,
+                        ["breath"] = bot.breath, ["down"] = bot.controlDown, ["moving"] = bot.controlLeft || bot.controlRight,
+                        ["mine"] = MineCoordinator.Outcome });
+                };
+                return true;
+            });
+            result = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject {
+                ["x"] = 3333, ["y"] = 556, ["mode"] = "travel", ["avoid_pressure_plates"] = true }, timeout.Token)).AsObject();
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        { result = new JsonObject { ["outcome"] = "timeout" }; }
+        finally { await OnMain(() => { sampleAirPocket = null; On_NPC.SpawnNPC -= DisableSpawns; return true; }); }
+        var report = new JsonObject { ["down_frames"] = down, ["horizontal_frames"] = horizontal,
+            ["result"] = result, ["samples"] = samples };
+        File.WriteAllText(Path.Combine(Main.SavePath, "recorded-flood.json"), report.ToJsonString());
+        Console.WriteLine($"RECORDED_FLOOD down={down} horizontal={horizontal} outcome={result["outcome"]} done={result["done"]}");
+        if (result["done"]?.GetValue<bool>() != true || bot.dead)
+            throw new Exception("recorded water navigation did not arrive");
+    }
+
     async Task WorkstationReplay()
     {
         bool checkpoint = Environment.GetEnvironmentVariable("TB_WORKSTATION_CHECKPOINT") == "1";
@@ -1255,6 +1335,38 @@ public sealed class NavigationStartupProbe : ModSystem
             while (!(bool)ready.GetValue(null) && invalidationTimer.Elapsed.TotalSeconds < 15) Thread.Sleep(1);
             if (!(bool)ready.GetValue(null) || MazeWand.PeekFieldOrNull(816, 242) is not { } rebuilt || !rebuilt.ContainsKey((816, 242)))
                 throw new Exception("background cache rebuild did not restore the long route");
+            double rebuildMs = invalidationTimer.Elapsed.TotalMilliseconds;
+            RecedingNav.Stop();
+            Main.tile[2096, 242].ClearEverything();
+            Main.tile[2096, 241].ClearEverything();
+            const int arrivalX = 2093, arrivalY = 242;
+            player.statLife = 100; player.velocity = Vector2.Zero;
+            player.position.X = 2099 * 16 + 8 - player.width / 2f;
+            player.position.Y = 243 * 16 - player.height;
+            RecedingNav.Start(arrivalX, arrivalY, RecedingNav.Mode.Reach);
+            if (RecedingNav.LastStop != "done" || Vector2.Distance(player.Center,
+                new Vector2((arrivalX + .5f) * 16, (arrivalY + .5f) * 16)) <= 80)
+                throw new Exception("fixture did not reproduce a six-tile interaction arrival outside five-tile task evidence");
+            typeof(RecedingNav).GetMethod("Start", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
+                new object[] { arrivalX, arrivalY, RecedingNav.Mode.Reach, false, null, 5 });
+            simulated = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y, Grounded = true };
+            int arrivalFrames = 0;
+            var arrivalTimer = System.Diagnostics.Stopwatch.StartNew();
+            for (; arrivalFrames < 60 && RecedingNav.Active; arrivalFrames++)
+            {
+                player.controlLeft = player.controlRight = player.controlJump = false;
+                if (SettleAt.IsRunning) SettleAt.Tick();
+                RecedingNav.Tick();
+                StateSpacePlanner.TickBlocks();
+                StateSpacePlanner.ApplyControls();
+                var input = new PhysicsSimulator.ControlInput { Left = player.controlLeft, Right = player.controlRight };
+                simulated = PhysicsSimulator.Step(simulated, input, physics);
+                player.position = new Vector2(simulated.Px, simulated.Py);
+                player.velocity = new Vector2(simulated.Vx, simulated.Vy);
+            }
+            if (RecedingNav.LastStop != "done" || Vector2.Distance(player.Center,
+                new Vector2((arrivalX + .5f) * 16, (arrivalY + .5f) * 16)) > 80)
+                throw new Exception($"position-bound route did not finish within radius; frames={arrivalFrames} pos={player.Center} stop={RecedingNav.LastStop}");
             File.WriteAllText(Path.Combine(Main.SavePath, "nav-startup.json"), new JsonObject
                 { ["seed"] = Main.ActiveWorldFileData.SeedText, ["original_local_walk"] = localWalk,
                     ["original_first_input_ms"] = originalInput ? JsonValue.Create(firstInput) : null,
@@ -1263,7 +1375,8 @@ public sealed class NavigationStartupProbe : ModSystem
                     ["obstacle_landing"] = new JsonArray(motion.GoalWx, motion.GoalWy),
                     ["next_input_before_field"] = true,
                     ["cache_invalidation_tick_ms"] = invalidationTickMs, ["input_during_cache_rebuild"] = true,
-                    ["cache_background_rebuild_ms"] = invalidationTimer.Elapsed.TotalMilliseconds,
+                    ["cache_background_rebuild_ms"] = rebuildMs,
+                    ["position_arrival_frames"] = arrivalFrames, ["position_arrival_fixture_wall_ms"] = arrivalTimer.Elapsed.TotalMilliseconds,
                     ["start_cost"] = field[(2098, 242)],
                     ["start_connected"] = true, ["goal_connected"] = true }.ToJsonString());
             RecedingNav.Stop();
@@ -1900,6 +2013,29 @@ public sealed class Driver : ModSystem
             {
                 case 0:
                     Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                    if (Environment.GetEnvironmentVariable("TB_FIELD_REPLAY") == "1")
+                    {
+                        var pick = new Item();
+                        pick.SetDefaults(ItemID.CopperPickaxe);
+                        player.inventory[1] = pick;
+                        string digest = null;
+                        var timings = new JsonArray();
+                        const int startX = 1365, startY = 311, goalX = 1439, goalY = 713;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                            var field = MazeWand.BuildField(goalX, goalY, startX, startY, stopAtStart: true);
+                            timings.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                            Check(field.ContainsKey((startX, startY)), "field_replay_start_unreachable");
+                            var bytes = System.Text.Encoding.UTF8.GetBytes(string.Join("\n",
+                                field.OrderBy(cell => cell.Key).Select(cell => $"{cell.Key.Item1},{cell.Key.Item2}:{cell.Value}")));
+                            string current = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+                            Check(digest == null || current == digest, "field_replay_changed_between_runs");
+                            digest = current;
+                        }
+                        Finish(true, "AGENT_FIELD_REPLAY " + new JsonObject { ["digest"] = digest, ["ms"] = timings }.ToJsonString());
+                        break;
+                    }
                     if (Environment.GetEnvironmentVariable("TB_NATIVE_SHUTTLE_CHECK") == "1")
                     {
                         var repeated = typeof(StateSpacePlanner).GetMethod("RepeatedLanding", BindingFlags.Static | BindingFlags.NonPublic);

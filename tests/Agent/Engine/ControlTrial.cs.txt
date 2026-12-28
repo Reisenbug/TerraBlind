@@ -146,6 +146,9 @@ public sealed class ControlTrial : ModSystem
     readonly HashSet<int> soulMobs = new();
     Action spawnSoulMobs;
     JsonArray cartFrames;
+    internal static int WallOfFleshDynamiteDamage;
+    bool observeWallOfFlesh;
+    bool wallOfFleshSeen;
     Task trial;
 
     public override void Load()
@@ -466,7 +469,9 @@ public sealed class ControlTrial : ModSystem
                 ["mushrooms"] = p.CountItem(ItemID.GlowingMushroom) });
         }
         foreach (var npc in Main.npc)
-            if (!LiveBotProfile && !videoEncounters && npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
+            if (observeWallOfFlesh && npc.active && npc.type is NPCID.WallofFlesh or NPCID.WallofFleshEye or NPCID.TheHungry or NPCID.TheHungryII or NPCID.LeechHead or NPCID.LeechBody or NPCID.LeechTail)
+                wallOfFleshSeen |= npc.type == NPCID.WallofFlesh;
+            else if (!LiveBotProfile && !videoEncounters && npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
             else if (residentPositions != null && npc.active)
             {
                 if (residentPositions.TryGetValue(npc.whoAmI, out var previous) && Vector2.Distance(previous, npc.Center) > 128)
@@ -1079,6 +1084,11 @@ public sealed class ControlTrial : ModSystem
             await PotionNavigationComparison(gravity: true);
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_WOF") == "1")
+        {
+            await TaskCaseWallOfFlesh();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_CASEBOOK_ORECHAIN") == "1")
         {
             await TaskCaseOreChain();
@@ -1535,6 +1545,85 @@ public sealed class ControlTrial : ModSystem
             { ["code"] = template.Replace("\"__TB_FIXTURE__\"", inputs.ToJsonString()) });
         Console.WriteLine($"TASK_CASE {id} " + (result["value"]?.ToJsonString() ?? result["detail"]?.ToString()));
         return result;
+    }
+
+    async Task TaskCaseWallOfFlesh()
+    {
+        const int x = 1000;
+        int lava = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AiClient = false;
+            Main.hardMode = false;
+            Main.dayTime = false;
+            Main.time = 0;
+            int surface = Main.maxTilesY - 120;
+            int shore = surface - 15;
+            for (int tx = x - 130; tx <= x + 310; tx++)
+            for (int y = Main.maxTilesY - 200; y < Main.maxTilesY - 4; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y <= surface - 31 || tx < x && y >= shore || y >= surface + 14)
+                    tile.ResetToType(TileID.Ash);
+                else if (y < surface) continue;
+                else
+                {
+                    tile.LiquidType = LiquidID.Lava;
+                    tile.LiquidAmount = byte.MaxValue;
+                }
+            }
+            var p = Main.LocalPlayer;
+            p.position = new Vector2((x - 2) * 16, shore * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            p.ConsumedLifeCrystals = 15;
+            p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
+            foreach (var item in p.inventory) item.TurnToAir();
+            foreach (var (slot, type, count) in new[] {
+                (0, ItemID.MoltenPickaxe, 1), (1, ItemID.WoodPlatform, 400), (2, ItemID.Wood, 500),
+                (3, ItemID.Torch, 80), (4, ItemID.GoldCoin, 50), (5, ItemID.Bomb, 1), (6, ItemID.StoneBlock, 400) })
+            {
+                p.inventory[slot].SetDefaults(type);
+                p.inventory[slot].stack = count;
+            }
+            p.armor[3].SetDefaults(ItemID.HermesBoots);
+            p.selectedItem = 0;
+            var source = new EntitySource_Misc("wall-of-flesh-fixture");
+            interactionNpc = NPC.NewNPC(source, (x - 100) * 16, shore * 16, NPCID.Guide);
+            additionalResident = NPC.NewNPC(source, (x - 95) * 16, shore * 16, NPCID.Demolitionist);
+            Check(interactionNpc < Main.maxNPCs && additionalResident < Main.maxNPCs, "wof_fixture_npcs_missing");
+            observeWallOfFlesh = true;
+            WallOfFleshDynamiteDamage = 0;
+            return surface;
+        });
+        await DelayFrames(12);
+        var receipt = await RunTaskCase("37-wall-of-flesh-dynamite", new JsonObject());
+        var proof = await OnMain(() =>
+        {
+            int longest = 0, span = 0;
+            for (int tx = x; tx <= x + 310; tx++)
+            {
+                bool deck = false;
+                for (int y = lava - 85; y < lava; y++)
+                {
+                    var tile = Main.tile[tx, y];
+                    if (tile.HasTile && (tile.TileType is TileID.WoodBlock or TileID.Stone || TileID.Sets.Platforms[tile.TileType]))
+                    { deck = true; break; }
+                }
+                span = deck ? span + 1 : 0;
+                longest = Math.Max(longest, span);
+            }
+            return new JsonObject { ["continuous_deck_columns"] = longest, ["boss_seen"] = wallOfFleshSeen,
+                ["dynamite_damage"] = WallOfFleshDynamiteDamage, ["hardmode"] = Main.hardMode,
+                ["boss_defeated"] = wallOfFleshSeen && !NPC.AnyNPCs(NPCID.WallofFlesh) && Main.hardMode,
+                ["player_alive"] = !Main.LocalPlayer.dead };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-wof.json"),
+            new JsonObject { ["receipt"] = receipt, ["proof"] = proof }.ToJsonString());
+        Check(receipt["value"]?["ok"]?.GetValue<bool>() == true && proof["continuous_deck_columns"].GetValue<int>() >= HellLine.Bridge
+            && wallOfFleshSeen && proof["dynamite_damage"].GetValue<int>() > 0 && proof["boss_defeated"].GetValue<bool>()
+            && proof["player_alive"].GetValue<bool>(), "casebook_wall_of_flesh_unverified");
     }
 
     async Task TaskCaseOreChain()
@@ -3124,6 +3213,10 @@ public sealed class ControlTrial : ModSystem
             | System.Reflection.BindingFlags.Static).CreateDelegate<Func<Player, bool, string>>();
         var getPlayer = typeof(HostedBot).GetMethod("GetPlayer", System.Reflection.BindingFlags.NonPublic
             | System.Reflection.BindingFlags.Static, null, new[] { typeof(int) }, null).CreateDelegate<Func<int, Player>>();
+        var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static, null, new[] { typeof(Player), typeof(Action) }, null)
+            .CreateDelegate<Action<Player, Action>>();
+        bool verifyRestricted = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_RESTRICTED") == "1";
         var group = new List<Player>();
         var results = new JsonArray();
         bool compare = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "compare";
@@ -3585,6 +3678,24 @@ public sealed class ControlTrial : ModSystem
                         report["longest_stationary_frames"] = longest;
                         runAs(group[0], () => NativeAgent.Stop());
                     }
+                    if (route is { } goal)
+                    {
+                        report["goal"] = new JsonArray(goal.X, goal.Y);
+                        report["progress_pixels"] = new JsonArray(group.Select(bot => (JsonNode)JsonValue.Create(bot.Center.X - goal.Start)).ToArray());
+                        if (verifyRestricted && count == 6)
+                        {
+                            var fields = new List<Dictionary<(int, int), int>>();
+                            foreach (var bot in group)
+                                runAs(bot, () => fields.Add(MazeWand.PeekFieldOrNull(goal.X, goal.Y)));
+                            bool separate = fields[^1] != null && fields.Take(count - 1)
+                                .All(field => field != null && !ReferenceEquals(field, fields[^1]));
+                            report["restricted_field_separate"] = separate;
+                            Check(separate, "the restricted bot must build its own field");
+                            Check(fields.Skip(1).Take(count - 2).All(field => ReferenceEquals(field, fields[1])),
+                                "the other newly started bots must share their field");
+                        }
+                        foreach (var bot in group) runAs(bot, RecedingNav.Stop);
+                    }
                     return report;
                 });
                 results.Add(row);
@@ -3706,10 +3817,6 @@ public sealed class ControlTrial : ModSystem
             });
             File.WriteAllText(Path.Combine(Main.SavePath, "hosted-scale-report.json"), results.ToJsonString());
         }
-        var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.NonPublic
-            | System.Reflection.BindingFlags.Static, null, new[] { typeof(Player), typeof(Action) }, null)
-            .CreateDelegate<Action<Player, Action>>();
-        bool verifyRestricted = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_RESTRICTED") == "1";
     }
 
     async Task CheckHostedBot()
@@ -3789,25 +3896,6 @@ public sealed class ControlTrial : ModSystem
                         tool('act', {steps:[{keys:[dx > 0 ? 'right' : 'left'],until:{frames:18}}]});
                     }
                     return {handled:true};
-                    if (route is { } goal)
-                    {
-                        report["goal"] = new JsonArray(goal.X, goal.Y);
-                        report["progress_pixels"] = new JsonArray(group.Select(bot => (JsonNode)JsonValue.Create(bot.Center.X - goal.Start)).ToArray());
-                        if (verifyRestricted && count == 6)
-                        {
-                            var fields = new List<Dictionary<(int, int), int>>();
-                            foreach (var bot in group)
-                                runAs(bot, () => fields.Add(MazeWand.PeekFieldOrNull(goal.X, goal.Y)));
-                            bool separate = fields[^1] != null && fields.Take(count - 1)
-                                .All(field => field != null && !ReferenceEquals(field, fields[^1]));
-                            report["restricted_field_separate"] = separate;
-                            Check(separate, "the restricted bot must build its own field");
-                            Check(fields.Skip(1).Take(count - 2).All(field => ReferenceEquals(field, fields[1])),
-                                "the other newly started bots must share their field");
-                        }
-                        foreach (var bot in group) runAs(bot, RecedingNav.Stop);
-                    }
-                    return report;
                 }, {append:true});
                 """;
             script = "const current=tool('task_policy',{operation:'get'}); const next="
@@ -9170,6 +9258,16 @@ public sealed class ControlTrial : ModSystem
         for (int y = floor - 7; y < floor; y++)
             if (Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.Sand) count++;
         return count;
+    }
+}
+
+public sealed class WallOfFleshDamageProbe : GlobalNPC
+{
+    public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
+    {
+        if (npc.type is NPCID.WallofFlesh or NPCID.WallofFleshEye && projectile.type == ProjectileID.Dynamite
+            && projectile.owner == Main.myPlayer)
+            ControlTrial.WallOfFleshDynamiteDamage += damageDone;
     }
 }
 

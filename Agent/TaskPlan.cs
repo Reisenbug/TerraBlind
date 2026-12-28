@@ -51,6 +51,16 @@ public sealed class AgentTaskPlan
     }
     public int Progress => _progress;
     internal int ExecutionRevision(string id) => (_steps.FirstOrDefault(step => step["id"]?.ToString() == id)?["revisions"] as JsonArray)?.Count ?? 0;
+    internal int? NavigationArrivalRadius(string id, int x, int y)
+    {
+        if (!_dag || id == null) return null;
+        var step = _steps.FirstOrDefault(s => s["id"]?.ToString() == id);
+        if (step == null || !Ready(step)) return null;
+        return step["conditions"].AsArray().Where(condition => condition["kind"]?.ToString() == "position"
+            && condition["x"].GetValue<int>() == x && condition["y"].GetValue<int>() == y)
+            .Select(condition => (int?)condition["radius"].GetValue<int>()).Min();
+    }
+
     internal int PassingHealthTarget(string owner, Func<JsonObject, int> measure)
     {
         if (!_dag || owner == null) return 0;

@@ -118,13 +118,14 @@ public class AgentContactEscape : ModSystem
     static ItemUseRequest ClearContact(Player player)
     {
         var hit = Collision.HurtTiles(player.position, player.width, player.height, player);
-        return hit.type < 0 ? null : ClearTile(player, hit.x, hit.y);
+        return hit.type < 0 ? null : ClearTile(player, hit.x, hit.y,
+            player.suffocating && TileID.Sets.Suffocate[hit.type]);
     }
 
-    static ItemUseRequest ClearTile(Player player, int x, int y)
+    static ItemUseRequest ClearTile(Player player, int x, int y, bool suffocating = false)
     {
         if (!AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse)
-            || TerrainInspection.ContactDamage(player, x, y) <= 0
+            || !suffocating && TerrainInspection.ContactDamage(player, x, y) <= 0
             || AgentTools.Control.CheckAt(ControlBehavior.Mining, x, y) != null || !SafeAfterRemoval(player, x, y)) return null;
         int slot = -1, best = DigTable.Unmineable;
         for (int i = 0; i < 50; i++)
@@ -233,14 +234,14 @@ public class AgentContactEscape : ModSystem
         var hot = CurrentHotTile(player);
         if (UseEmergencyItem(player, hot.type >= 0)) return;
         if (hot.type < 0) reportedHotTile = null;
-        bool touching = hot.type >= 0 || Harmful(player.position, player, includeLava: false);
+        bool touching = player.suffocating || hot.type >= 0 || Harmful(player.position, player, includeLava: false);
         if (!AgentTools.ContactEscapeActive)
         {
             var predicted = touching ? Collision.HurtTiles(player.position, player.width, player.height, player) : PredictedContact(player);
             if (predicted.type < 0) return;
-            var damage = AgentTools.RecentContactDamage((long)Main.GameUpdateCount);
             if (!touching && RecedingNav.TracksHazard(predicted.x, predicted.y, predicted.type)) return;
             if (!touching && CombatForecast.CurrentActReplayMatches(player)) return;
+            var damage = AgentTools.RecentContactDamage((long)Main.GameUpdateCount);
             if (touching && damage != null && damage["tick"].GetValue<long>() == attemptedDamageTick) return;
             if (damage != null) attemptedDamageTick = damage["tick"].GetValue<long>();
             clearing = !touching ? ClearTile(player, predicted.x, predicted.y) : null;
@@ -265,7 +266,7 @@ public class AgentContactEscape : ModSystem
             AgentTools.ContactEscapeActive = true;
             frames = clearedTiles = 0; clearingStarted = false; startX = player.position.X;
             AgentTools.LastContactEscape = new JsonObject { ["tick"] = (long)Main.GameUpdateCount, ["status"] = clearing == null ? "moving" : "clearing_contact",
-                ["reason"] = touching ? "contact_damage" : "predicted_contact", ["direction"] = direction < 0 ? "left" : direction > 0 ? "right" : "none",
+                ["reason"] = player.suffocating ? "suffocation" : touching ? "contact_damage" : "predicted_contact",
                 ["direction"] = direction < 0 ? "left" : direction > 0 ? "right" : "none",
                 ["start_pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y }, ["hp_start"] = player.statLife,
                 ["damage_event"] = damage?.DeepClone(),
