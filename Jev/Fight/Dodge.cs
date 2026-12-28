@@ -67,6 +67,7 @@ namespace TerraBlind
 		    public int _expiredJumpSequence = -1;
 		    public bool _recheckOnLanding;
 		    public ulong _nextDodgeCheck;
+		    public ulong RecheckExitUntil;
 		    public bool _bossContactInWindow;
 		    public DodgeAction? _dodgeFallback;
 		    public int _blockedDodgeSequence = -1;
@@ -242,7 +243,14 @@ namespace TerraBlind
 			Port.ProjectileMotion.Observe();
 			_sensor.Observe(p);
 			var state = BotState;
+			bool travelling = state.Skills.Travel.Ticks > 0;
 			state.Skills.ObserveTravel(p);
+			if (travelling && state.Skills.Travel.Ticks == 0)
+			{
+				state.RecheckExitUntil = Main.GameUpdateCount + Port.DecisionFacts.ImmediateTicks;
+				state._nextWaitingCheck = 0;
+				state._dodgeFallback = null;
+			}
 			state.Featherfall.Observe(Main.GameUpdateCount, p.velocity.Y, Port.GameMovement.AirGravity(p.position.Y),
 				_appliedAction.Vertical == Size.Small && Vec(_appliedAction.Direction).Y > 0 &&
 				Port.GameMovement.CanGlide(p) && p.velocity.Y < p.maxFallSpeed);
@@ -542,15 +550,14 @@ namespace TerraBlind
 						new DodgeAction(horizontal < 0 ? Dir.Left : Dir.Right, action.Horizontal, Size.None, action.HookTarget);
 				}
 				int responseTicks = state.LocalOnly ? Port.DecisionFacts.DodgeForecastTicks : DecisionTicks(LatencyMs);
-				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks);
+				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.AdvisoryTicks);
+				bool exiting = Main.GameUpdateCount < state.RecheckExitUntil;
 				int contact = -1;
 				if (!p.immune || p.immuneTime < lookahead)
 				{
 					foreach (var npc in Main.ActiveNPCs)
 					{
 						if (npc.friendly || npc.damage <= 0) continue;
-						if (!IsBossLike(npc) && !Port.GameSensor.ExposedChild(npc)
-							&& Vector2.DistanceSquared(npc.Center, p.Center) > 12 * 16 * 12 * 16) continue;
 						int eta = Port.DecisionFacts.FramesUntilContact(npc.Center - p.Center,
 							npc.velocity - p.velocity, (npc.Size + p.Size) * .5f, lookahead);
 						if (eta >= 0 && (contact < 0 || eta < contact)) contact = eta;
@@ -570,7 +577,7 @@ namespace TerraBlind
 				}
 				int launch = ChargeWindow(p);
 				if (launch > 0 && (contact < 0 || launch < contact)) contact = launch;
-				bool newContact = contact >= 0 && (!state._bossContactInWindow
+				bool newContact = contact >= 0 && (contact <= Port.DecisionFacts.ImmediateTicks || !state._bossContactInWindow
 					|| Main.GameUpdateCount + (ulong)contact < state._nextDodgeCheck);
 				bool leftDanger = contact < 0 && state._bossContactInWindow;
 				state._bossContactInWindow = contact >= 0;
@@ -578,7 +585,7 @@ namespace TerraBlind
 				bool landed = state._recheckOnLanding && p.velocity.Y == 0f && p.releaseJump;
 				if (newReply || landed) state._recheckOnLanding = false;
 				bool chargeDue = launch > 0 && state._nextDodgeCheck > Main.GameUpdateCount + 3;
-				if (newReply || newContact || landed || leftDanger || chargeDue || Main.GameUpdateCount >= state._nextDodgeCheck)
+				if (newReply || newContact || landed || leftDanger || chargeDue || exiting || Main.GameUpdateCount >= state._nextDodgeCheck)
 				{
 					state._checkedDodgeSequence = _appliedSequence;
 					int delay = contact >= 0 ? Math.Min(responseTicks, contact / 2) : responseTicks;
@@ -587,7 +594,9 @@ namespace TerraBlind
 					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, delay);
 					bool resume = newReply || leftDanger || landed;
 					var liveAction = !resume && state._dodgeFallback is { } held ? held : action;
-					var fallback = ChooseDodge(p, liveAction, contact >= 0 ? lookahead : responseTicks, false);
+					int horizon = contact > Port.DecisionFacts.DodgeForecastTicks ? lookahead :
+						contact >= 0 || exiting ? Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks) : responseTicks;
+					var fallback = ChooseDodge(p, liveAction, horizon, false);
 					if (landed) DiagLog.Write($"[dodge] landing recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(fallback ?? liveAction)}");
 					if (resume || fallback.HasValue) state._dodgeFallback = fallback;
 					if (contact >= 0) DiagLog.Write($"[dodge] contact check #{_appliedSequence} in {contact} ticks action={ActionName(liveAction)} checked={ActionName(fallback ?? liveAction)}");
@@ -1022,10 +1031,10 @@ namespace TerraBlind
 				contactThreats);
 		}
 
-		static IEnumerable<(Port.DodgeOption Option, DodgeAction Action)> BossMoves(Player p, Port.CombatSnapshot snapshot)
+		static IEnumerable<(Port.DodgeOption Option, DodgeAction Action)> BossMoves(Player p, IReadOnlyList<Port.DodgeOption> options, bool canDash)
 		{
 			bool canGlide = Port.GameMovement.CanGlide(p);
-			foreach (var option in snapshot.AvailableActions)
+			foreach (var option in options)
 			{
 				if (_movement.Diving && p.velocity.Y > -Port.GameMovement.MountEntrySpeed &&
 					option.Intent.VerticalSize == Port.Magnitude.Large && Vec((Dir)option.Intent.Direction).Y < 0)
@@ -1034,7 +1043,7 @@ namespace TerraBlind
 				yield return (option, action);
 				if (canGlide && action.Vertical == Size.None && action.Horizontal is Size.None or Size.Small)
 					yield return (option, action with { Glide = true });
-				if (snapshot.CanDash && BossDash.Ready(p) && option.Intent.HorizontalSize == Port.Magnitude.Small
+				if (canDash && BossDash.Ready(p) && option.Intent.HorizontalSize == Port.Magnitude.Small
 					&& option.Intent.VerticalSize is Port.Magnitude.None or Port.Magnitude.Small)
 					yield return (option with { Intent = option.Intent with { Dash = true } }, action with { Dash = true });
 			}
@@ -1053,7 +1062,7 @@ namespace TerraBlind
 			int hit = target == null || target.dontTakeDamage || weapon.damage <= 0 ? 0 :
 				CombatLoadout.EstimateDamage(p, weapon, target).PerHit;
 			if (_snapshot != null)
-				foreach (var (option, action) in BossMoves(p, _snapshot))
+				foreach (var (option, action) in BossMoves(p, _snapshot.AvailableActions, _snapshot.CanDash))
 				{
 					string name = ActionName(action);
 					var forecast = ForecastDodge(p, action, trajectory.Length, null, trajectory, followLanding: true);
@@ -1148,7 +1157,14 @@ namespace TerraBlind
 			{
 				foreach (var boss in snapshot.Bosses) if (boss.Damage > 0) threats.Add(boss);
 				foreach (var part in snapshot.Parts) if (part.Damage > 0) threats.Add(part);
-				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
+				foreach (var npc in Main.ActiveNPCs)
+				{
+					if (npc.friendly || npc.damage <= 0 || npc.boss || snapshot.Parts.Any(part => part.Id == npc.whoAmI)) continue;
+					var offset = npc.Center - player.Center;
+					if (offset.LengthSquared() > 12 * 16 * 12 * 16 && Port.DecisionFacts.FramesUntilContact(
+						offset, npc.velocity - player.velocity, (npc.Size + player.Size) * .5f, horizon) < 0) continue;
+					threats.Add(new(npc.whoAmI, npc.FullName, npc.Center, npc.velocity, npc.Size, npc.damage));
+				}
 			}
 			return threats;
 		}
@@ -1189,7 +1205,7 @@ namespace TerraBlind
 			if (waiting && !adjusting)
 			{
 				if (!outside && exposure.Ticks == 0 && (action.Glide || Vec(action.Direction).X != 0) && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
-					&& BossMoves(player, snapshot).Any(move => move.Action == action)) return action;
+					&& BossMoves(player, snapshot.AvailableActions, snapshot.CanDash).Any(move => move.Action == action)) return action;
 				if (action != DodgeAction.Idle)
 				{
 					action = DodgeAction.Idle;
@@ -1212,11 +1228,13 @@ namespace TerraBlind
 			var bestExposure = exposure;
 			int bestChange = 0;
 			DodgeAction? fallback = null;
-			foreach (var (_, alternative) in BossMoves(player, snapshot))
+			foreach (var (_, alternative) in BossMoves(player, snapshot.AvailableActions, snapshot.CanDash))
 			{
 				var (ax, ay) = Vec(alternative.Direction);
 				int change = Math.Abs(ax - x) + Math.Abs(ay - y);
 				if (alternative == action) continue;
+				if (selected.ContactTick > Port.DecisionFacts.DodgeForecastTicks &&
+					(alternative.Dash || alternative.Vertical == Size.Large)) continue;
 				var forecast = SimulateDodge(player, alternative, horizon, threats, path, true, out float gap);
 				if (!forecast.Known || forecast.Entry != null) continue;
 				int contactTick = forecast.ContactTick ?? horizon + 1;
@@ -1239,6 +1257,11 @@ namespace TerraBlind
 					bestContactTick > horizon && candidate.Ticks == 0)
 				{
 					if (positionError >= bestPositionError - 1f) continue;
+				}
+				else if (!bestEntersLiquid && contactTick <= horizon && bestContactTick <= horizon &&
+					Port.DecisionFacts.ContactBand(contactTick) != Port.DecisionFacts.ContactBand(bestContactTick))
+				{
+					if (contactTick < bestContactTick) continue;
 				}
 				else if (!bestEntersLiquid && Port.ProjectileMotion.Beams.Count > 0 &&
 					contactTick <= horizon && bestContactTick <= horizon && contactTick != bestContactTick)
@@ -1342,6 +1365,36 @@ namespace TerraBlind
 				return (int)(Player.jumpHeight * duration) + 1;
 			}
 			return 0;
+		}
+
+		internal static (string Report, bool Trapped) CheckExit(Player player, Vector2 landing,
+			int arrival, int exposed, List<Port.ExitThreat> threats)
+		{
+			int horizon = Port.DecisionFacts.DodgeForecastTicks - arrival;
+			if (horizon <= 0 || player.mount.Active || player.grapCount != 0 || BotState.Skills.Travel.Ticks > 0)
+				return (" Exit movement unknown.", false);
+			var preview = (Player)CopyForFlight(player);
+			preview.Center = landing;
+			preview.velocity = Vector2.Zero;
+			preview.jump = preview.dashTime = 0;
+			preview.releaseJump = Collision.SolidCollision(preview.position + Vector2.UnitY, preview.width, preview.height);
+			var box = preview.Hitbox;
+			var world = new Port.BoundaryDistances(box.Left, Main.maxTilesX * 16f - box.Right,
+				box.Top, Main.maxTilesY * 16f - box.Bottom);
+			var options = Port.GameMovement.AvailableActions(preview, Port.GameSensor.ScanSolids(box), world, false, false);
+			var path = new Vector2[horizon];
+			int latest = -1;
+			foreach (var (_, move) in BossMoves(preview, options, BossDash.Ready(preview)))
+			{
+				var result = ForecastDodge(preview, move, horizon, null, path);
+				if (!result.Known || result.Entry.HasValue) continue;
+				int? hit = Port.DecisionFacts.ExitContact(landing, preview.Size, arrival, exposed,
+					path, threats, Port.ProjectileMotion.Beams);
+				if (hit == null) return ($" Exit route: {ActionName(move)} through +{arrival + horizon}t.", false);
+				latest = Math.Max(latest, hit.Value);
+			}
+			if (latest < 0) return (" No verified exit movement.", false);
+			return ($" All simulated exits hit by +{latest}t.", latest - exposed <= Port.DecisionFacts.ImmediateTicks);
 		}
 
 		static (bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick) ForecastDodge(

@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Port = TerraBlind.JevariaCombat;
 using Move = TerraBlind.ScriptLibrary.WeaponMove;
 
 namespace TerraBlind;
@@ -217,7 +218,7 @@ internal sealed class BossSkills
     static bool ViolatesConfinement(Player p, Choice c) =>
         AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && Project(p, c).Restricted;
 
-    static (string Report, bool Unsafe) ExitRisk(Player p, Move move, Vector2 delta)
+    static (string Report, bool Unsafe) ExitRisk(Player p, Move move, Vector2 delta, bool bossFight)
     {
         int arrival = AimedTravel(move).Ticks;
         if (arrival <= 0 || arrival > JevariaCombat.DecisionFacts.DodgeForecastTicks)
@@ -234,18 +235,21 @@ internal sealed class BossSkills
                 return ($" Exit +{arrival}t. Immunity end unobserved.", false);
             exposed = end;
         }
-        int horizon = Math.Min(3, JevariaCombat.DecisionFacts.DodgeForecastTicks - exposed);
+        int horizon = bossFight ? Port.DecisionFacts.AdvisoryTicks - exposed :
+            Math.Min(3, Port.DecisionFacts.DodgeForecastTicks - exposed);
         if (horizon < 0) return ($" Exit +{arrival}t. Protection may outlast forecast.", false);
 
         var landing = p.Center + delta;
+        var threats = bossFight ? new List<Port.ExitThreat>() : null;
         int first = horizon + 1;
         string threat = null;
         void Check(Entity entity, Vector2 velocity, int remaining)
         {
             if (remaining < 0) return;
             var center = entity is NPC enemy ? Dodge.EstimatedCenter(enemy, exposed) : entity.Center + velocity * exposed;
-            int eta = JevariaCombat.DecisionFacts.FramesUntilContact(center - landing,
-                velocity, (p.Size + entity.Size) * .5f, Math.Min(remaining, horizon));
+            var projected = new Port.ExitThreat(center, velocity, (p.Size + entity.Size) * .5f, remaining);
+            threats?.Add(projected);
+            int eta = projected.Contact(landing, horizon);
             if (eta < 0 || eta >= first) return;
             first = eta;
             threat = entity is NPC npc ? $"NPC {npc.whoAmI} {npc.FullName}" : $"projectile {entity.whoAmI} {((Projectile)entity).Name}";
@@ -255,14 +259,32 @@ internal sealed class BossSkills
         foreach (var shot in Main.ActiveProjectiles)
         {
             if (!shot.hostile || shot.damage <= 0) continue;
+            if (bossFight && Port.ProjectileMotion.IsBeam(shot)) continue;
             int updates = shot.extraUpdates + 1;
-            Check(shot, shot.velocity * updates, (shot.timeLeft - 1) / updates - exposed);
+            Check(shot, bossFight ? Port.ProjectileMotion.Velocity(shot) : shot.velocity * updates,
+                (shot.timeLeft - 1) / updates - exposed);
         }
+        if (bossFight)
+        foreach (var beam in Port.ProjectileMotion.Beams)
+        for (int t = 0; t < first; t++)
+            if (beam.Gap(landing, p.Size, exposed + t) <= 0)
+            {
+                first = t;
+                threat = "beam";
+            }
         string timing = $" Estimated exit +{arrival}t, exposed +{exposed}t.";
-        if (threat == null) return (timing + $" No predicted exit contact through +{exposed + horizon}t.", false);
+        if (threat == null) return (timing + $" No predicted contact at stationary exit through +{exposed + horizon}t.", false);
+        timing += $" Stationary exit contact +{exposed + first}t with {threat}.";
+        if (bossFight && exposed + first > Port.DecisionFacts.DodgeForecastTicks)
+            return (timing + " Long-range estimate only.", false);
         bool blocked = first <= 1 && exposed <= arrival + 3;
-        return (timing + $" Predicted exit contact +{exposed + first}t with {threat}." +
-            (blocked ? " Will skip if still dangerous at press." : ""), blocked);
+        if (bossFight && !blocked)
+        {
+            var escape = Dodge.CheckExit(p, landing, arrival, exposed, threats);
+            timing += escape.Report;
+            blocked = escape.Trapped;
+        }
+        return (timing + (blocked ? " Will skip if still dangerous at press." : ""), blocked);
     }
 
     internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts,
@@ -367,7 +389,7 @@ internal sealed class BossSkills
                         info += $" PvP target={opponent.name}. NPC hits do not prove PvP effects.";
                 }
                 else info += " " + m.Effect;
-                if (m.Travel) info += ExitRisk(p, m, delta).Report;
+                if (m.Travel) info += ExitRisk(p, m, delta, !daily && opponent == null && boss != null).Report;
                 if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={c.Mirror} track={c.Through.HasValue} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
                 choices[id] = c;
                 if (secondary) pvpSecondary["techniques"].AsArray().Add(id);
@@ -472,7 +494,7 @@ internal sealed class BossSkills
             }
             if (queued.Move.Travel && Shift(queued) != Vector2.Zero)
             {
-                var risk = ExitRisk(p, queued.Move, Project(p, queued).Delta);
+                var risk = ExitRisk(p, queued.Move, Project(p, queued).Delta, !queued.Pvp && !queued.Daily && queued.Target >= 0);
                 DiagLog.Write($"[boss_skill] exit actor={p.whoAmI} tick={now} move={queued.Move.Program} cancelled={risk.Unsafe}{risk.Report}");
                 if (risk.Unsafe)
                 {

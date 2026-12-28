@@ -489,6 +489,7 @@ static class PvpTests
 
     static void CheckCombatContactForecast()
     {
+        CheckDashExit();
         var zero = Microsoft.Xna.Framework.Vector2.Zero;
         var orders = new BattleOrders();
         int late = orders.Next();
@@ -636,6 +637,37 @@ static class PvpTests
         Check(fallingDescription.Contains("2.3 cells down") && fallingDescription.Contains("Nearby Bee contact in 21 ticks"),
             "an up input with downward simulated motion must report the actual vertical path and contact");
         Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");
+    }
+
+    static void CheckDashExit()
+    {
+        // Solo tick 1406: measured exit and hit timing, synthetic incoming trajectory.
+        const int arrival = 11, exposed = 12;
+        var landing = new Microsoft.Xna.Framework.Vector2(1266.7f, 1892.17f);
+        var size = new Microsoft.Xna.Framework.Vector2(20, 42);
+        var bubble = new ExitThreat(landing + new Microsoft.Xna.Framework.Vector2(-99, 0),
+            new(8, 0), new(20, 31), 48);
+        var path = Enumerable.Repeat(landing, DecisionFacts.DodgeForecastTicks - arrival).ToArray();
+        Check(bubble.Contact(landing, 3) == -1 && bubble.Contact(landing, 48) == 10 &&
+            DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble], []) == 22,
+            "a stationary exit is hit at +22 after immunity runs out, beyond the old three-tick check");
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble with { Remaining = 9 }], []) == null,
+            "expired shots must not close off an exit");
+        for (int i = 0; i < path.Length; i++) path[i].Y -= 4 * (i + 1);
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble], []) == null,
+            "a reachable rise can clear the same incoming shot");
+        var second = bubble with { AtExposure = bubble.AtExposure - new Microsoft.Xna.Framework.Vector2(0, 50) };
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [bubble, second], []) == 22,
+            "the escape must account for a second threat away from the landing point");
+        var beam = new BeamSweep(landing + new Microsoft.Xna.Framework.Vector2(-100, 100),
+            new(0, -6), new(1, 0), 0, 200, 1);
+        Array.Fill(path, landing);
+        Check(DecisionFacts.ExitContact(landing, size, arrival, exposed, path, [], [beam]) == 13,
+            "beam motion is relative to the input tick, not the landing tick");
+        Check(DecisionFacts.ContactBand(12) < DecisionFacts.ContactBand(13) &&
+            DecisionFacts.ContactBand(36) < DecisionFacts.ContactBand(37) &&
+            DecisionFacts.ContactBand(60) < DecisionFacts.ContactBand(61), "risk windows must be ordered");
+        Console.WriteLine("DASH_EXIT_PASS arrival=11 exposed=12 stationary_hit=22 rise=clear second_hit=22 beam=13");
     }
 
     static bool JevariaCombatExtraJump() => TerraBlind.JevariaCombat.GameMovement.ExtraJumpObserved;

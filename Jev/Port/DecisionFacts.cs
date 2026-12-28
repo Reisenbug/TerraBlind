@@ -211,9 +211,52 @@ internal readonly record struct SafeCircle(Vector2 Center, float Radius, ulong T
     }
 }
 
+internal readonly record struct ExitThreat(Vector2 AtExposure, Vector2 Velocity, Vector2 HalfSize, int Remaining)
+{
+    internal int Contact(Vector2 landing, int horizon, ReadOnlySpan<Vector2> path = default)
+    {
+        int end = Math.Min(Remaining, horizon);
+        if (end < 0) return -1;
+        var offset = AtExposure - landing;
+        if (path.IsEmpty) return DecisionFacts.FramesUntilContact(offset, Velocity, HalfSize, end);
+        if (DecisionFacts.FramesUntilContact(offset, Velocity, HalfSize, 0) == 0) return 0;
+        for (int i = 0; i < Math.Min(end, path.Length); i++)
+        {
+            var next = AtExposure + Velocity * (i + 1) - path[i];
+            if (DecisionFacts.FramesUntilContact(offset, next - offset, HalfSize, 1) >= 0) return i + 1;
+            offset = next;
+        }
+        return -1;
+    }
+}
+
 public static class DecisionFacts
 {
+    internal const int ImmediateTicks = 12;
     internal const int DodgeForecastTicks = 36;
+    internal const int AdvisoryTicks = 60;
+
+    internal static int ContactBand(int tick) => tick <= ImmediateTicks ? 0 :
+        tick <= DodgeForecastTicks ? 1 : tick <= AdvisoryTicks ? 2 : 3;
+
+    internal static int? ExitContact(Vector2 landing, Vector2 size, int arrival, int exposed,
+        ReadOnlySpan<Vector2> path, List<ExitThreat> threats, List<BeamSweep> beams)
+    {
+        int skip = exposed - arrival;
+        Vector2 start = skip == 0 ? landing : path[skip - 1];
+        var remaining = path[skip..];
+        int first = remaining.Length + 1;
+        foreach (var threat in threats)
+        {
+            int eta = threat.Contact(start, first - 1, remaining);
+            if (eta >= 0) first = eta;
+        }
+        foreach (var beam in beams)
+        for (int t = 0; t < first; t++)
+            if (beam.Gap(t == 0 ? start : remaining[t - 1], size, exposed + t) <= 0)
+                first = t;
+        return first > remaining.Length ? null : exposed + first;
+    }
 
     public static string State(CombatSnapshot snapshot, string bossNotes) => State(snapshot, bossNotes, null);
 
