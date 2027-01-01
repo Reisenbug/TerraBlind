@@ -429,6 +429,7 @@ namespace TerraBlind
             float f0 = Heuristic(ctx, start, goalCx, goalFeetY, ph);
             float fCut = fCutoffMul > 0f && f0 < float.MaxValue / 4f ? f0 * fCutoffMul : float.MaxValue;
             bool gaveUp = false;
+            int tracedCuts = 0;
             var closedCoarse = new Dictionary<CellKey, float>();
             while (open.Count > 0 && expansions < maxExp)
             {
@@ -505,6 +506,8 @@ namespace TerraBlind
                     var retained = ReferenceEquals(frames, ctx.SegmentBuffer)
                         ? new List<PhysicsSimulator.ControlInput>(frames) : frames;
                     came[next] = (cur, retained, ng, pillar, digTiles);
+                    if (next.HorizontalDig.HasValue && tracedCuts++ < 6)
+                        DiagLog.Write($"[ss-cut-cost] from=({fromCell.Cx},{fromCell.Cy}) to=({ck.Cx},{ck.Cy}) cost={cost} g={ng} expanded={expansions} exit={escapeCostLimit} reached={ReachesEscapeExit(next)}");
                     if (ReachesEscapeExit(next))
                     {
                         found = true;
@@ -567,6 +570,7 @@ namespace TerraBlind
 
             void LogEscapeExpansion(string outcome)
             {
+                DiagLog.Write($"[ss-cut-search] accepted={tracedCuts} pick={hasPickaxe} found={found} best={exitCost} open={open.Count}");
                 double msPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 DiagLog.Write($"[ss-escape-cost] outcome={outcome} grounded={expansions - suspendedExpansions} grounded_ms={groundedTicks * msPerTick:0.#} suspended={suspendedExpansions} suspended_ms={suspendedTicks * msPerTick:0.#} edges={escapeEdges} queued={open.Count} elapsed_ms={sw.Elapsed.TotalMilliseconds:0.#}");
             }
