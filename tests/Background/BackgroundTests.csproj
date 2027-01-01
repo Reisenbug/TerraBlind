@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Infra/BackgroundAutomation.cs" />
+    <Compile Include="../../Agent/ControlPolicy.cs" />
     <Compile Include="../../Flow/PvpActionRules.cs" />
     <Compile Include="../../Flow/PvpDirective.cs" />
     <Compile Include="Program.cs.txt" />
