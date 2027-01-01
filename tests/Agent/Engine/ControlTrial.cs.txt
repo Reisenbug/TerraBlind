@@ -488,11 +488,6 @@ public sealed class ControlTrial : ModSystem
         {
             var p = Main.LocalPlayer;
             Console.WriteLine($"CONTROL_SAMPLE frame={frames} pos={p.position} hp={p.statLife} dead={p.dead} nav={RecedingNav.Active} act={ActExecutor.IsActive} use={p.controlUseItem}");
-            if (sandX > 0 && RecedingNav.Active && MazeWand.PeekFieldOrNull(sandX + 8, floor - 1) is { } field)
-            {
-                string row = string.Join(',', Enumerable.Range(sandX - 1, 7).Select(x => field.GetValueOrDefault((x, floor - 1), -1)));
-                Console.WriteLine($"CONTROL_CUT frame={frames} preserve={StateSpacePlanner.PreserveTerrain} pick={p.inventory[0].pick} H={row} size={field.Count}");
-            }
         }
         if (trial?.IsCompleted == true)
         {
@@ -1441,7 +1436,7 @@ public sealed class ControlTrial : ModSystem
             p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
             p.inventory[1].SetDefaults(ItemID.Starfury);
             p.inventory[2].SetDefaults(ItemID.DirtBlock); p.inventory[2].stack = 999;
-            p.inventory[3].SetDefaults(ItemID.Wood); p.inventory[3].stack = 10;
+            p.inventory[3].SetDefaults(ItemID.Wood); p.inventory[3].stack = 50;
             p.selectedItem = 0;
             int x = (int)p.Center.X / 16;
             floor = (int)p.Bottom.Y / 16 + 3; sandX = x + 4;
@@ -1452,11 +1447,10 @@ public sealed class ControlTrial : ModSystem
                 Main.tile[tx, floor].ResetToType(TileID.Stone);
             }
             for (int tx = sandX; tx <= sandX + 3; tx++)
-                for (int ty = floor - 7; ty < floor; ty++)
-                    Main.tile[tx, ty].ResetToType(ty == floor - 4 ? TileID.Stone : TileID.Sand);
+                for (int ty = floor - 7; ty < floor; ty++) Main.tile[tx, ty].ResetToType(TileID.Sand);
             p.position = new Vector2(x * 16, floor * 16 - p.height); p.velocity = Vector2.Zero;
             p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
-            Console.WriteLine($"CONTROL_FIXTURE sand=({sandX},{floor - 7})..({sandX + 3},{floor - 1}) lintel={floor - 4} player={p.position}");
+            Console.WriteLine($"CONTROL_FIXTURE sand=({sandX},{floor - 7})..({sandX + 3},{floor - 1}) player={p.position}");
             Console.WriteLine($"CONTROL_MATERIALS platform_slot={NavCoordinator.FindPlatformSlot(p)} wood={p.inventory[3].stack} dirt={p.inventory[2].stack}");
             return true;
         });
