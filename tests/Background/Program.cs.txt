@@ -70,7 +70,7 @@ class Program
         }
         finally { mining.Unload(); }
         if (mining.Installed) throw new Exception("Mining input hook leaked after unload");
-        Console.WriteLine("BACKGROUND_CHECKS_COMPLETE checks=13 real_engine_hook=true gameplay_loop=false");
+        Console.WriteLine("BACKGROUND_CHECKS_COMPLETE checks=16 real_engine_hook=true gameplay_loop=false");
     }
 }
 
