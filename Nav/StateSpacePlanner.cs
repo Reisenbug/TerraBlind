@@ -3869,7 +3869,8 @@ namespace TerraBlind
         public static SSResult StepAlongField(int goalWx, int goalWy)
             => Main.LocalPlayer?.active == true ? StepAlongField(goalWx, goalWy, MazeWand.GetField(goalWx, goalWy)) : null;
 
-        internal static SSResult PlanSpan(Player p, int gx, Dictionary<(int,int),int> field, WingTravel flight)
+        internal static SSResult PlanSpan(Player p, int gx, Dictionary<(int,int),int> field, WingTravel flight,
+            bool unsafeJump)
         {
             bool rapidDrain=flight.RapidDrain;
             if (PreserveTerrain || p.velocity.Y!=0 || p.wet || p.mount.Active || p.wingsLogic>0 && !rapidDrain
@@ -3881,7 +3882,8 @@ namespace TerraBlind
             for (int n=1;n<=4;n++)
             for (int d=2;d<=(rapidDrain ? 16 : 6);d++)
                 if (LavaSafety.IsLava(from.cx+dir*n,from.cy+d)) hot=true;
-            if ((!hot && !flight.NeedsRunway(p)) || !VanillaContactRegion.Supported(p.position,p.width,p.height)) return null;
+            bool runway = hot || flight.NeedsRunway(p);
+            if ((!runway && !unsafeJump) || !VanillaContactRegion.Supported(p.position,p.width,p.height)) return null;
             int slot=NavCoordinator.PlatformInventorySlot(p);
             if (slot<0) return null;
             var cur=new SSNode { Px=p.position.X,Py=p.position.Y,Vx=p.velocity.X,Grounded=true };
@@ -3899,6 +3901,7 @@ namespace TerraBlind
                 cost=h;
                 best=new SSResult { Found=true,GoalWx=to.cx,GoalWy=to.cy,StartPx=p.position.X,StartPy=p.position.Y,
                     CostFrames=(int)edge.cost,Steps=new(){step} };
+                if (!runway) break;
             }
             return best;
         }
@@ -5274,8 +5277,8 @@ namespace TerraBlind
                 if (t<3 || previous>=row*16) continue;
                 int x=(int)(foot.X/16);
                 if (!CanPlaceRealUncached(x,row) || !Reach.CanPlace(p,x,row)
-                    || carry!=0 && traps!=null && (!NavigationHazards.EditSafe(traps,x,row)
-                        || !NavigationHazards.CoastSafe(traps,at,vx,p.width,p.height))
+                    || traps!=null && (!NavigationHazards.EditSafe(traps,x,row)
+                        || carry!=0 && !NavigationHazards.CoastSafe(traps,at,vx,p.width,p.height))
                     || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement,x,row)
                     || FallSafety.LandingDamage(p,new Vector2(at.X,row*16-p.height),p.fallStart)>0) continue;
                 if (!EmitPlace(p,x,row)) return false;
