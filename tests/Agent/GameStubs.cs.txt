@@ -954,6 +954,9 @@ namespace TerraBlind
 
     public static class RecedingNav
     {
+        internal static bool SwingBlocked;
+        internal static bool AcceptedFooting(Terraria.Player player, Terraria.Collision.HurtTile hit) => false;
+        internal static bool DefenseSwingSafe(Terraria.Player player, Terraria.Item weapon) => !SwingBlocked;
         public enum Mode { Reach, Snap, Stand, Mine }
         internal static Func<Terraria.Player, int, int, bool> StandMatchTest =
             (_, x, y) => x == ActExecutor.TestOriginCx && y == ActExecutor.TestOriginCy;

@@ -83,7 +83,7 @@ public static class VanillaContactRegion
                 || tile.TileType is TileID.Spikes or TileID.WoodenSpikes or TileID.Hellstone or TileID.Meteorite);
     }
 
-    public static bool SafeBody(Vector2 position, int width, int height)
+    public static bool SafeBody(Vector2 position, int width, int height, Func<int, int, bool> acceptedFloor = null)
     {
         int left = (int)Math.Floor(position.X / 16), right = (int)Math.Floor((position.X + width - .01f) / 16);
         int top = (int)Math.Floor(position.Y / 16), bottom = (int)Math.Floor((position.Y + height) / 16);
@@ -91,7 +91,7 @@ public static class VanillaContactRegion
         for (int x = left; x <= right; x++)
         for (int y = top; y <= bottom; y++)
         {
-            if (Hazard(x, y)) return false;
+            if (Hazard(x, y) && (y != bottom || acceptedFloor?.Invoke(x, y) != true || LavaSafety.IsLava(x, y))) return false;
             var tile = Main.tile[x, y];
             if (!tile.HasTile || tile.IsActuated || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType]) continue;
             float x1 = Math.Max(position.X, x * 16), x2 = Math.Min(position.X + width, x * 16 + 16);
@@ -111,9 +111,9 @@ public static class VanillaContactRegion
         return true;
     }
 
-    public static bool Supported(Vector2 position, int width, int height)
+    public static bool Supported(Vector2 position, int width, int height, Func<int, int, bool> acceptedFloor = null)
     {
-        if (!SafeBody(position, width, height)) return false;
+        if (!SafeBody(position, width, height, acceptedFloor)) return false;
         int y = (int)Math.Floor((position.Y + height) / 16);
         for (int x = (int)Math.Floor(position.X / 16); x <= (int)Math.Floor((position.X + width - .01f) / 16); x++)
             if (Main.tile[x, y].HasTile && !Main.tile[x, y].IsActuated && Main.tile[x, y].Slope != 0) return false;
@@ -122,12 +122,12 @@ public static class VanillaContactRegion
         finally { Collision.up = up; Collision.down = down; }
     }
 
-    public static bool ConnectedSupport(Vector2 from, Vector2 to, int width, int height)
+    public static bool ConnectedSupport(Vector2 from, Vector2 to, int width, int height, Func<int, int, bool> acceptedFloor = null)
     {
         if (Math.Abs(from.Y - to.Y) > .01f || Math.Abs(from.X - to.X) > 256) return false;
         int steps = Math.Max(1, (int)Math.Ceiling(Math.Abs(from.X - to.X) / 2));
         for (int i = 0; i <= steps; i++)
-            if (!Supported(Vector2.Lerp(from, to, i / (float)steps), width, height)) return false;
+            if (!Supported(Vector2.Lerp(from, to, i / (float)steps), width, height, acceptedFloor)) return false;
         return true;
     }
 

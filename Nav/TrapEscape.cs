@@ -108,7 +108,11 @@ namespace TerraBlind
 
         // 主线程每帧调:后台搜完了就在这儿派发。派发必须在主线程。DispatchPlan 会动执行器
         public static bool Poll()
+            => Poll(out _);
+
+        internal static bool Poll(out bool moved)
         {
+            moved=false;
             if (_search == null || !_search.IsCompleted) return false;
             var search = _search;
             var p = Main.LocalPlayer;
@@ -130,9 +134,10 @@ namespace TerraBlind
             if (search.IsCanceled) return false;
             var res = search.GetAwaiter().GetResult();
             if (res.Found && (!AtSearchStart(p, res.StartPx, res.StartPy)
-                || System.MathF.Abs(p.velocity.X - _startVx) > .01f || p.velocity.Y != 0f))
+                || System.MathF.Abs(p.velocity.X - _startVx) > SettleAt.VxDead || p.velocity.Y != 0f))
             {
                 DiagLog.Write($"[escape] discard moved start d=({p.position.X - res.StartPx:0.##},{p.position.Y - res.StartPy:0.##}) vx={_startVx:0.##}->{p.velocity.X:0.##} vy={p.velocity.Y:0.##} steps={res.Steps.Count}");
+                moved=true;
                 return false;
             }
             // 【只认 Found】。partial 的落点常常就是起点本身(死胡同里 A* 哪都去不了),
@@ -187,8 +192,6 @@ namespace TerraBlind
             if (_fails >= MaxFails) return false;
 
             // PickTarget 里已经打了具体原因(可达区多大、区内最低 H 多少),这儿不再重复
-            bool nearbyGoal = hazardDetour && System.Math.Max(System.Math.Abs(goalWx - curCx), System.Math.Abs(goalWy - curCy)) <= 24
-                && field.ContainsKey((goalWx, goalWy));
             var p = Main.LocalPlayer;
             bool breathableRoute = RecedingNav.BreathableRoute;
             bool searchForExit = !hazardDetour && curH != int.MaxValue
@@ -196,8 +199,16 @@ namespace TerraBlind
             int baseline = preferLocalExit && searchForExit ? StateSpacePlanner.BestRecentCost(field, curH) : curH;
             int? exitLimit = searchForExit ? System.Math.Max(0, baseline - minDrop) : null;
             var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
-            (int x, int y)? t = landingGoal != null || searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
-                ? PickHazardExit(field, curCx, curCy)
+            bool detour = hazardDetour && landingGoal == null;
+            if (detour)
+            {
+                var traps = RecedingNav.HazardSnapshot;
+                if (traps is not { Length: > 0 }) return false;
+                int best = StateSpacePlanner.BestRecentCost(field, curH);
+                landingGoal = pos => field.TryGetValue(StateSpacePlanner.RawCell(pos.X, pos.Y), out int h)
+                    && h < best && NavigationHazards.BodySafe(traps, pos, pos, p.width, p.height, requireClear: true);
+            }
+            (int x, int y)? t = landingGoal != null || searchForExit ? (goalWx, goalWy)
                 : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
             if (t == null) return false;
             var target = t.Value;
@@ -216,41 +227,17 @@ namespace TerraBlind
             {
                 using var linked = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellation, worldToken);
                 try { return StateSpacePlanner.PlanWithCancellation(linked.Token, tx, ty, start,
-                    fieldGoalWx: hazardDetour && landingGoal == null ? goalWx : -1,
-                    fieldGoalWy: hazardDetour && landingGoal == null ? goalWy : -1,
                     maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
-                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties,
+                    escapeField: searchForExit || detour ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties,
                     landingGoal: landingGoal, breathableRoute: breathableRoute && !hazardDetour); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             });
-            DiagLog.Write(landingGoal != null ? $"[nav-hazard] search_disarm_stand from=({curCx},{curCy}) plate=({tx},{ty})" : searchForExit
+            DiagLog.Write(detour ? $"[nav-hazard] search_safe_landing from=({curCx},{curCy}) H<{curH}"
+                : landingGoal != null ? $"[nav-hazard] search_disarm_stand from=({curCx},{curCy}) plate=({tx},{ty})" : searchForExit
                 ? $"[escape] A* searching from ({curCx},{curCy}) for a reachable landing H<={exitLimit}"
                 : $"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
             return false;   // 这一帧没有路可派;调用方走 Commitment 兜底
-        }
-
-        static (int, int)? PickHazardExit(Dictionary<(int, int), int> field, int cx, int cy)
-        {
-            var p = Main.LocalPlayer;
-            var traps = RecedingNav.HazardSnapshot;
-            if (traps is not { Length: > 0 }) return null;
-            var obstacle = System.Linq.Enumerable.MinBy(traps,
-                tile => System.Math.Abs(cx - tile.X) + System.Math.Abs(cy - tile.Y));
-            int direction = cx <= obstacle.X ? 1 : -1;
-            (int, int)? best = null;
-            int bestH = int.MaxValue;
-            const int radius = 12;
-            for (int x = cx - radius; x <= cx + radius; x++)
-            for (int y = cy - radius; y <= cy + radius; y++)
-            {
-                if ((x - obstacle.X) * direction < 2 || !field.TryGetValue((x, y), out int h) || h >= bestH) continue;
-                var pos = new Microsoft.Xna.Framework.Vector2(x * 16 + 8 - p.width / 2f, (y + 1) * 16 - p.height);
-                if (!NavigationHazards.BodySafe(traps, pos, pos, p.width, p.height, requireClear: true)
-                    || !VanillaContactRegion.Supported(pos, p.width, p.height)) continue;
-                best = (x, y); bestH = h;
-            }
-            return best;
         }
 
         // 目标不能用 H 挑。H 正是骗人的那个东西。死胡同里 H 一路降到底,岔路口在回头方向 H 更高,

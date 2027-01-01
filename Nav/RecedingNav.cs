@@ -16,6 +16,15 @@ namespace TerraBlind
         sealed class ActorState
         {
             public readonly WingTravel Flight = new();
+            public RollingMovement Rolling;
+            public ShaftTravel Shaft;
+            public uint HoverDeadline;
+            public uint SuspendedUntil;
+            public uint LastSuspended;
+            public uint DescentUntil;
+            public Point SuspendedAt;
+            public int MovedRetries;
+            public Point HoverSupport;
             public bool Active;
             public string LastStop;
             public bool AvoidPressurePlates;
@@ -28,6 +37,7 @@ namespace TerraBlind
             public bool retreating;
             public bool approachingPlate;
             public bool detourAfterMove;
+            public float coastSpeed;
             public bool searchingAroundHazard;
             public long hazardSearchStarted;
             public string _waitOn = "";
@@ -100,6 +110,16 @@ namespace TerraBlind
         internal static bool ExecutingSegmentInto(IReadOnlyDictionary<(int, int), int> field)
             => Active && StateSpacePlanner.IsActive && _lastTarget is { } landing && field.ContainsKey(landing);
         internal static NavigationHazards.Trap[] HazardSnapshot => hazards?.Known;
+        internal static bool AcceptedFooting(Player player, Collision.HurtTile hit)
+        {
+            if (!Active || _mode != Mode.Stand || hit.y != _goalWy + 1 || Math.Abs(hit.x - _goalWx) > 1
+                || hazards?.Accepted(hit.x, hit.y) != true) return false;
+            int damage = TerrainInspection.ContactDamage(player, hit.x, hit.y);
+            return damage > 0 && player.statLife > damage * 1.2f;
+        }
+        internal static bool DefenseSwingSafe(Player player, Item weapon)
+            => !Active || hazards == null || hazards.DefenseSwingSafe(player,
+                Terraria.ModLoader.CombinedHooks.TotalAnimationTime(weapon.useAnimation, player, weapon));
         internal static bool TracksHazard(int x, int y, int type)
         {
             if (!Active || hazards == null) return false;
@@ -108,7 +128,7 @@ namespace TerraBlind
             return false;
         }
 
-        internal static void TrackHazards(JsonArray accepted)
+        public static void TrackHazards(JsonArray accepted = null)
         {
             if (Active) hazards = new NavigationHazards(accepted);
         }
@@ -240,6 +260,7 @@ namespace TerraBlind
         // 网必须重叠身体才碍事,罐子是够得到就砸,所以用原版 gate 挖掘的 IsInTileInteractionRange。
         static void SmashPot(Player p)
         {
+            if (_mode == Mode.Stand) return;
             int cx = (int)((p.position.X + p.width / 2f) / 16f);
             int cy = (int)((p.position.Y + p.height / 2f) / 16f);
             const int scan = 8;
@@ -359,6 +380,7 @@ namespace TerraBlind
 
         static void RecoverNoProgress(Player player, (int, int) cell, string reason)
         {
+            if (AwaitSupport(player)) return;
             if (FallBackFromOpenSurface(reason)) return;
             if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.TryStartClimb(player, _goalWx, HazardSnapshot))
             {
@@ -430,9 +452,10 @@ namespace TerraBlind
             return true;
         }
 
+
         static void PollFailureRecovery()
         {
-            if (TrapEscape.Poll())
+            if (TrapEscape.Poll(out bool moved))
             {
                 _failureRecoveryPending = false;
                 if (StateSpacePlanner.ExecRunning && StateSpacePlanner.LastExecResult is { } plan)
@@ -446,6 +469,16 @@ namespace TerraBlind
             }
             if (TrapEscape.Busy && System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
             _failureRecoveryPending = false;
+            if (moved && BotState.MovedRetries<3)
+            {
+                BotState.MovedRetries++;
+                _failureRecoveryTried=false;
+                _haveLast=false;
+                _noProgressSteps=0;
+                StuckSentinel.Reset();
+                DiagLog.Write($"[escape-rebase] retry={BotState.MovedRetries} feet={Main.LocalPlayer.Bottom/16}");
+                return;
+            }
             LastStop = TrapEscape.Busy ? "local_escape_search_budget" : "repeated_action_failure";
             DiagLog.Write($"[recede] {LastStop} elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalMilliseconds:0}");
             Stop();
@@ -478,6 +511,13 @@ namespace TerraBlind
             ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
+            BotState.Rolling = new RollingMovement();
+            PhysicsSimulator.ResetLaunches(Main.LocalPlayer);
+            BotState.Shaft = new ShaftTravel();
+            BotState.HoverDeadline=0;
+            BotState.SuspendedUntil=0;
+            BotState.DescentUntil=0;
+            BotState.MovedRetries=0;
             BotState.Flight.Reset();
             NavigationGrapple.Reset();
             _startupWalkReported = _startupSegment = false;
@@ -620,6 +660,8 @@ namespace TerraBlind
 
         public static void Stop()
         {
+            BotState.Rolling?.Finish();
+            BotState.Rolling = null;
             BotState.Flight.Reset();
             BotState.RefreshLeader = null;
             if (Active && LastStop is ("repeated_action_failure" or "local_escape_search_budget" or "local_cycle_no_stable_start"
@@ -674,6 +716,7 @@ namespace TerraBlind
             if (disarming.HasValue && Main.LocalPlayer != null && Main.LocalPlayer.selectedItem == disarmSlot)
                 Main.LocalPlayer.selectedItem = disarmPreviousSlot;
             hazards = null; disarming = null; retreating = approachingPlate = detourAfterMove = searchingAroundHazard = false;
+            BotState.coastSpeed = 0;
         }
 
         static bool TickHazardRecovery(Player player)
@@ -688,6 +731,12 @@ namespace TerraBlind
                     && Reach.CanMine(player, plate.X, plate.Y, pick))
                 {
                     player.controlLeft = player.controlRight = player.controlJump = player.controlDown = false;
+                    if ((plate.X*16+8-player.Center.X)*player.velocity.X>0
+                        && Math.Abs(player.velocity.X)>player.runSlowdown+player.runAcceleration)
+                    {
+                        player.controlLeft=player.velocity.X>0;
+                        player.controlRight=player.velocity.X<0;
+                    }
                     player.selectedItem = disarmSlot;
                     player.delayUseItem = player.mouseInterface = false;
                     Main.SmartCursorWanted_Mouse = false;
@@ -696,6 +745,8 @@ namespace TerraBlind
                     return true;
                 }
                 if (player.selectedItem == disarmSlot) player.selectedItem = disarmPreviousSlot;
+                if (present && allowed && pick.pick>0 && !Reach.CanMine(player,plate.X,plate.Y,pick))
+                    hazards.LostDisarmReach(plate);
                 disarming = null;
                 DiagLog.Write($"[nav-hazard] disarm_end removed={!present} tile=({plate.X},{plate.Y})");
             }
@@ -716,7 +767,7 @@ namespace TerraBlind
                 }
             }
             if (!searchingAroundHazard) return false;
-            if (TrapEscape.Poll())
+            if (TrapEscape.Poll(out bool moved))
             {
                 searchingAroundHazard = false;
                 retreating = true;
@@ -732,6 +783,12 @@ namespace TerraBlind
             }
             searchingAroundHazard = false;
             if (hazards.Known.Length == 0) return false;
+            if (moved && BotState.MovedRetries<3)
+            {
+                BotState.MovedRetries++;
+                DiagLog.Write($"[hazard-rebase] retry={BotState.MovedRetries} feet={player.Bottom/16}");
+                if (TryHazardDetour(player,seekDisarm:approachingPlate)) return true;
+            }
             if (FallbackFromDisarmSearch(player)) return true;
             StopAtHazard("local_detour_not_found");
             return true;
@@ -745,15 +802,16 @@ namespace TerraBlind
             Stop();
         }
 
-        static bool StartDisarm(Player player)
+        static bool StartDisarm(Player player, NavigationHazards.Trap? required=null)
         {
-            if (!hazards.TryDisarm(player, out var plate, out disarmSlot)) return false;
+            if (!hazards.TryDisarm(player, out var plate, out int slot, required)) return false;
             if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, plate.X, plate.Y))
             {
                 StopAtHazard("pressure_plate_in_reach");
                 return true;
             }
             disarming = plate;
+            disarmSlot = slot;
             disarmPreviousSlot = player.selectedItem;
             disarmAt = Main.GameUpdateCount;
             DiagLog.Write($"[nav-hazard] disarm tile=({plate.X},{plate.Y}) goal=({_goalWx},{_goalWy})");
@@ -788,10 +846,26 @@ namespace TerraBlind
 
         static bool TryHazardDetour(Player player, bool seekDisarm = true)
         {
+            if (player.velocity.Y != 0)
+            {
+                player.controlLeft = player.controlRight = player.controlJump = player.controlUseItem = false;
+                return true;
+            }
             var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
             var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
-            if (field != null && player.velocity.Y == 0 && field.TryGetValue(cell, out int cost))
+            if (field != null && field.TryGetValue(cell, out int cost))
             {
+                float speed = Math.Abs(player.velocity.X);
+                bool slowing = BotState.coastSpeed == 0 || speed < BotState.coastSpeed;
+                BotState.coastSpeed = 0;
+                if (speed > 0 && slowing && (speed <= SettleAt.VxDead || NavigationHazards.CoastSafe(hazards.Nearby,
+                        player.position, player.velocity.X, player.width, player.height)))
+                {
+                    BotState.coastSpeed = speed;
+                    player.controlLeft = player.controlRight = false;
+                    retreating = detourAfterMove = true;
+                    return true;
+                }
                 if (seekDisarm && hazards.PlanDisarmApproach(player) is { } approach)
                 {
                     TrapEscape.TryPressurePlateApproach(field, cell.Item1, cell.Item2, cost, approach.Plate, approach.CanReach);
@@ -802,6 +876,10 @@ namespace TerraBlind
                         return true;
                     }
                 }
+                if (!StateSpacePlanner.PreserveTerrain
+                    && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
+                    && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, cell.Item1, cell.Item2))
+                    PlatformStock.TrySupplyMissing(player);
                 bool dispatched = TrapEscape.TryHazardDetour(field, cell.Item1, cell.Item2, cost, _goalWx, _goalWy);
                 searchingAroundHazard = TrapEscape.Busy;
                 if (searchingAroundHazard) hazardSearchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -875,12 +953,96 @@ namespace TerraBlind
             return false;
         }
 
+
+        static bool TryGoalDescent(Player p)
+        {
+            if (p.gravDir!=1 || p.wet || p.grapCount>0 || p.mount.Active
+                || p.velocity.Y<0 || p.controlUseItem || StateSpacePlanner.IsActive) return false;
+            var at=new Vector2(_goalWx*16+8-p.width/2f,(_goalWy+1)*16-p.height);
+            var delta=at-p.position;
+            if (delta.Y<=0 || delta.Y>16*16 || Math.Abs(delta.X)>64
+                || !VanillaContactRegion.Supported(at,p.width,p.height)
+                || FallSafety.LandingDamage(p,at,p.fallStart)>0) return false;
+            var corner=new Vector2(Math.Min(p.position.X,at.X),p.position.Y);
+            int width=p.width+(int)Math.Ceiling(Math.Abs(delta.X));
+            int height=p.height+(int)Math.Floor(delta.Y);
+            if (!VanillaContactRegion.SafeBody(corner,width,height)
+                || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,corner.X/16,corner.Y/16,width/16f,height/16f)
+                || HazardSnapshot!=null && !NavigationHazards.BodySafe(HazardSnapshot,corner,corner,width,height,true)) return false;
+            if (BotState.DescentUntil==0) BotState.DescentUntil=Main.GameUpdateCount+150;
+            if (Main.GameUpdateCount>BotState.DescentUntil) return false;
+            int dir=PhysicsSimulator.Params.FromPlayer(p).LandingSteer(delta.X,p.velocity.X,2);
+            p.controlLeft=dir<0;
+            p.controlRight=dir>0;
+            p.controlJump=false;
+            p.controlDown=Math.Abs(delta.X)<10 && delta.Y>Math.Max(2,p.velocity.Y+p.gravity+1);
+            if (Main.GameUpdateCount%30==0) DiagLog.Write($"[goal-descent] feet={p.Bottom/16} gap={delta} down={p.controlDown}");
+            return true;
+        }
+
+        static bool AwaitSupport(Player p)
+        {
+            if (_mode!=Mode.Stand || p.gravDir!=1 || p.wet || p.mount.Active
+                || p.grapCount>0 || p.wingsLogic>0 || p.velocity.Y!=0 || Math.Abs(p.velocity.X)>.5f
+                || !VanillaContactRegion.SafeBody(p.position+Vector2.UnitY,p.width,p.height)
+                || VanillaContactRegion.Supported(p.position,p.width,p.height)
+                || HazardSnapshot!=null && !NavigationHazards.SwingSafe(HazardSnapshot,p.position)) return false;
+            var at=p.Bottom.ToTileCoordinates();
+            bool resumed=Main.GameUpdateCount-BotState.LastSuspended>100;
+            BotState.LastSuspended=Main.GameUpdateCount;
+            if (BotState.SuspendedUntil==0 || BotState.SuspendedAt!=at || resumed)
+            {
+                BotState.SuspendedAt=at;
+                BotState.SuspendedUntil=Main.GameUpdateCount+100;
+                DiagLog.Write($"[await-support] feet={p.Bottom/16} velocity={p.velocity}");
+            }
+            if (BotState.SuspendedUntil<Main.GameUpdateCount) return false;
+            p.controlLeft=p.controlRight=p.controlJump=p.controlDown=false;
+            StateSpacePlanner.ExtendSupport(p,HazardSnapshot);
+            return true;
+        }
+
+        static bool SettleAbovePlatform(Player player)
+        {
+            if (player.velocity.Y!=0 || player.wet || player.mount.Active || player.grapCount>0
+                || player.gravDir!=1 || VanillaContactRegion.Supported(player.position,player.width,player.height)) return false;
+            var foot=player.Bottom.ToTileCoordinates();
+            int x=foot.X;
+            for (int y=foot.Y+1;y<=foot.Y+2;y++)
+            {
+                var tile=Main.tile[x,y];
+                if (!tile.HasUnactuatedTile || !Terraria.ID.TileID.Sets.Platforms[tile.TileType]) continue;
+                var at=new Vector2(x*16+8-player.width/2f,y*16-player.height);
+                if (!VanillaContactRegion.Supported(at,player.width,player.height)
+                    || HazardSnapshot!=null && !NavigationHazards.BodySafe(HazardSnapshot,player.position,at,player.width,player.height)) return false;
+                var target=new Point(x,y);
+                if (BotState.HoverDeadline==0 || BotState.HoverSupport!=target)
+                {
+                    BotState.HoverDeadline=Main.GameUpdateCount+95;
+                    BotState.HoverSupport=target;
+                    DiagLog.Write($"[hover] wait feet={player.Bottom/16} support={target}");
+                }
+                if (Main.GameUpdateCount>BotState.HoverDeadline) return false;
+                int dir=PhysicsSimulator.Params.FromPlayer(player).LandingSteer(at.X-player.position.X,player.velocity.X,3);
+                player.controlLeft=dir<0;
+                player.controlRight=dir>0;
+                player.controlJump=false;
+                player.controlDown=Main.GameUpdateCount+91==BotState.HoverDeadline
+                    && y*16-player.Bottom.Y>Math.Max(1,player.gravity*2)
+                    && Math.Abs(player.velocity.X)<.5f && Math.Abs(player.Center.X-x*16-8)<6;
+                if (player.controlDown) DiagLog.Write($"[hover-pulse] feet={player.Bottom/16} support={target}");
+                return true;
+            }
+            return false;
+        }
+
         static void TickInner()
         {
             if (!Active) return;
             LastDrivenTick = Main.GameUpdateCount;
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { Stop(); return; }
+            BotState.Flight.Observe(p);
             if (hazards == null && AvoidPressurePlates && TerrainInspection.NavigationHazard(pressureOnly: true) is { } plates)
             {
                 PressurePlateStop = plates;
@@ -911,9 +1073,15 @@ namespace TerraBlind
             if (hazards != null)
             {
                 hazards.Observe(p);
-                if (hazards.Nearby.Length > 0 && !StateSpacePlanner.RemainingMotionSafe(p, hazards.Nearby))
+                if (hazards.TryBrake(p)) return;
+                if (!disarming.HasValue && hazards.Nearby.Length > 0 && !StateSpacePlanner.RemainingMotionSafe(p, hazards.Nearby))
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
+                if (hazards.ResumeDisarm(p) is {} pending)
+                {
+                    InterruptForRecovery();
+                    if (StartDisarm(p,pending)) return;
+                }
             }
             bool waterFooting = p.wet && p.canFloatInWater && _goalWy >= StateSpacePlanner.StandCell(p.position.X, p.position.Y).cy
                 && StateSpacePlanner.HasFloatingFooting(p);
@@ -950,6 +1118,7 @@ namespace TerraBlind
                 survey.ContainsKey(StateSpacePlanner.StandCell(p.position.X, p.position.Y)))
                 routeField = survey;
             if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain
+                && (hazards == null || NavigationHazards.SwingSafe(hazards.Nearby, p.position))
                 && !p.controlUseItem && !StateSpacePlanner.ReservesItemUse)
             {
                 SmashWeb(p);
@@ -1039,10 +1208,14 @@ namespace TerraBlind
                     LastStop = "done"; Stop(); Chatter.Say("[TerraBlind] receding nav done"); return;
                 }
                 var standTarget = new Vector2(gx - p.width / 2f, p.position.Y);
+                bool onAcceptedFloor = _mode == Mode.Stand && fy == gy && Math.Abs(cx - gx) <= 2 * 16
+                    && hazards?.Accepted(_goalWx, _goalWy + 1) == true
+                    && hazards.Accepted((int)(cx / 16), _goalWy + 1);
                 if (_mode == Mode.Stand && !VanillaNavBridge.Enabled && !_standAlignmentTried && p.velocity.Y == 0f
                     && p.gravDir == 1f
                     && ((System.MathF.Abs(fy - gy) <= StandDistPx
-                        && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height))
+                        && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height,
+                            onAcceptedFloor ? hazards.Accepted : null))
                         || (System.MathF.Abs(cx - gx) <= StandDistPx && OnStandSlope(p, _goalWx, _goalWy)))
                     && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(p.position.X, standTarget.X) / 16f,
                         p.position.Y / 16f, (Math.Abs(standTarget.X - p.position.X) + p.width) / 16f, p.height / 16f)
@@ -1060,10 +1233,30 @@ namespace TerraBlind
                 }
             }
 
-            if (!VanillaNavBridge.Enabled && _mode != Mode.Mine && !_braking && !_failureRecoveryPending
+            bool freeToMove = !VanillaNavBridge.Enabled && _mode != Mode.Mine && !_braking && !_failureRecoveryPending
                 && !_cycleEscapePending && !TrapEscape.Busy && !LegacyNativePrediction.HoldingAnchor
-                && !StateSpacePlanner.ExecRunning && !NavigationGrapple.Active && !StuckSentinel.Nudging
-                && BotState.Flight.Tick(p, _goalWx, _goalWy, HazardSnapshot, routeField))
+                && !StateSpacePlanner.ExecRunning && !NavigationGrapple.Active && !StuckSentinel.Nudging;
+            if (freeToMove && _mode == Mode.Stand && BotState.Flight.Recharge(p,HazardSnapshot)) return;
+            if (freeToMove && _mode == Mode.Stand && !BotState.Flight.Steering)
+            {
+                if (TryGoalDescent(p)) return;
+                if (BotState.Flight.Cruise(p,_goalWx,_goalWy,HazardSnapshot,routeField)) return;
+                if (BotState.Flight.Ascend(p,_goalWx,_goalWy,HazardSnapshot,routeField,true)) return;
+                if (BotState.Shaft?.TryRejump(p,routeField,HazardSnapshot,_goalWx,_goalWy)==true) return;
+                if (SettleAbovePlatform(p)) return;
+                if (StateSpacePlanner.PlanSpan(p, _goalWx, _goalWy, routeField, BotState.Flight) is {} span)
+                {
+                    LegacyMovementLookahead.Reset();
+                    DispatchLegacy(span, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
+                    DiagLog.Write($"[nav-span] feet={p.Bottom/16} target=({span.GoalWx},{span.GoalWy})");
+                    return;
+                }
+            }
+            if (freeToMove
+                && (BotState.Flight.Tick(p, _goalWx, _goalWy, HazardSnapshot, routeField)
+                    || _mode == Mode.Stand && !StateSpacePlanner.IsActive && !LegacyMovementLookahead.DirectClimbPending
+                    && (BotState.Shaft?.Tick(p, routeField, HazardSnapshot, _goalWx, _goalWy) == true
+                        || BotState.Rolling?.Tick(p, routeField, HazardSnapshot, _goalWx, _goalWy) == true)))
             {
                 LegacyMovementLookahead.Reset();
                 _haveLast = false;
@@ -1082,6 +1275,12 @@ namespace TerraBlind
 
             if (routeField == null)
             {
+                if (_mode == Mode.Stand && p.velocity == Vector2.Zero
+                    && fieldJob is { IsCompleted: false } && !StateSpacePlanner.ExecRunning) return;
+                if (BotState.Rolling != null && _mode == Mode.Stand && p.wingsLogic == 0 && p.AnyExtraJumpUsable()
+                    && p.velocity == Vector2.Zero && !p.wet && !StateSpacePlanner.ExecRunning
+                    && Math.Abs(p.Center.X-(_goalWx*16+8)) <= 20*16 && p.Bottom.Y-(_goalWy+1)*16 is > 0 and <= 320
+                    && System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds < 150) return;
                 if (!StateSpacePlanner.ExecRunning && (_dryField || !StartLocalSegment(p))
                     && fieldJob is { IsCompletedSuccessfully: true, Result: false })
                 {
@@ -1401,6 +1600,7 @@ namespace TerraBlind
             }
             if (res == null || res.Steps.Count == 0)
             {
+                if (AwaitSupport(p)) return;
                 if (FallBackFromOpenSurface("walled_in")) return;
                 DiagLog.Write($"[recede] STOP at {cell}: no physics edge at all");
                 LastStop = "walled_in"; Stop(); Chatter.Say("[TerraBlind] receding: walled in"); return;
@@ -1493,10 +1693,26 @@ namespace TerraBlind
             return true;
         }
 
+
         static void DispatchLegacy(StateSpacePlanner.SSResult res, (int, int) cell)
         {
             var player = Main.LocalPlayer;
             var target = (res.GoalWx, res.GoalWy);
+            if (res.Steps.Count>0 && res.Steps[0].Dig && player.velocity.Y==0
+                && Math.Abs(player.velocity.X)>player.runSlowdown+player.runAcceleration
+                && VanillaContactRegion.Supported(player.position,player.width,player.height))
+            {
+                float vx=player.velocity.X;
+                float drift=vx*Math.Abs(vx)/(2*Math.Max(.01f,player.runSlowdown));
+                if (!VanillaContactRegion.ConnectedSupport(player.position,player.position+Vector2.UnitX*drift,player.width,player.height))
+                {
+                    player.controlLeft=vx>0;
+                    player.controlRight=vx<0;
+                    player.controlJump=player.controlDown=false;
+                    DiagLog.Write($"[dig-brake] feet={player.Bottom/16} vx={vx} drift={drift}");
+                    return;
+                }
+            }
             if (hazards?.Known.Length > 0 && res.Steps.Exists(step => !NavigationHazards.StepSafe(hazards.Known, player.position, step)))
             { RecoverHazard(player); return; }
             if (BlocksCycleEdge(player, cell, target))

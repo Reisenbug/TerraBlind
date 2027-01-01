@@ -7490,8 +7490,16 @@ public static partial class AgentTools
                     return WorldGen.InWorld(x, y) && (!Main.tile[x, y].HasTile || Main.tile[x, y].TileType != Int(tile, "type"));
                 });
                 bool relocated = escape["start_pos"] is JsonObject origin
-                    && Math.Pow(player.position.X - origin["x"].Deserialize<double>(), 2)
-                        + Math.Pow(player.position.Y - origin["y"].Deserialize<double>(), 2) >= Math.Pow(Math.Max(player.width, player.height), 2);
+                    && (Math.Abs(player.position.X - origin["x"].Deserialize<double>()) >= player.width
+                        || Math.Abs(player.position.Y - origin["y"].Deserialize<double>()) >= player.height);
+                if (!relocated && Bool(escape, "grounded") && Text(escape, "reason") == "contact_damage"
+                    && escape["start_pos"] is JsonObject from && escape["predicted_tile"] is JsonObject contact)
+                {
+                    double startX = from["x"].Deserialize<double>();
+                    int left = Int(contact, "x") * 16;
+                    relocated = startX < left + 16 && startX + player.width > left
+                        && (player.position.X + player.width <= left || player.position.X >= left + 16);
+                }
                 if (!removed && !relocated) return null;
                 string reason = removed ? "hazard_removed" : "relocated_clear";
                 string site = reason + ":" + string.Join(";", hazards.Select(tile => tile["x"] + "," + tile["y"] + ":" + tile["type"]));

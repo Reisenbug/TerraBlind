@@ -31,6 +31,9 @@ namespace TerraBlind
             public string _placeVeto = "";
             public string _lastAirVeto = "";
             public int _nudgeFrames;
+            public int highAnchor;
+            public int highColumn;
+            public float highCenter;
         }
 
         static readonly HostedAgentState<ActorState> actorStates = new();
@@ -73,6 +76,7 @@ namespace TerraBlind
             _pinnedCol = col;
             DirectionRight = dirRight;
             _targetWy = targetWy;
+            BotState.highAnchor=0;
             _jumpFramesLeft = 0;
             _cycleTick = 0;
             _cyclesDone = 0;
@@ -266,6 +270,54 @@ namespace TerraBlind
             return -1;
         }
 
+
+        static int HighAnchor(Player p,int floor)
+        {
+            if (!RecedingNav.Active || StateSpacePlanner.PreserveTerrain
+                || p.wet || p.gravDir!=1 || p.wingsLogic>0 || p.gravity<=0 || _stalledCycles>0
+                || System.Math.Abs(p.velocity.X)>.6f || floor-_targetWy<5) return 0;
+            int extra=StateSpacePlanner.NextJumpDuration(p);
+            float speed=Player.jumpSpeed+p.jumpSpeedBoost-p.gravity;
+            float coast=0;
+            for (float v=speed-p.gravity;v>0;v-=p.gravity) coast+=v;
+            int limit=(int)((speed*(Player.jumpHeight+extra)+coast*(extra>0?2:1))/16);
+            var traps=RecedingNav.HazardSnapshot;
+            var (left,right)=Predicates.BodyCols(p);
+            int top=0;
+            for (int i=1;i<=limit && floor-i>=_targetWy;i++)
+            {
+                var pos=p.position-Microsoft.Xna.Framework.Vector2.UnitY*(i*16);
+                if (!VanillaContactRegion.SafeBody(pos,p.width,p.height)
+                    || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,pos.X/16,pos.Y/16,p.width/16f,p.height/16f)
+                    || traps!=null && !NavigationHazards.BodySafe(traps,p.position,pos,p.width,p.height)) break;
+                if (i<5) continue;
+                const int side = 1;
+                for (int x=left-side;x<=right+side;x++)
+                {
+                    if (!PlatAnchor(x,floor-i) || !StateSpacePlanner.CanPlaceRealUncached(x,floor-i)
+                        || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement,x,floor-i)
+                        || traps!=null && !NavigationHazards.EditSafe(traps,x,floor-i)) continue;
+                    float center=x<left ? x*16+16 : x>right ? x*16 : p.Center.X;
+                    if (center!=p.Center.X)
+                    {
+                        float dx=center-p.Center.X;
+                        var start=p.position+Microsoft.Xna.Framework.Vector2.UnitX*System.Math.Min(dx,0)
+                            -Microsoft.Xna.Framework.Vector2.UnitY*(i*16);
+                        int width=p.width+(int)System.Math.Ceiling(System.Math.Abs(dx));
+                        int height=p.height+i*16;
+                        if (!VanillaContactRegion.SafeBody(start,width,height)
+                            || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,start.X/16,start.Y/16,width/16f,height/16f)
+                            || traps!=null && !NavigationHazards.BodySafe(traps,start,start,width,height,true)) continue;
+                    }
+                    BotState.highCenter=center;
+                    BotState.highColumn=x;
+                    top=floor-i;
+                    break;
+                }
+            }
+            return top;
+        }
+
         public static void ApplyControls()
         {
             if (State == SkillState.Idle) return;
@@ -280,6 +332,11 @@ namespace TerraBlind
                 int feetYNow = (int)((p.position.Y + p.height) / 16f);
                 int pcxNow = Pcx(p);
                 bool grounded = p.velocity.Y == 0f && VanillaTerrainPlan.HasSupport(p);
+                if (grounded && _jumps == 0 && p.itemAnimation > 0 && p.HeldItem.pick > 0)
+                {
+                    p.controlUseItem = false;
+                    return;
+                }
                 if (feetYNow <= _targetWy && grounded)
                 {
                     DiagLog.Write($"[pillar] done feetY={feetYNow} target={_targetWy} attempts={_cyclesDone} jumps={_jumps} frames={_totalFrames} hold={JumpHoldFrames}");
@@ -352,11 +409,39 @@ namespace TerraBlind
                         DiagLog.Write($"[pillar] stop: no anchor at ({_pillarCol},{_anchorWy})");
                         Stop(); return;
                     }
-                    _jumpFramesLeft = JumpHoldFrames;
+                    BotState.highAnchor=HighAnchor(p,feetYNow);
+                    _jumpFramesLeft = BotState.highAnchor>0 ? Player.jumpHeight : JumpHoldFrames;
+                    if (BotState.highAnchor>0) DiagLog.Write($"[nav-anchor] floor={feetYNow} target={BotState.highAnchor} x={BotState.highColumn}");
                     _lastAirVeto = "";
                     _jumps++;
                 }
                 if (_jumpFramesLeft > 0) { p.controlJump = true; _jumpFramesLeft--; }
+                if (!grounded && BotState.highAnchor>0)
+                {
+                    float gap=p.Bottom.Y-BotState.highAnchor*16;
+                    if (gap<=0)
+                    {
+                        int dir=PhysicsSimulator.Params.FromPlayer(p).LandingSteer(BotState.highCenter-p.Center.X,p.velocity.X,2);
+                        p.controlLeft=dir<0;
+                        p.controlRight=dir>0;
+                    }
+                    if (gap>0 && p.velocity.Y>=-1 && p.velocity.Y<=0 && p.releaseJump && p.AnyExtraJumpUsable()) p.controlJump=true;
+                    if (p.jump>0 && gap>0) p.controlJump=true;
+                    int x=BotState.highColumn;
+                    if (gap<=0 && p.itemTime==0 && CanPlaceNow(p,x,BotState.highAnchor)
+                        && AgentTools.ControlAllows(ControlBehavior.Placement,ControlChannels.ItemUse,delegated:true)
+                        && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement,x,BotState.highAnchor))
+                    {
+                        p.selectedItem=platformSlot;
+                        Main.SmartCursorWanted_Mouse=false;
+                        Cursor.AimTile(x,BotState.highAnchor);
+                        p.controlUseItem=true;
+                        DiagLog.Write($"[nav-anchor] catch=({x},{BotState.highAnchor}) feet={p.Bottom/16}");
+                        _anchorWy=BotState.highAnchor;
+                        return;
+                    }
+                    if (gap<=0 && p.velocity.Y<0 && gap>=-64) return;
+                }
                 if (!grounded) _airFrames++;
 
                 // 悬空起步时第一跳还没发生,锚点仍是 Start 填的 int.MaxValue --

@@ -4279,13 +4279,15 @@ static class RuntimeTests
                             {
                                 if (starts == 2 && removesThorn) Game.tile[11, 10] = default;
                                 AgentTools.LastContactEscape = new JsonObject { ["status"] = "controls_released", ["contact_clear"] = true,
-                                    ["start_pos"] = new JsonObject { ["x"] = 96, ["y"] = 160 },
+                                    ["start_pos"] = new JsonObject { ["x"] = removesThorn ? 96 : 164, ["y"] = 160 },
+                                    ["reason"] = "contact_damage", ["grounded"] = true,
                                     ["predicted_tile"] = new JsonObject { ["x"] = 11, ["y"] = 10, ["type"] = 352 } };
                             }
                             return (200, "{\"ok\":true}");
                         }
                         return (200, starts <= 2 ? "{\"done\":false,\"status\":\"failed\",\"reason\":\"stopped\"}" : "{\"done\":true}");
                     };
+                    Game.LocalPlayer.position = new(removesThorn ? 160 : 176 - Game.LocalPlayer.width, 160);
                     var route = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 10, ["y"] = 10 }, default));
                     Check(route["verified_clearances"]?[0]?["resume_reason"]?.ToString() == "relocated_clear"
                         && (removesThorn ? starts == 3 && route["verified_clearances"]?[1]?["resume_reason"]?.ToString() == "hazard_removed"

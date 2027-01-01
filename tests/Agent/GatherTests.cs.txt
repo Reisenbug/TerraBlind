@@ -1065,6 +1065,11 @@ static class GatherTests
                 Center = p.Center + new Microsoft.Xna.Framework.Vector2(0, -120), velocity = new(0, 5) };
             Main.projectile = new[] { shot };
             Check(FightCoordinator.Evade(p).Direction != 0, "incoming vertical projectile did not trigger lateral evasion");
+            p.velocity = new(4.5f, -3.5f);
+            Collision.HurtTest = (position, _, _, _) => position.X > p.position.X + 40;
+            Check(FightCoordinator.Evade(p) is { Apply: true, Direction: -1 },
+                "airborne knockback should brake against motion before reaching contact damage");
+            p.velocity = default;
             Collision.HurtTest = (position, _, _, _) => position.X < p.position.X - 1;
             Check(FightCoordinator.Evade(p).Direction > 0, "evasion selected terrain that deals contact damage");
             Collision.HurtTest = (position, _, _, _) => position.X >= p.position.X - 1;
@@ -1216,6 +1221,16 @@ static class GatherTests
             Check(denied == null, "idle defense reserved the action slot");
             FightCoordinator.Tick(p, true);
             Check(p.controlUseItem, "navigation incorrectly blocked concurrent defense");
+            try
+            {
+                RecedingNav.SwingBlocked = true;
+                FightCoordinator.Tick(p, true);
+                Check(!p.controlUseItem, "automatic swing would trigger a nearby trap");
+                p.inventory[0].noMelee = true;
+                FightCoordinator.Tick(p, true);
+                Check(p.controlUseItem, "swing guard suppressed a weapon without melee contact");
+            }
+            finally { RecedingNav.SwingBlocked = false; p.inventory[0].noMelee = false; }
             PlaceAction.IsRunning = true;
             p.controlUseItem = false;
             FightCoordinator.Tick(p, true);
