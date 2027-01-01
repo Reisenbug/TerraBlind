@@ -66,12 +66,17 @@ def main():
         config.chmod(0o600)
     for name in ("config.json", "input profiles.json"):
         shutil.copy2(user / name, root / name)
+    if os.getenv("TB_NAV_EQUIPMENT_CHECK") == "1":
+        settings = root / "config.json"
+        config = dict(json.loads(settings.read_text()), LightingMode=1, FrameSkipMode=1,
+                      ResourcePacks=[], DisplayWidth=1280, DisplayHeight=720, Fullscreen=False)
+        settings.write_text(json.dumps(config))
     enabled = ["TerraBlind", "Engine"]
     for path in filter(None, os.environ.get("TB_TRIAL_MODS", "").split(os.pathsep)):
         mod = Path(path)
         shutil.copy2(mod, root / "Mods" / mod.name)
         enabled.append(mod.stem)
-    if len(enabled) > 2 and source.with_suffix(".twld").exists():
+    if any(mod != "TickLab" for mod in enabled[2:]) and source.with_suffix(".twld").exists():
         shutil.copy2(source.with_suffix(".twld"), root / "Worlds/Checks.twld")
     (root / "Mods/enabled.json").write_text(json.dumps(enabled))
     project = engine_dir / "AgentChecks.csproj"
