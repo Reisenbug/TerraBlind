@@ -867,10 +867,8 @@ namespace TerraBlind
                 Vx = cur.Vx, Vy = cur.Vy, Grounded = cur.Grounded }, ph, ccy + 1)) yield break;
             // 和 pillar 同样的毛病:只有固定档位就会冲过头/差一截。目标列已知,就补上"正好到"那一档。
             int goalCol = (int)(goalCx / 16f);
-            int stock = gapDirection == 0 && !overHazard && !ctx.EscapeCostLimit.HasValue ? int.MaxValue
-                : Array.Find((ctx.GrapplePlayer ?? Main.LocalPlayer).inventory,
-                    item => !item.IsAir && item.createTile == platformTile)?.stack ?? 0;
-            if (ctx.EscapeCostLimit.HasValue && ctx.Laid?.GetValueOrDefault(cur) is { } used) stock -= used.Count;
+            int stock = gapDirection == 0 && !overHazard ? int.MaxValue : Array.Find(Main.LocalPlayer.inventory,
+                item => !item.IsAir && item.createTile == platformTile)?.stack ?? 0;
             foreach (int dir in new[] { 1, -1 })
             {
                 var spans = new List<int>();
@@ -1063,12 +1061,6 @@ namespace TerraBlind
                 if (platformTile >= 0)
                     foreach (var be in BridgeEdges(ctx, cur, ph, platformTile, goalCx))
                         yield return be;
-            }
-            else if (platformTile >= 0 && ctx.EscapeCostLimit is int limit)
-            {
-                foreach (var bridge in BridgeEdges(ctx, cur, ph, platformTile, goalCx))
-                    if (ctx.DistField.TryGetValue(StandCell(bridge.next.Px, bridge.next.Py), out int h) && h <= limit)
-                        yield return bridge;
             }
 
             float curH = Heuristic(ctx, cur, goalCx, goalFeetY, ph);
