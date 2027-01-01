@@ -521,6 +521,59 @@ public sealed class ControlTrial : ModSystem
 
     static bool ShowBridge => Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "show";
 
+    async Task CheckNavigationEquipment()
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+        var runAs = typeof(HostedBot).GetMethod("RunAsActor", hidden | System.Reflection.BindingFlags.Static,
+            null, new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
+        var bot = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            Check(HostedBot.Create(), "create navigation bot");
+            Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+            var actor = HostedBot.Player;
+            actor.AddBuff(BuffID.Shine, 36000, quiet: true);
+            actor.armor[3] = new Item(ItemID.AngelWings);
+            return actor;
+        });
+        int x = Main.spawnTileX, y = Main.spawnTileY - 18;
+        async Task<Dictionary<(int, int), int>> ReadField()
+        {
+            await DelayFrames(20);
+            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<Dictionary<(int, int), int>> work = null;
+            int expected = await OnMain(() =>
+            {
+                Check(Main.LocalPlayer.wingsLogic == 0, "owner must be grounded");
+                runAs(bot, () => work = Task.Run(async () =>
+                {
+                    await ready.Task;
+                    return MazeWand.GetField(x, y);
+                }));
+                int range = bot.wingsLogic > 0 ? (int)(bot.wingTimeMax * bot.accRunSpeed / 16) : 0;
+                ready.SetResult(true);
+                return range;
+            });
+            var field = await work;
+            int actual = (int)field.GetType().GetField("FlightRange", hidden | System.Reflection.BindingFlags.Instance).GetValue(field);
+            Console.WriteLine($"NAV_EQUIPMENT expected={expected} actual={actual} cells={field.Count} shine={bot.HasBuff(BuffID.Shine)} path={PathVisSystem.Enabled && PathVisSystem.ShowPlanner} lighting={Lighting.Mode} frame_skip={Main.FrameSkipMode}");
+            Check(actual == expected && field.Count > 1, "wrong actor or stale equipment in background navigation");
+            return field;
+        }
+        var flying = await ReadField();
+        await OnMain(() =>
+        {
+            Check(bot.wingTimeMax > 0 && bot.wingsLogic > 0, "wings not equipped");
+            bot.armor[3].TurnToAir();
+            return true;
+        });
+        var walking = await ReadField();
+        Check(bot.wingsLogic == 0 && !ReferenceEquals(flying, walking), "wing field survived unequip");
+    }
+
     async Task CheckMiningInput()
     {
         Task<(int,int)> AtTree() => OnMain(() =>
@@ -1020,6 +1073,11 @@ public sealed class ControlTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_WORLD_GIFT") == "1")
         {
             await CheckWorldGift();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_NAV_EQUIPMENT_CHECK") == "1")
+        {
+            await CheckNavigationEquipment();
             return;
         }
         if (Environment.GetEnvironmentVariable("TB_MINING_INPUT") == "1")
