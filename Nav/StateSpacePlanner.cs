@@ -5275,16 +5275,23 @@ namespace TerraBlind
                     || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,at.X/16,at.Y/16,p.width/16f,p.height/16f)
                     || traps!=null && !NavigationHazards.BodySafe(traps,p.position,at,p.width,p.height)) return false;
                 if (t<3 || previous>=row*16) continue;
-                int x=(int)(foot.X/16);
-                if (!CanPlaceRealUncached(x,row) || !Reach.CanPlace(p,x,row)
-                    || traps!=null && (!NavigationHazards.EditSafe(traps,x,row)
-                        || carry!=0 && !NavigationHazards.CoastSafe(traps,at,vx,p.width,p.height))
-                    || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement,x,row)
-                    || FallSafety.LandingDamage(p,new Vector2(at.X,row*16-p.height),p.fallStart)>0) continue;
-                if (!EmitPlace(p,x,row)) return false;
-                target=new Point(x,row);
-                DiagLog.Write($"[mpc-catch] place={target} feet={p.Bottom/16} speed={p.velocity} eta={t}");
-                return true;
+                int center = (int)(foot.X / 16);
+                int side = Math.Sign(foot.X - center * 16 - 8);
+                for (int i = 0; i <= 1; i++)
+                {
+                    int x = center + i * side;
+                    if (i != 0 && (side == 0 || vx != 0
+                        || Math.Min(at.X + p.width, x * 16 + 16) - Math.Max(at.X, x * 16) < 4)) break;
+                    if (!CanPlaceRealUncached(x,row) || !Reach.CanPlace(p,x,row)
+                        || traps!=null && (!NavigationHazards.EditSafe(traps,x,row)
+                            || carry!=0 && !NavigationHazards.CoastSafe(traps,at,vx,p.width,p.height))
+                        || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement,x,row)
+                        || FallSafety.LandingDamage(p,new Vector2(at.X,row*16-p.height),p.fallStart)>0) continue;
+                    if (!EmitPlace(p,x,row)) return false;
+                    target=new Point(x,row);
+                    DiagLog.Write($"[mpc-catch] place={target} feet={p.Bottom/16} speed={p.velocity} eta={t} side={i}");
+                    return true;
+                }
             }
             return false;
         }
