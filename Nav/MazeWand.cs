@@ -179,24 +179,26 @@ namespace TerraBlind
 
         static ref (int gx, int gy) _cachedGoal => ref BotState._cachedGoal;
         static ref Dictionary<(int, int), int> _cachedField => ref BotState._cachedField;
-        sealed class CostField((int power, float swingFrames) miningTool, bool dry = false) : Dictionary<(int, int), int>
+        sealed class CostField((int power, float swingFrames) miningTool, bool dry, int flightRange) : Dictionary<(int, int), int>
         {
-            internal readonly int FlightRange = CurrentFlightRange();
+            internal readonly int FlightRange = flightRange;
             internal readonly (int power, float swingFrames) MiningTool = miningTool;
             internal readonly bool Dry = dry;
             internal bool OpenSurface;
         }
 
-        static int CurrentFlightRange()
+        static Player FieldPlayer => HostedAgentContext.Actor ?? Main.LocalPlayer;
+
+        internal static int CurrentFlightRange()
         {
-            if (Main.LocalPlayer is not { wingsLogic: > 0, wingTimeMax: > 0 } p) return 0;
+            if (FieldPlayer is not { wingsLogic: > 0, wingTimeMax: > 0 } p) return 0;
             return (int)(p.wingTimeMax * System.Math.Max(0,p.accRunSpeed) / 16);
         }
 
         static int FlightRangeOf(Dictionary<(int,int),int> field) => field is CostField c ? c.FlightRange : 0;
 
         readonly record struct InitialFieldKey(int StartX, int StartY, int GoalX, int GoalY,
-            (int Power, float SwingFrames) Tool, bool Dry, bool OpenSurface, bool Vanilla, bool Regions);
+            (int Power, float SwingFrames) Tool, bool Dry, bool OpenSurface, int FlightRange, bool Vanilla, bool Regions);
         static readonly Dictionary<InitialFieldKey, System.Threading.Tasks.Task<Dictionary<(int, int), int>>> initialFields = new();
         static readonly AgentControlPolicy unrestrictedField = new();
         static Terraria.IO.WorldFileData initialFieldWorld;
@@ -218,18 +220,18 @@ namespace TerraBlind
             && !AgentTools.Control.HasSpatial(ControlBehavior.Mining);
 
         internal static System.Threading.Tasks.Task<Dictionary<(int, int), int>> ShareInitialField(int gx, int gy,
-            int sx, int sy, (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface)
+            int sx, int sy, (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, int flightRange)
         {
-            if (CurrentFlightRange() > 0 || !OnMainThread || !HostedBot.IsActor || Main.ActiveWorldFileData == null || !CanShareInitialField()
-                || ReuseField(gx, gy, miningTool, dry, preferOpenSurface) != null) return null;
+            if (!OnMainThread || !HostedBot.IsActor || Main.ActiveWorldFileData == null || !CanShareInitialField()
+                || ReuseField(gx, gy, miningTool, dry, preferOpenSurface, flightRange) != null) return null;
             ExpireInitialFields();
             initialFieldWorld = Main.ActiveWorldFileData;
             initialFieldTick = Main.GameUpdateCount;
-            var key = new InitialFieldKey(sx, sy, gx, gy, miningTool, dry, preferOpenSurface,
+            var key = new InitialFieldKey(sx, sy, gx, gy, miningTool, dry, preferOpenSurface, flightRange,
                 VanillaNavBridge.Enabled, VanillaNavBridge.RegionsEnabled);
             if (!initialFields.TryGetValue(key, out var work))
                 initialFields[key] = work = WorldNavigationWork.Run(cancellation =>
-                    BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, unrestrictedField, cancellation));
+                    BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, flightRange, unrestrictedField, cancellation));
             else DiagLog.Write($"[field-batch] reused goal=({gx},{gy}) start=({sx},{sy})");
             return work;
         }
@@ -262,7 +264,7 @@ namespace TerraBlind
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, CancellationToken cancellation)
         {
-            var p = Main.LocalPlayer;
+            var p = FieldPlayer;
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
             return GetField(gx, gy, sx, sy, cancellation: cancellation);
@@ -270,17 +272,20 @@ namespace TerraBlind
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
             (int power, float swingFrames)? miningTool = null, bool dry = false, bool preferOpenSurface = false,
-            CancellationToken cancellation = default)
-            => ReuseField(gx, gy, miningTool, dry, preferOpenSurface)
+            CancellationToken cancellation = default, int? flightRange = null)
+        {
+            int range = flightRange ?? CurrentFlightRange();
+            return ReuseField(gx, gy, miningTool, dry, preferOpenSurface, range)
                 ?? StoreInitialField(gx, gy, BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface,
-                    cancellation: cancellation));
+                    range, cancellation: cancellation));
+        }
 
         static Dictionary<(int, int), int> ReuseField(int gx, int gy,
-            (int power, float swingFrames)? miningTool, bool dry, bool preferOpenSurface)
+            (int power, float swingFrames)? miningTool, bool dry, bool preferOpenSurface, int flightRange)
         {
             RefreshControlRevision();
             bool Matches(Dictionary<(int, int), int> candidate) => candidate is CostField priced
-                && priced.Dry == dry && (miningTool == null || priced.MiningTool == miningTool.Value
+                && priced.Dry == dry && priced.FlightRange == flightRange && (miningTool == null || priced.MiningTool == miningTool.Value
                     || preferOpenSurface && priced.OpenSurface);
             if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
             if (_prevGoal == (gx, gy) && Matches(_prevField))
@@ -321,42 +326,41 @@ namespace TerraBlind
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
         internal static Dictionary<(int, int), int> Rebuild(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry = false, bool preferOpenSurface = false,
-            CancellationToken cancellation = default)
+            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, int flightRange,
+            CancellationToken cancellation)
         {
-            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation: cancellation);
+            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, flightRange, cancellation: cancellation);
             _cachedField = f; _cachedGoal = (gx, gy);
             return f;
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, AgentControlPolicy control = null,
+            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, int flightRange, AgentControlPolicy control = null,
             CancellationToken cancellation = default)
         {
             cancellation.ThrowIfCancellationRequested();
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
             if (preferOpenSurface && miningTool.power > 0 && ColumnOpen(gx, gy)
                 && BuildField(gx, gy, sx, sy, false, directed, default, dry: dry,
-                    startFrontierAllowance: FlatTripH(8), control: control, cancellation: cancellation) is CostField open
+                    startFrontierAllowance: FlatTripH(8), control: control, cancellation: cancellation, flightRange: flightRange) is CostField open
                 && open.TryGetValue((sx, sy), out int cost))
             {
                 open.OpenSurface = true;
                 DiagLog.Write($"[recede-open-surface] from=({sx},{sy}) goal=({gx},{gy}) cost={cost}");
                 return open;
             }
-            var field = BuildField(gx, gy, sx, sy, false, true, miningTool, dry: dry, control: control, cancellation: cancellation);
+            var field = BuildField(gx, gy, sx, sy, false, true, miningTool, dry: dry, control: control, cancellation: cancellation, flightRange: flightRange);
             if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
             if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry, control: control, cancellation: cancellation);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry, control: control, cancellation: cancellation, flightRange: flightRange);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry, control: control, cancellation: cancellation);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry, control: control, cancellation: cancellation, flightRange: flightRange);
             return field;
         }
 
-        // the field priced digs with the pick power captured at build time, a pick upgrade mid-nav makes those
-        // prices lies (walls it now chews through still priced near-impassable).
-        internal static bool FieldPickStale(Dictionary<(int, int), int> field)
-            => field is CostField priced && !priced.OpenSurface && ReadMiningTool() != priced.MiningTool;
+        internal static bool FieldEquipmentStale(Dictionary<(int, int), int> field)
+            => field is CostField priced && (CurrentFlightRange() != priced.FlightRange
+                || !priced.OpenSurface && ReadMiningTool() != priced.MiningTool);
 
         internal static bool UsesOpenSurface(Dictionary<(int, int), int> field) => field is CostField { OpenSurface: true };
 
@@ -415,7 +419,7 @@ namespace TerraBlind
 
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
             (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false, int startFrontierAllowance = 0,
-            AgentControlPolicy control = null, CancellationToken cancellation = default)
+            AgentControlPolicy control = null, CancellationToken cancellation = default, int? flightRange = null)
         {
             control ??= AgentTools.Control;
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
@@ -426,7 +430,7 @@ namespace TerraBlind
             int minX = System.Math.Max(0, System.Math.Min(sx, gx) - m), maxX = System.Math.Min(Main.maxTilesX - 1, System.Math.Max(sx, gx) + m);
             int minY = System.Math.Max(0, System.Math.Min(sy, gy) - m), maxY = System.Math.Min(Main.maxTilesY - 1, System.Math.Max(sy, gy) + m);
 
-            var dist = new CostField(miningTool, dry);
+            var dist = new CostField(miningTool, dry, flightRange ?? CurrentFlightRange());
             var cellKinds = new Dictionary<(int, int), Cell>();
             int miningStride = maxX - minX + 3;
             int miningCacheSize = miningStride * (maxY - minY + 4);
@@ -570,7 +574,7 @@ namespace TerraBlind
             int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,
             System.Func<(int x, int y), int, bool> stopBefore = null, bool dry = false)
         {
-            var dist = new CostField(miningTool);
+            var dist = new CostField(miningTool, dry, CurrentFlightRange());
             int stride = maxX - minX + 3;
             int rows = maxY - minY + 4;
             int Index(int x, int y) => (y - minY + 3) * stride + x - minX + 1;
@@ -758,7 +762,7 @@ namespace TerraBlind
 
         internal static (int power, float swingFrames) ReadMiningTool(int requiredPower = -1)
         {
-            var pl = Main.LocalPlayer;
+            var pl = FieldPlayer;
             if (pl == null) return default;
             int power = 0;
             float swingFrames = 0;

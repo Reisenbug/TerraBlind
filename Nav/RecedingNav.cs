@@ -194,9 +194,10 @@ namespace TerraBlind
             var player = Main.LocalPlayer;
             var (sx, sy) = player == null ? (gx, gy) : StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             var miningTool = MazeWand.ReadMiningTool();
+            int flightRange = MazeWand.CurrentFlightRange();
             bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            var shared = MazeWand.ShareInitialField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+            var shared = MazeWand.ShareInitialField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, flightRange);
             var world = Main.ActiveWorldFileData;
             long revision = AgentTools.Control.Revision;
             fieldJob = WorldNavigationWork.RunAsync(async cancellation =>
@@ -208,7 +209,7 @@ namespace TerraBlind
                     if (cancellation.IsCancellationRequested || generation != _fieldGeneration || !ReferenceEquals(world, Main.ActiveWorldFileData)) return false;
                     field = field != null && revision == AgentTools.Control.Revision && MazeWand.CanShareInitialField()
                         ? MazeWand.StoreInitialField(gx, gy, field)
-                        : MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation);
+                        : MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation, flightRange);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
@@ -241,13 +242,14 @@ namespace TerraBlind
             var p = Main.LocalPlayer;
             var (sx, sy) = p == null ? (gx, gy) : StateSpacePlanner.StandCell(p.position.X, p.position.Y);
             var miningTool = MazeWand.ReadMiningTool();
+            int flightRange = MazeWand.CurrentFlightRange();
             bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
             WorldNavigationWork.Run(cancellation =>
             {
                 try
                 {
-                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation);
+                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, flightRange, cancellation);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -541,7 +543,7 @@ namespace TerraBlind
             _goalWx = goalWx; _goalWy = goalWy; Active = true; LastStop = null; _haveLast = false; _lastTarget = null; _lastFrom = null;
             var player = Main.LocalPlayer;
             _startupSurveyField = null;
-            if (dryField && surveyField != null && player != null && !MazeWand.FieldPickStale(surveyField))
+            if (dryField && surveyField != null && player != null && !MazeWand.FieldEquipmentStale(surveyField))
             {
                 var startCell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
                 if (surveyField.ContainsKey(startCell))
@@ -1482,8 +1484,8 @@ namespace TerraBlind
             // letting StepAlongField run would fake a "walled_in" out of a coverage hole.
             if (_altered >= RebuildAltered)
                 RebuildFieldAsync($"altered {_altered} tiles");
-            else if (MazeWand.FieldPickStale(routeField))
-                RebuildFieldAsync("pick change");
+            else if (MazeWand.FieldEquipmentStale(routeField))
+                RebuildFieldAsync("equipment change");
             if (!routeField.ContainsKey(cell))
             {
                 if (_rebuilding || !ReferenceEquals(routeField, MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField))) return;
