@@ -1426,6 +1426,11 @@ public sealed class ControlTrial : ModSystem
             Combat.Enabled = Dodge.Enabled = false;
             AgentPermissions.Reset();
             var p = Main.LocalPlayer;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            p.AddBuff(BuffID.Shine, 36000, quiet: true);
+            Console.WriteLine($"CONTROL_NAV shine={p.HasBuff(BuffID.Shine)} path={PathVisSystem.Enabled && PathVisSystem.ShowPlanner} lighting={Lighting.Mode} frame_skip={Main.FrameSkipMode}");
             p.ConsumedLifeCrystals = 15; p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
             foreach (var item in p.inventory) item.TurnToAir();
             p.inventory[0].SetDefaults(ItemID.CopperPickaxe);

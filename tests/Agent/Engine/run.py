@@ -66,7 +66,7 @@ def main():
         config.chmod(0o600)
     for name in ("config.json", "input profiles.json"):
         shutil.copy2(user / name, root / name)
-    if os.getenv("TB_NAV_EQUIPMENT_CHECK") == "1":
+    if args.control and (os.getenv("TB_NAV_EQUIPMENT_CHECK") == "1" or os.getenv("TB_UNATTENDED_TRIAL") == "1"):
         settings = root / "config.json"
         config = dict(json.loads(settings.read_text()), LightingMode=1, FrameSkipMode=1,
                       ResourcePacks=[], DisplayWidth=1280, DisplayHeight=720, Fullscreen=False)
