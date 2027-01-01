@@ -80,6 +80,8 @@ namespace TerraBlind
     public static class CharacterControl { public static bool AsAI => Main.netMode == 1 && Config.I.AiClient; }
     public static class AgentNetwork { public static bool CanAutomate => Main.netMode == 0 || CharacterControl.AsAI; }
     public static class HostedBot { public static bool IsActor; }
+    public static class Manual { public static bool On => false; }
+    public static class NativeAgent { public static string TeammateAdvice => null; }
     public static class RecedingNav { public static bool Active; }
     public static class VanillaNavigationDemo { public static bool Active => false; }
     public static class ItemUseCoordinator { public static bool IsActive => false; }
