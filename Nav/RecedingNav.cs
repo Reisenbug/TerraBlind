@@ -1244,7 +1244,7 @@ namespace TerraBlind
                 if (BotState.Flight.Ascend(p,_goalWx,_goalWy,HazardSnapshot,routeField,true)) return;
                 if (BotState.Shaft?.TryRejump(p,routeField,HazardSnapshot,_goalWx,_goalWy)==true) return;
                 if (SettleAbovePlatform(p)) return;
-                if (StateSpacePlanner.PlanSpan(p, _goalWx, _goalWy, routeField, BotState.Flight) is {} span)
+                if (StateSpacePlanner.PlanSpan(p, _goalWx, routeField, BotState.Flight) is {} span)
                 {
                     LegacyMovementLookahead.Reset();
                     DispatchLegacy(span, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
