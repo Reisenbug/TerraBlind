@@ -554,6 +554,7 @@ public sealed class ControlTrial : ModSystem
                     return MazeWand.GetField(x, y);
                 }));
                 int range = bot.wingsLogic > 0 ? (int)(bot.wingTimeMax * bot.accRunSpeed / 16) : 0;
+                Console.WriteLine($"NAV_ACTOR id={bot.whoAmI} active={bot.active} dead={bot.dead} wings={bot.wingsLogic} fuel={bot.wingTimeMax} armor={string.Join(',', bot.armor.Select(item => item.type))}");
                 ready.SetResult(true);
                 return range;
             });
@@ -567,7 +568,7 @@ public sealed class ControlTrial : ModSystem
         await OnMain(() =>
         {
             Check(bot.wingTimeMax > 0 && bot.wingsLogic > 0, "wings not equipped");
-            bot.armor[3].TurnToAir();
+            bot.armor[3] = new Item();
             return true;
         });
         var walking = await ReadField();
