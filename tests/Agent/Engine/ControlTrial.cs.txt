@@ -1447,10 +1447,11 @@ public sealed class ControlTrial : ModSystem
                 Main.tile[tx, floor].ResetToType(TileID.Stone);
             }
             for (int tx = sandX; tx <= sandX + 3; tx++)
-                for (int ty = floor - 7; ty < floor; ty++) Main.tile[tx, ty].ResetToType(TileID.Sand);
+                for (int ty = floor - 7; ty < floor; ty++)
+                    Main.tile[tx, ty].ResetToType(ty == floor - 4 ? TileID.Stone : TileID.Sand);
             p.position = new Vector2(x * 16, floor * 16 - p.height); p.velocity = Vector2.Zero;
             p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
-            Console.WriteLine($"CONTROL_FIXTURE sand=({sandX},{floor - 7})..({sandX + 3},{floor - 1}) player={p.position}");
+            Console.WriteLine($"CONTROL_FIXTURE sand=({sandX},{floor - 7})..({sandX + 3},{floor - 1}) lintel={floor - 4} player={p.position}");
             Console.WriteLine($"CONTROL_MATERIALS platform_slot={NavCoordinator.FindPlatformSlot(p)} wood={p.inventory[3].stack} dirt={p.inventory[2].stack}");
             return true;
         });
