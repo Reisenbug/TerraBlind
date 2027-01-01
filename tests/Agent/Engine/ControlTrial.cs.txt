@@ -488,6 +488,11 @@ public sealed class ControlTrial : ModSystem
         {
             var p = Main.LocalPlayer;
             Console.WriteLine($"CONTROL_SAMPLE frame={frames} pos={p.position} hp={p.statLife} dead={p.dead} nav={RecedingNav.Active} act={ActExecutor.IsActive} use={p.controlUseItem}");
+            if (sandX > 0 && RecedingNav.Active && MazeWand.PeekFieldOrNull(sandX + 8, floor - 1) is { } field)
+            {
+                string row = string.Join(',', Enumerable.Range(sandX - 1, 7).Select(x => field.GetValueOrDefault((x, floor - 1), -1)));
+                Console.WriteLine($"CONTROL_CUT frame={frames} preserve={StateSpacePlanner.PreserveTerrain} pick={p.inventory[0].pick} H={row} size={field.Count}");
+            }
         }
         if (trial?.IsCompleted == true)
         {
