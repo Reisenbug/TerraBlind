@@ -999,6 +999,7 @@ namespace TerraBlind
                 DiagLog.Write($"[await-support] feet={p.Bottom/16} velocity={p.velocity}");
             }
             if (BotState.SuspendedUntil<Main.GameUpdateCount) return false;
+            StuckSentinel.Reset();
             p.controlLeft=p.controlRight=p.controlJump=p.controlDown=false;
             StateSpacePlanner.ExtendSupport(p,HazardSnapshot);
             return true;
