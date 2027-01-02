@@ -427,6 +427,15 @@ namespace TerraBlind
                 var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
                 if (field != null)
                 {
+                    if (!_dryField && reason == "local_route_cycle"
+                        && StateSpacePlanner.PlanSpan(player, _goalWx, field, BotState.Flight, unsafeJump: true) is { } span)
+                    {
+                        StuckSentinel.Reset();
+                        LegacyMovementLookahead.Reset();
+                        DispatchLegacy(span, cell);
+                        DiagLog.Write($"[recede-cycle-span] from={cell} to=({span.GoalWx},{span.GoalWy})");
+                        return;
+                    }
                     int h = field.TryGetValue(cell, out int value) ? value : int.MaxValue;
                     bool dispatched = TrapEscape.TryLocalEscape(field, cell.Item1, cell.Item2, h, _goalWx, _goalWy);
                     if (TrapEscape.Busy)
