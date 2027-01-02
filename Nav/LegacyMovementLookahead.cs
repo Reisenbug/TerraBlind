@@ -241,7 +241,7 @@ internal static class LegacyMovementLookahead
             var cell = StateSpacePlanner.StandCell(last["x"].GetValue<float>(), last["y"].GetValue<float>());
             var field = MazeWand.PeekFieldOrNull(goalX, goalY, RecedingNav.BreathableRoute);
             int before = 0, after = 0;
-            if (!DirectClimbPending && (field == null || MazeWand.FieldPickStale(field)
+            if (!DirectClimbPending && (field == null || MazeWand.FieldEquipmentStale(field)
                 || !field.TryGetValue(from, out before) || !field.TryGetValue(cell, out after) || after >= before)) return null;
             int spliceEndCost = 0;
             if (splicing && (field == null || !field.TryGetValue(spliceEnd, out spliceEndCost) || after >= spliceEndCost)) return null;

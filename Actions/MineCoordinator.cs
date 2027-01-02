@@ -185,6 +185,15 @@ namespace TerraBlind
 						foreach (var (mwx, mwy) in req.MineTiles)
 							if (Required(mwx, mwy) && ((req.Dir == MineDir.Right && mwx >= pcx) || (req.Dir == MineDir.Left && mwx <= pcx)))
 							{ remaining++; tx = mwx; ty = mwy; break; }
+					while (remaining > 0 && req.MineTiles != null && NavigationHazards.ReleasesFallingBlock(tx, ty))
+					{
+						if (!req.MineTiles.Contains((tx, ty - 1)) || !Required(tx, ty - 1))
+						{
+							Finish("falling_block", $"({tx},{ty})");
+							return;
+						}
+						ty--;
+					}
 					if (req.Dir == MineDir.Right) p.controlRight = true; else p.controlLeft = true;
 					// done = reached OR passed the target column (don't require pfeet exact: a slope/half-brick at the
 					// exit lifts the player a cell, so pfeet==TargetWy never holds and mining hangs forever). horizontal

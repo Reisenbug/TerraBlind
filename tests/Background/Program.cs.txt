@@ -36,6 +36,15 @@ class Program
             Config.I.AiClient = true; Terraria.Main.netMode = 0;
             Invoke(false);
             if (StateSnapshotPlayer.Calls != 1) throw new Exception("Single-player focus behavior changed");
+            RecedingNav.Active = true;
+            if ((bool)Invoke(false) || StateSnapshotPlayer.Calls != 2) throw new Exception("Background route lost its controls");
+            if (!(bool)Invoke(true) || StateSnapshotPlayer.Calls != 2) throw new Exception("Focused route received duplicate input");
+            RecedingNav.Active = false;
+            Invoke(false);
+            if (StateSnapshotPlayer.Calls != 2) throw new Exception("Stopped route retained background input");
+            HostedBot.IsActor = true;
+            if ((bool)Invoke(false) || StateSnapshotPlayer.Calls != 3) throw new Exception("Hosted bot lost background control");
+            HostedBot.IsActor = false;
         }
         finally { system.Unload(); }
         if (BackgroundAutomation.Installed) throw new Exception("Background hook leaked after unload");
@@ -61,14 +70,42 @@ class Program
         }
         finally { mining.Unload(); }
         if (mining.Installed) throw new Exception("Mining input hook leaked after unload");
-        Console.WriteLine("BACKGROUND_CHECKS_COMPLETE checks=13 real_engine_hook=true gameplay_loop=false");
+        Console.WriteLine("BACKGROUND_CHECKS_COMPLETE checks=16 real_engine_hook=true gameplay_loop=false");
     }
 }
 
 namespace TerraBlind
 {
     public class Config { public static Config I = new(); public bool AiClient; }
-    public static class AgentNetwork { public static bool CanAutomate => true; }
+    public static class CharacterControl { public static bool AsAI => Main.netMode == 1 && Config.I.AiClient; }
+    public static class AgentNetwork { public static bool CanAutomate => Main.netMode == 0 || CharacterControl.AsAI; }
+    public static class HostedBot { public static bool IsActor; }
+    public static class Manual { public static bool On => false; }
+    public static class NativeAgent { public static string TeammateAdvice => null; }
+    public static class RecedingNav { public static bool Active; }
+    public static class VanillaNavigationDemo { public static bool Active => false; }
+    public static class ItemUseCoordinator { public static bool IsActive => false; }
+    public static class NavigationSurvival
+    {
+        public static bool OwnsPlacement(Player player, Item item, int x, int y) => false;
+    }
+    public static class AgentTools
+    {
+        public static bool AutonomyActive => false;
+        public static readonly AgentControlPolicy Control = new();
+        public static bool ControlAllows(ControlBehavior behavior, ControlChannels channels, bool delegated)
+            => Control.Check(behavior, channels) == null;
+    }
+    public static class InputLabWorld
+    {
+        public static bool Active => false;
+        public static Player Bot => null;
+    }
+    public class InputLabPlayer : Terraria.ModLoader.ModPlayer
+    {
+        public void CaptureHuman() => throw new InvalidOperationException();
+        public void ApplyBotControls() => throw new InvalidOperationException();
+    }
     public static class PvpDuel { public static bool Active = true; public static PvpDirective Directive = new("test"); }
     public static class DiagLog { public static void Write(string text) => Console.WriteLine(text); }
     public class StateSnapshotPlayer : Terraria.ModLoader.ModPlayer

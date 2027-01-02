@@ -59,14 +59,44 @@ public static class NavigationSurvival
         gravityPhase = gravityTicks = 0;
     }
 
+
+    static void GuardShore(Player player)
+    {
+        if (player.controlJump || player.velocity.X==0 || player.wet) return;
+        int dir=System.Math.Sign(player.velocity.X);
+        float distance=System.Math.Abs(player.velocity.X)*6;
+        if (!Collision.LavaCollision(player.position+new Vector2(dir*distance,0),player.width,player.height)) return;
+        var overhead=player.position-new Vector2(0,16);
+        if (player.releaseJump && VanillaContactRegion.SafeBody(overhead,player.width,player.height)
+            && (RecedingNav.HazardSnapshot is not {} traps || NavigationHazards.BodySafe(traps,player.position,overhead,player.width,player.height))
+            && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,overhead.X/16,overhead.Y/16,player.width/16f,player.height/16f))
+            player.controlJump=true;
+        else
+        {
+            player.controlRight=dir<0;
+            player.controlLeft=dir>0;
+        }
+        DiagLog.Write($"[survival-shore] feet={player.Bottom/16} vx={player.velocity.X} jump={player.controlJump}");
+    }
+
     internal static void ApplyLavaRedirect(Player player)
     {
         const int horizon = 45;
         bool navigating = RecedingNav.Active;
+        if (navigating && player.velocity.Y==0 && player.velocity.X!=0
+            && Collision.LavaCollision(player.position+new Vector2(player.velocity.X*6,0),player.width,player.height))
+            DiagLog.Write($"[shore-check] feet={player.Bottom/16} protection={player.lavaTime} grapple={player.grappling[0]} allowed={AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.Movement, delegated:true)} jump={player.controlJump} wet={player.wet}");
         if (!(navigating || AgentTools.AutonomyActive) || player.dead || player.lavaImmune || player.lavaTime > 0 || player.gravDir != 1
-            || player.velocity.Y <= 0 || player.mount.Active || player.grappling[0] >= 0
+            || player.velocity.Y < 0 || player.mount.Active || player.grappling[0] >= 0
             || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.Movement, delegated: true))
         { lavaRedirect = 0; return; }
+
+        if (player.velocity.Y==0)
+        {
+            lavaRedirect=0;
+            if (navigating) GuardShore(player);
+            return;
+        }
 
         if (!navigating && lavaRedirect == 0)
         {
@@ -77,6 +107,7 @@ public static class NavigationSurvival
                 player.width + 2 * horizontal, player.height + vertical)) return;
         }
 
+        int impactFrame=0;
         (bool Lava, bool Safe) Forecast(int direction)
         {
             var position = player.position;
@@ -97,7 +128,11 @@ public static class NavigationSurvival
                     if (player.waterWalk || player.waterWalk2)
                         movement = Collision.WaterCollision(position, movement, player.width, player.height, player.controlDown, false, player.waterWalk);
                     position += movement;
-                    if (Collision.LavaCollision(position, player.width, player.height)) return (true, false);
+                    if (Collision.LavaCollision(position, player.width, player.height))
+                    {
+                        impactFrame=frame+1;
+                        return (true, false);
+                    }
                     if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, position.X / 16, position.Y / 16,
                         player.width / 16f, player.height / 16f)) return (false, false);
                     if (movement.Y < velocity.Y)
@@ -110,10 +145,28 @@ public static class NavigationSurvival
         }
 
         int current = player.controlRight ? 1 : player.controlLeft ? -1 : 0;
+        if (navigating && player.wingsLogic>0 && player.wingTime>0 && !player.wet
+            && Forecast(current).Lava && impactFrame<=player.velocity.Y/.6f+4
+            && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,player.position.X/16,
+                player.position.Y/16-1,player.width/16f,player.height/16f+1))
+        {
+            if (player.controlDown || !player.controlJump)
+                DiagLog.Write($"[wing-brake] lava={impactFrame} vy={player.velocity.Y} feet={player.Bottom/16}");
+            player.controlDown=false;
+            player.controlJump=true;
+        }
         if (lavaRedirect == 0 || !Forecast(lavaRedirect).Safe)
         {
             lavaRedirect = 0;
             if (!Forecast(current).Lava) return;
+            if (navigating && player.wingsLogic>0 && player.wingTime>0 && !player.controlJump
+                && !player.wet && player.releaseJump && !player.controlDown
+                && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,player.position.X/16,
+                    player.position.Y/16-1,player.width/16f,player.height/16f+1))
+            {
+                player.controlJump=true;
+                DiagLog.Write($"[survival] action=lava_lift feet={player.Bottom/16} wing={player.wingTime}");
+            }
             int away = player.velocity.X > 0 ? -1 : 1;
             foreach (int direction in new[] { away, -away })
             {
@@ -225,6 +278,20 @@ public static class NavigationSurvival
             Reset(player);
         }
         if (player.velocity.Y * player.gravDir <= 0) return false;
+        if (RecedingNav.Active && player.gravDir==1 && player.velocity.Y>5
+            && !player.wet && !player.mount.Active && player.position.Y/16-player.fallStart>=20
+            && player.AnyExtraJumpUsable() && StateSpacePlanner.NextJumpDuration(player)>0)
+        {
+            var predicted=ProjectLanding(player,24);
+            if (predicted.Damage>0 && (predicted.Landed || predicted.Damage>=player.statLife))
+            {
+                bool jump=player.releaseJump;
+                DiagLog.Write($"[impact-reset] feet={player.Bottom/16} fall={player.fallStart} damage={predicted.Damage} ground={predicted.Landed} jump={jump}");
+                Interrupt(player,jump ? "extra_jump" : "release_jump");
+                player.controlJump=jump;
+                return true;
+            }
+        }
         int umbrella = -1;
         for (int slot = 0; slot < 50; slot++)
             if (player.inventory[slot].type is ItemID.Umbrella or ItemID.TragicUmbrella)

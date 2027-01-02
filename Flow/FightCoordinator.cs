@@ -302,7 +302,8 @@ namespace TerraBlind
                 {
                     if (frame > projectileHorizon && landed) break;
                     float desired = direction * Math.Max(p.maxRunSpeed, p.accRunSpeed);
-                    float acceleration = direction == 0 ? p.runSlowdown : p.runAcceleration;
+                    if (direction * velocity.X < -p.runSlowdown) velocity.X += direction * p.runSlowdown;
+                    float acceleration = direction == 0 ? p.runSlowdown * (velocity.Y == 0 ? 1 : .5f) : p.runAcceleration;
                     velocity.X += Math.Clamp(desired - velocity.X, -acceleration, acceleration);
                     if (hold > 0 && velocity.Y * p.gravDir < 0)
                     { velocity.Y = (-Player.jumpSpeed - p.jumpSpeedBoost) * p.gravDir; hold--; }
@@ -331,7 +332,9 @@ namespace TerraBlind
                     }
                     if (movement.Y != velocity.Y) velocity.Y = 0;
                     if (frame > projectileHorizon) continue;
-                    bool contact = Collision.HurtTiles(position - halfSize, p.width, p.height, p).type >= 0;
+                    var hit = Collision.HurtTiles(position - halfSize, p.width, p.height, p);
+                    bool contact = hit.type >= 0 && !(direction == currentDirection && jump == currentJump
+                        && RecedingNav.AcceptedFooting(p, hit));
                     if (contact && !clearingContact) return float.PositiveInfinity;
                     if (contact) score += (projectileHorizon + 1 - frame) * 1000;
                     else clearingContact = false;
@@ -389,7 +392,7 @@ namespace TerraBlind
             (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
             float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
             float baselineRisk = bestRisk;
-            var candidateRisks = !_evading && shots.Count > 0 && routeHit ? new List<string>() : null;
+            var candidateRisks = (!_evading && shots.Count > 0 && routeHit || DiagLog.Trace && !float.IsFinite(bestRisk)) ? new List<string>() : null;
             if (critical == null && RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
                 && (LegacyNativePrediction.HoldingAnchor || StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump))) return best;
             foreach (int direction in new[] { -1, 0, 1 })
@@ -400,8 +403,8 @@ namespace TerraBlind
                 candidateRisks?.Add($"{direction}/{jump}:{risk:0.##}");
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
-            if (best.Apply && candidateRisks != null)
-                DiagLog.Write($"[agent_evade_choice] baseline={currentDirection}/{currentJump}:{baselineRisk:0.##} selected={best.Direction}/{best.Jump}:{bestRisk:0.##} candidates={string.Join(',', candidateRisks)}");
+            if (candidateRisks != null && (best.Apply || !float.IsFinite(baselineRisk)))
+                DiagLog.Write($"[agent_evade_choice] pos={p.position} velocity={p.velocity} baseline={currentDirection}/{currentJump}:{baselineRisk:0.##} selected={best.Direction}/{best.Jump}:{bestRisk:0.##} candidates={string.Join(',', candidateRisks)}");
             return critical != null && float.IsFinite(bestRisk) ? (best.Direction, best.Jump, true) : best;
         }
 
@@ -653,6 +656,9 @@ namespace TerraBlind
             int weaponSlot = closeWeapon;
             bool delegatedBossInRange = false;
             NPC target = closeThreat ?? FindNearest(p, idle, out weaponSlot, out delegatedBossInRange);
+            if (idle && target != null && weaponSlot >= 0 && !p.inventory[weaponSlot].noMelee
+                && !RecedingNav.DefenseSwingSafe(p, p.inventory[weaponSlot]))
+                target = null;
             if (target != null) weaponSlot = CombatLoadout.ReadySlot(p, weaponSlot);
 
             if (target == null || weaponSlot < 0)

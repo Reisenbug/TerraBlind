@@ -56,6 +56,7 @@ namespace TerraBlind
 		public static bool IsSolid(int x, int y)
 		{
 			if (PhysicsSimulator.PreviewPlatform(x, y)) return true;
+			if (PhysicsSimulator.Excavated(x, y)) return false;
 			if (!InBounds(x, y)) return false;
 			var t = Main.tile[x, y];
 			return t.HasTile && Main.tileSolid[t.TileType];
@@ -86,6 +87,7 @@ namespace TerraBlind
 		public static bool IsGround(int x, int y)
 		{
 			if (PhysicsSimulator.PreviewPlatform(x, y)) return true;
+			if (PhysicsSimulator.Excavated(x, y)) return false;
 			if (!InBounds(x, y)) return false;
 			var t = Main.tile[x, y];
 			return t.HasTile && (Main.tileSolid[t.TileType] || Main.tileSolidTop[t.TileType]);

@@ -188,8 +188,8 @@ public class AgentContactEscape : ModSystem
         for (int distance = 8; distance <= 80; distance += 8)
         {
             var position = player.position + new Vector2(direction * distance, 0);
-            if (Collision.SolidCollision(position, player.width, player.height)
-                || Harmful(position, player, ignoreCurrentContact: true, includeTriggers: true)) return false;
+            if (Harmful(position, player, ignoreCurrentContact: true, includeTriggers: true)) return false;
+            if (Collision.SolidCollision(position, player.width, player.height)) return distance > 48;
             if (distance < 48) continue;
             bool floor = false;
             for (int drop = 0; drop <= 48; drop += 2)

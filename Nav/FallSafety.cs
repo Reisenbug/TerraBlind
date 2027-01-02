@@ -8,6 +8,51 @@ namespace TerraBlind;
 
 public static class FallSafety
 {
+    internal static bool UnstableSupport(float nextLeft,float bottom,int width,float vx,float vy,bool iceSkate)
+    {
+        bool ice=!iceSkate && vy>7f;
+        if (!ice && vy<=2f && Math.Abs(vx)<=2f) return false;
+        int row=(int)((bottom+1)/16f);
+        float left=nextLeft-vx;
+        bool touching=row*16<(int)bottom+1;
+        if (!ice && !touching) return false;
+        for (int x=(int)(nextLeft/16f);x<=(int)((nextLeft+width)/16f);x++)
+            for (int y=row;y<=row+(ice ? 1 : 0);y++)
+            {
+                if (!WorldGen.InWorld(x,y,1)) continue;
+                var tile=Main.tile[x,y];
+                if (!tile.HasUnactuatedTile) continue;
+                if (ice && tile.TileType==TileID.BreakableIce && !WorldGen.SolidTile(x,y-1)) return true;
+                if (touching && y==row && TileID.Sets.CrackedBricks[tile.TileType]
+                    && x*16<(int)left+width+1 && (x+1)*16>(int)left-1 && !WorldGen.SolidTile(x,y-1))
+                {
+                    bool Stable(int i) => WorldGen.InWorld(i,y,1) && WorldGen.SolidTileAllowBottomSlope(i,y)
+                        && !TileID.Sets.CrackedBricks[Main.tile[i,y].TileType];
+                    if (vy<1 && (Stable((int)(left/16)) || Stable((int)((left+width/2)/16))
+                        || Stable((int)((left+width)/16)))) continue;
+                    return true;
+                }
+            }
+        return false;
+    }
+
+    static bool UnstableSupport(Player player,Vector2 start,IReadOnlyList<PhysicsSimulator.ControlInput> frames)
+    {
+        float x=start.X,y=start.Y,vy=Vector2.DistanceSquared(start,player.position)<1 ? player.velocity.Y : 0;
+        for (int i=0;i<frames.Count;i++)
+        {
+            var frame=frames[i];
+            if (frame.Place && frame.Px==0 && frame.Py==0) continue;
+            float dy=frame.Py-y;
+            if (UnstableSupport(frame.Px,y+player.height,player.width,frame.Px-x,
+                dy>=0 ? Math.Max(dy,vy+player.gravity) : dy,player.iceSkate)) return true;
+            x=frame.Px;
+            vy=frame.Vy!=0 ? frame.Vy : dy;
+            y=frame.Py;
+        }
+        return false;
+    }
+
     public static bool Immune(Player player)
         => player.creativeGodMode || player.shimmering || player.mount.CanFly() || player.mount.Type == 1
             || !player.stoned && (player.noFallDmg || player.equippedWings != null
@@ -42,20 +87,24 @@ public static class FallSafety
     public static bool SafeTrajectory(Player player, Vector2 start, IReadOnlyList<PhysicsSimulator.ControlInput> frames)
         => SafeTrajectory(player, start, frames, out _);
 
-    internal static bool SafeTrajectory(Player player, Vector2 start, IReadOnlyList<PhysicsSimulator.ControlInput> frames, out int fallStart)
+    internal static bool SafeTrajectory(Player player, Vector2 start, IReadOnlyList<PhysicsSimulator.ControlInput> frames,
+        out int fallStart, bool allowMitigation=false)
     {
         fallStart = Vector2.DistanceSquared(start, player.position) < 1 && player.velocity.Y * player.gravDir > 0
             ? player.fallStart : (int)(start.Y / 16);
+        if (UnstableSupport(player,start,frames)) return false;
         if (Immune(player)) return true;
         for (int i = 0; i < frames.Count; i++)
         {
             var frame = frames[i];
             var position = new Vector2(frame.Px, frame.Py);
-            if (frame.Vy == 0 && LandingDamage(player, position, fallStart) > 0) return false;
+            if (frame.Vy == 0 && LandingDamage(player, position, fallStart) > 0)
+                return allowMitigation && NavigationSurvival.CanMitigateFall(player);
             fallStart = ResetDistance(player, position, fallStart, frame.Vy, i + 1);
         }
         return frames.Count == 0 || LandingDamage(player,
-            new Vector2(frames[^1].Px, frames[^1].Py), fallStart) == 0;
+            new Vector2(frames[^1].Px, frames[^1].Py), fallStart) == 0
+            || allowMitigation && NavigationSurvival.CanMitigateFall(player);
     }
 
     internal static bool LethalWithoutPlacement(Player player, List<PhysicsSimulator.ControlInput> frames)

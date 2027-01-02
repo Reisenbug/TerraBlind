@@ -13,6 +13,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--role", choices=("agent", "navigation"), default="agent")
     parser.add_argument("--world", type=Path, required=True, help="World .wld file copied into the disposable save")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--behavior", action="store_true", help="Saved JS combat, live Jev judgment, loot and original-goal continuation")
@@ -39,10 +40,10 @@ def main():
         parser.error(f"World file not found: {source}")
     engine_dir = Path(__file__).resolve().parent
     dev_client = engine_dir.parents[2] / "scripts/dev_client.py"
-    build_info = subprocess.check_output([sys.executable, str(dev_client), "info", "--role", "agent"], text=True)
+    build_info = subprocess.check_output([sys.executable, str(dev_client), "info", "--role", args.role], text=True)
     artifact = Path(json.loads(build_info)["artifact"])
     if not artifact.is_file():
-        parser.error(f"Built mod not found: {artifact}\nBuild this checkout with: python3 scripts/dev_client.py build --role agent")
+        parser.error(f"Built mod not found: {artifact}\nBuild this checkout with: python3 scripts/dev_client.py build --role {args.role}")
 
     root = Path("/tmp") / ("terrablind-agent-engine-" + str(time.time_ns()))
     (root / "Mods").mkdir(parents=True)
@@ -66,12 +67,17 @@ def main():
         config.chmod(0o600)
     for name in ("config.json", "input profiles.json"):
         shutil.copy2(user / name, root / name)
+    if args.control and (os.getenv("TB_NAV_EQUIPMENT_CHECK") == "1" or os.getenv("TB_UNATTENDED_TRIAL") == "1"):
+        settings = root / "config.json"
+        config = dict(json.loads(settings.read_text()), LightingMode=1, FrameSkipMode=1,
+                      ResourcePacks=[], DisplayWidth=1280, DisplayHeight=720, Fullscreen=False)
+        settings.write_text(json.dumps(config))
     enabled = ["TerraBlind", "Engine"]
     for path in filter(None, os.environ.get("TB_TRIAL_MODS", "").split(os.pathsep)):
         mod = Path(path)
         shutil.copy2(mod, root / "Mods" / mod.name)
         enabled.append(mod.stem)
-    if len(enabled) > 2 and source.with_suffix(".twld").exists():
+    if any(mod != "TickLab" for mod in enabled[2:]) and source.with_suffix(".twld").exists():
         shutil.copy2(source.with_suffix(".twld"), root / "Worlds/Checks.twld")
     (root / "Mods/enabled.json").write_text(json.dumps(enabled))
     project = engine_dir / "AgentChecks.csproj"

@@ -7,19 +7,29 @@ namespace TerraBlind
     public static class PhysicsSimulator
     {
         [System.ThreadStatic] static HashSet<(int x, int y)> previewPlatforms;
+        [System.ThreadStatic] static HashSet<(int x, int y)> previewExcavations;
+        internal static bool Excavated(int x, int y) => previewExcavations?.Contains((x, y)) == true;
+        internal static bool HasExcavations => previewExcavations != null;
         public static bool PreviewPlatform(int x, int y) => previewPlatforms?.Contains((x, y)) == true;
         public static bool HasPreviewPlatforms => previewPlatforms?.Count > 0;
 
         public sealed class PlatformPreview : System.IDisposable
         {
             readonly HashSet<(int x, int y)> previous;
-            public PlatformPreview(IEnumerable<(int x, int y)> tiles)
+            readonly HashSet<(int x, int y)> previousExcavations;
+            public PlatformPreview(IEnumerable<(int x, int y)> tiles, HashSet<(int x, int y)> excavations = null)
             {
+                previousExcavations = previewExcavations;
+                if (excavations != null) previewExcavations = excavations;
                 previous = previewPlatforms;
                 previewPlatforms = previous == null ? new() : new(previous);
                 if (tiles != null) previewPlatforms.UnionWith(tiles);
             }
-            public void Dispose() => previewPlatforms = previous;
+            public void Dispose()
+            {
+                previewPlatforms = previous;
+                previewExcavations = previousExcavations;
+            }
         }
 
         public const float MaxRunSpeed = 3.0f;
@@ -38,10 +48,25 @@ namespace TerraBlind
 
         sealed class BakedMovement
         {
+            internal readonly Dictionary<float,(float second,float held)> launches=new();
+            internal float launch, second;
+            internal float DryJump;
+            internal int DryHold;
             internal uint Tick;
-            internal float MaxRun, AccRunSpeed, AccRun;
+            internal float MaxRun, AccRunSpeed, AccRun, RunSlowdown;
+            internal bool IceSkate;
         }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Player, BakedMovement> movement = new();
+
+        internal static void ResetLaunches(Player p)
+        {
+            if (!movement.TryGetValue(p,out var speed)) return;
+            lock (speed)
+            {
+                speed.launches.Clear();
+                speed.launch=speed.second=0;
+            }
+        }
 
         // BAKED speed fields, captured at PostUpdate. Vanilla resets maxRunSpeed=3 every frame (ResetEffects), then
         // multiplies moveSpeed in LATE in the update (Player.cs 1.4.5.4 L25491: runAcceleration *= moveSpeed;
@@ -57,6 +82,28 @@ namespace TerraBlind
                 speed.MaxRun = p.maxRunSpeed;
                 speed.AccRunSpeed = p.accRunSpeed;
                 speed.AccRun = p.runAcceleration;
+                speed.RunSlowdown = p.runSlowdown;
+                speed.IceSkate = p.iceSkate;
+                if (!p.wet && !p.mount.Active && p.gravDir == 1)
+                {
+                    speed.DryJump = Player.jumpSpeed;
+                    speed.DryHold = Player.jumpHeight + 1;
+                    if (p.controlJump && p.velocity.Y<0 && p.jump>0)
+                    {
+                        int elapsed=Player.jumpHeight-p.jump;
+                        if (elapsed==0) { speed.launch=Player.jumpSpeed; speed.second=0; }
+                        if (elapsed==1) speed.second=Player.jumpSpeed;
+                        if (elapsed==2 && speed.launch>0 && speed.second>0)
+                        {
+                            var transition=(speed.second,Player.jumpSpeed);
+                            if (!speed.launches.TryGetValue(speed.launch,out var old) || old!=transition)
+                                DiagLog.Write($"MPC_LEARN lift={speed.launch} second={speed.second} held={Player.jumpSpeed}");
+                            speed.launches[speed.launch]=transition;
+                        }
+                    }
+                    else speed.launch=0;
+                }
+                else speed.DryJump = 0;
                 speed.Tick = Main.GameUpdateCount;
             }
         }
@@ -69,11 +116,15 @@ namespace TerraBlind
             public float HoldVY => -JumpSpeed;
 
             internal bool TrackLiquid;
+            internal float SecondLift, HeldLift;
+            internal float DryJump;
+            internal int DryHold;
+            internal bool IceSkate;
 
             public static Params FromPlayer(Player p)
             {
                 var result = new Params { MaxRun = p.maxRunSpeed, AccRunSpeed = p.accRunSpeed,
-                    AccRun = p.runAcceleration, RunSlowdown = 0.2f, TrackLiquid = true };
+                    AccRun = p.runAcceleration, RunSlowdown = p.runSlowdown, TrackLiquid = true, IceSkate = p.iceSkate };
                 if (movement.TryGetValue(p, out var speed))
                 {
                     lock (speed)
@@ -83,11 +134,27 @@ namespace TerraBlind
                             result.MaxRun = speed.MaxRun;
                             result.AccRunSpeed = speed.AccRunSpeed;
                             result.AccRun = speed.AccRun;
+                            result.RunSlowdown = speed.RunSlowdown;
+                            result.IceSkate = speed.IceSkate;
+                            result.DryJump = speed.DryJump;
+                            result.DryHold = speed.DryHold;
+                            if (speed.launches.TryGetValue(p.jump>0 && speed.launch>0 ? speed.launch : speed.DryJump,out var lift))
+                                (result.SecondLift,result.HeldLift)=lift;
                         }
                     }
                 }
                 result.SetMedium(p.wet && !p.merman, p.honeyWet);
                 return result;
+            }
+
+            public int LandingSteer(float dx, float vx, float tolerance = 1f)
+            {
+                float speed = System.MathF.Abs(vx);
+                if (System.MathF.Abs(dx) < tolerance && speed <= System.MathF.Max(AccRun, RunSlowdown)) return 0;
+                float braking = AccRun + RunSlowdown;
+                if (braking > 0 && vx * dx > 0 && System.MathF.Abs(dx) <= speed * (speed / (2 * braking) + .5f) + tolerance)
+                    return -System.Math.Sign(vx);
+                return System.Math.Sign(dx);
             }
 
             internal void SetMedium(bool wet, bool honey)
@@ -96,8 +163,8 @@ namespace TerraBlind
                 bool water = wet && !honey;
                 Gravity = honey ? 0.1f : water ? 0.2f : 0.4f;
                 MaxFall = honey ? 3f : water ? 5f : 10f;
-                JumpSpeed = water ? 6.01f : 5.01f;
-                JumpHeight = water ? 30 : 15;
+                JumpSpeed = water ? 6.01f : DryJump > 0 && !honey ? DryJump : 5.01f;
+                JumpHeight = water ? 30 : DryJump > 0 && !honey ? DryHold : 15;
             }
 
             public static readonly Params Default = new Params
@@ -112,6 +179,7 @@ namespace TerraBlind
         {
             public float Px, Py, Vx, Vy;
             public bool Grounded;
+            internal bool UnstableSupport;
             public int JumpFramesLeft;
             public int JumpHStart; // hold-frame cap of the medium the jump STARTED in (water=30, air=15)
             public bool WasWet;    // medium last frame, to detect the water-surface crossing
@@ -245,7 +313,9 @@ namespace TerraBlind
                 }
                 else
                 {
-                    vy = -ph.JumpSpeed;
+                    float predicted=jumpHStart-jfl==1 ? ph.SecondLift : ph.HeldLift;
+                    vy = -(predicted>0 && !wetNow && jumpHStart==ph.DryHold && ph.JumpSpeed==ph.DryJump
+                        ? predicted : ph.JumpSpeed);
                     jfl--;
                 }
             }
@@ -255,6 +325,7 @@ namespace TerraBlind
             }
             // step 2, gravity block: applied every frame (hold's -jumpSpeed + gravity = -4.61 net for bare player).
             vy = System.Math.Min(vy + ph.Gravity, ph.MaxFall);
+            bool unstable=s.UnstableSupport || FallSafety.UnstableSupport(s.Px+vx,s.Py+PlayerH,PlayerW,vx,vy,ph.IceSkate);
 
             // vanilla StickyMovement (Update L27137: after gravity, BEFORE the move): a honey block touching the
             // hitbox clamps and damps velocity every frame, vx to ±1 then ×0.85 (|vx|>0.75) / ×0.6, vy ≤1 / ≥, 5
@@ -335,11 +406,23 @@ namespace TerraBlind
             // game keeps the clipped fall residual on the landing frame (vy≠0); zeroing here lands one frame
             // early → +0.1px/seam drift. next frame's gravity re-clips it to ~0.
             bool hitFloor = vel.Y > 0f && vyClipped;
+            if (hitFloor && HasExcavations)
+            {
+                int row = (int)((ny + PlayerH) / 16f);
+                var (left, right) = Predicates.BodyCols(nx, PlayerW);
+                bool removed = false, supported = false;
+                for (int x = left; x <= right; x++)
+                {
+                    removed |= Excavated(x, row);
+                    supported |= Predicates.IsGround(x, row);
+                }
+                unstable |= removed && !supported;
+            }
             vy = result.Y;
 
             vx = result.X;
 
-            return new State { Px = nx, Py = ny, Vx = vx, Vy = vy, Grounded = hitFloor, JumpFramesLeft = jfl, JumpHStart = jfl > 0 ? jumpHStart : 0, WasWet = wetNow };
+            return new State { Px = nx, Py = ny, Vx = vx, Vy = vy, Grounded = hitFloor && !unstable, UnstableSupport=unstable, JumpFramesLeft = jfl, JumpHStart = jfl > 0 ? jumpHStart : 0, WasWet = wetNow };
         }
 
         // vanilla Collision.StickyTiles honey-block test (L3447-3467): un-sloped honey block (half-brick allowed),
@@ -388,7 +471,9 @@ namespace TerraBlind
                 };
                 float preVy = s.Vy;
                 s = Step(s, input, ph, out bool vxClipped, out bool vyClipped);
+                if (s.UnstableSupport) break;
                 input.Px = s.Px; input.Py = s.Py;
+                input.Vx = s.Vx; input.Vy = s.Vy;
                 if (s.Py < minPy) minPy = s.Py;
                 if (preVy < 0f)
                 {
@@ -427,6 +512,9 @@ namespace TerraBlind
             {
                 var input = new ControlInput { Right = dirSign > 0, Left = dirSign < 0 };
                 s = Step(s, input, ph);
+                if (s.UnstableSupport) break;
+                input.Px = s.Px; input.Py = s.Py;
+                input.Vx = s.Vx; input.Vy = s.Vy;
                 frames.Add(input);
 
                 if (f > 0 && s.Grounded)
