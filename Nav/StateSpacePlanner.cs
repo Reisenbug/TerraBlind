@@ -2331,7 +2331,9 @@ namespace TerraBlind
                     input.Vx = s.Vx; input.Vy = s.Vy;
                     frames.Add(input);
                     float feet = s.Py + PhysicsSimulator.PlayerH;
-                    if (s.Grounded && dir * (s.Px - standPxTarget) >= 0 && MathF.Abs(s.Vx) < 0.1f
+                    bool againstWall = s.Px == before.Px && s.Vx == 0 && dir * (s.Px - cur.Px) > 0
+                        && RawCell(s.Px, s.Py).cx == placeCx;
+                    if (s.Grounded && (dir * (s.Px - standPxTarget) >= 0 || againstWall) && MathF.Abs(s.Vx) < 0.1f
                         && MathF.Abs(feet - placeCy * 16f) < 0.1f
                         && s.Px < (placeCx + 1) * 16f && s.Px + PhysicsSimulator.PlayerW > placeCx * 16f)
                     {

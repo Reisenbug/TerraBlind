@@ -223,7 +223,7 @@ namespace TerraBlind
             int sx, int sy, (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, int flightRange)
         {
             if (!OnMainThread || !HostedBot.IsActor || Main.ActiveWorldFileData == null || !CanShareInitialField()
-                || ReuseField(gx, gy, miningTool, dry, preferOpenSurface, flightRange) != null) return null;
+                || ReuseField(gx, gy, (sx, sy), miningTool, dry, preferOpenSurface, flightRange) != null) return null;
             ExpireInitialFields();
             initialFieldWorld = Main.ActiveWorldFileData;
             initialFieldTick = Main.GameUpdateCount;
@@ -275,17 +275,18 @@ namespace TerraBlind
             CancellationToken cancellation = default, int? flightRange = null)
         {
             int range = flightRange ?? CurrentFlightRange();
-            return ReuseField(gx, gy, miningTool, dry, preferOpenSurface, range)
+            return ReuseField(gx, gy, (sx, sy), miningTool, dry, preferOpenSurface, range)
                 ?? StoreInitialField(gx, gy, BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface,
                     range, cancellation: cancellation));
         }
 
-        static Dictionary<(int, int), int> ReuseField(int gx, int gy,
+        static Dictionary<(int, int), int> ReuseField(int gx, int gy, (int, int) start,
             (int power, float swingFrames)? miningTool, bool dry, bool preferOpenSurface, int flightRange)
         {
             RefreshControlRevision();
             bool Matches(Dictionary<(int, int), int> candidate) => candidate is CostField priced
-                && priced.Dry == dry && priced.FlightRange == flightRange && (miningTool == null || priced.MiningTool == miningTool.Value
+                && priced.ContainsKey(start) && priced.Dry == dry && priced.FlightRange == flightRange
+                && (miningTool == null || priced.MiningTool == miningTool.Value
                     || preferOpenSurface && priced.OpenSurface);
             if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
             if (_prevGoal == (gx, gy) && Matches(_prevField))
@@ -893,6 +894,9 @@ namespace TerraBlind
                 if (cut>0 && cy<=ny && (NavigationHazards.ReleasesFallingBlock(cx,cy-2)
                     || NavigationHazards.ReleasesFallingBlock(cx-1,cy-2))) return Impassable;
                 int travel=horizontal || cy<ny ? 4 : MoveDown;
+                if (horizontal && flightRange == 0 && cellCost.digFrames == 0
+                    && (cellKind ?? CellKind.Of(cx, cy)) is Cell.Build or Cell.Pillar)
+                    travel += System.Math.Min(JPlaceUp, AirCost(cx, cy, cx - nx));
                 return travel+cut+cellCost.hazard+MediumExtra(cx,cy);
             }
             bool wall = cellCost.digFrames > 0;

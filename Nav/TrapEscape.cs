@@ -31,6 +31,7 @@ namespace TerraBlind
             public float _startPy;
             public float _startVx;
             public long _searchStartedAt;
+            public uint SearchStartTick;
             public bool _holdingAnchor;
             public readonly HashSet<(int, int)> heldAnchors = new();
             public (int x, int y) _reqAt;
@@ -94,13 +95,16 @@ namespace TerraBlind
             _generation++;
         }
 
+        static bool WithinAnchorBudget => Main.GameUpdateCount - BotState.SearchStartTick < 90
+            && System.Diagnostics.Stopwatch.GetElapsedTime(_searchStartedAt).TotalSeconds < 1.5;
+
         internal static bool WaitingAtAnchor(Player player)
         {
             if (!Busy || !_holdingAnchor) return false;
             if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || player.suffocating || player.lavaWet
                 || System.MathF.Abs(player.position.X - _startPx) > .01f
                 || System.MathF.Abs(player.position.Y - _startPy) > .01f
-                || System.Diagnostics.Stopwatch.GetElapsedTime(_searchStartedAt).TotalSeconds >= 1.5)
+                || !WithinAnchorBudget)
             { _holdingAnchor = false; return false; }
             if (heldAnchors.Add(_reqAt)) DiagLog.Write($"[escape] holding search anchor {_reqAt}");
             return true;
@@ -119,7 +123,7 @@ namespace TerraBlind
             if (_searchGeneration == _generation && search.IsCompletedSuccessfully && search.Result.Found
                 && p.velocity.Y != 0f && p.velocity.X == _startVx
                 && p.position.X == _startPx && p.position.Y == _startPy
-                && System.Diagnostics.Stopwatch.GetElapsedTime(_searchStartedAt).TotalSeconds < 1.5)
+                && WithinAnchorBudget)
             {
                 DiagLog.Trc($"[escape] awaiting settled launch at={_reqAt} vy={p.velocity.Y}");
                 return false;
@@ -219,6 +223,7 @@ namespace TerraBlind
             var start = (p.position.X, p.position.Y, p.velocity.X);
             (_startPx, _startPy, _startVx) = start;
             _searchStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            BotState.SearchStartTick = Main.GameUpdateCount;
             _holdingAnchor = !preferLocalExit && p.velocity == Microsoft.Xna.Framework.Vector2.Zero && !heldAnchors.Contains(_reqAt);
             _searchGeneration = _generation;
             _searchCancellation = new System.Threading.CancellationTokenSource();

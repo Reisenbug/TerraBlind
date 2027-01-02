@@ -573,6 +573,12 @@ public sealed class ControlTrial : ModSystem
         });
         var walking = await ReadField();
         Check(bot.wingsLogic == 0 && !ReferenceEquals(flying, walking), "wing field survived unequip");
+        var start = await OnMain(() => ((int)(bot.Center.X / 16), (int)(bot.Bottom.Y / 16) - 1));
+        Check(walking.Remove(start), "walking field missing the grounded start");
+        var refreshed = await ReadField();
+        Check(refreshed.ContainsKey(start) && !ReferenceEquals(walking, refreshed),
+            "reused a partial navigation field that did not cover the current start");
+        Console.WriteLine($"NAV_COVERAGE start={start} rebuilt=true");
     }
 
     async Task CheckMiningInput()

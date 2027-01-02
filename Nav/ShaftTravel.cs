@@ -9,7 +9,7 @@ internal sealed class ShaftTravel
 {
     readonly HashSet<(int,int)> attempts = new();
     uint last;
-    float startY;
+    float startY, peak;
     int rise;
     Point platform;
     int hovering;
@@ -125,6 +125,12 @@ internal sealed class ShaftTravel
             var cell = StateSpacePlanner.StandCell(p.position.X,p.position.Y);
             if (readyRise==0 && attempts.Contains(cell) || !field.TryGetValue(cell,out int cost)) return false;
             var path = MazeWand.TraceFrom(field,cell.cx,cell.cy,gx,gy,maxSteps:24);
+            int reach = int.MaxValue;
+            if (last + 1 == Main.GameUpdateCount && rise > 0 && peak < rise * 16 && startY - p.Bottom.Y < 5 * 16)
+            {
+                reach = (int)(peak / 16);
+                DiagLog.Write($"[shaft] missed rise={rise} peak={peak / 16:0.##} gained={(startY - p.Bottom.Y) / 16:0.##}");
+            }
             rise=readyRise;
             if (rise==0 && gy<cell.cy-5 && path.Exists(v=>v.Item2<=cell.cy-5))
             {
@@ -134,7 +140,7 @@ internal sealed class ShaftTravel
                 {
                     float x=col*16-p.width/2f;
                     if (!VanillaContactRegion.ConnectedSupport(p.position,new Vector2(x,p.position.Y),p.width,p.height)) continue;
-                    for (int height=1;height<=Math.Min(22,cell.cy-gy);height++)
+                    for (int height=1;height<=Math.Min(reach,Math.Min(22,cell.cy-gy));height++)
                     {
                         var pos=new Vector2(x,p.position.Y-height*16);
                         if (!VanillaContactRegion.SafeBody(pos,p.width,p.height)
@@ -164,7 +170,7 @@ internal sealed class ShaftTravel
             {
                 if (Math.Abs(x-cell.cx)>3 || y>cell.cy+1) break;
                 int height=cell.cy-y;
-                if (height<=rise || !field.TryGetValue((cell.cx,y),out int h) || h>=cost) continue;
+                if (height>reach || height<=rise || !field.TryGetValue((cell.cx,y),out int h) || h>=cost) continue;
                 if (!VanillaContactRegion.SafeBody(p.position-new Vector2(0,height*16),p.width,p.height+height*16)) break;
                 if (!MazeWand.PlatformAnchor(cell.cx,y+1)) continue;
                 rise=height;
@@ -180,6 +186,7 @@ internal sealed class ShaftTravel
             platform=default;
             hovering=0;
             startY=p.Bottom.Y;
+            peak=0;
             DiagLog.Write($"[shaft] launch={p.Bottom/16} rise={rise}");
             if (PathVisSystem.Enabled)
                 PathVisSystem.SetSSPath(new(){(p.Bottom.X,startY,true),(p.Bottom.X,startY-rise*16,false)},new(),p.Bottom.X,startY-rise*16,ttlFrames:40);
@@ -187,6 +194,7 @@ internal sealed class ShaftTravel
         else if (rise==0 || last+1!=Main.GameUpdateCount || p.Bottom.Y>=startY) return false;
 
         float climbed=startY-p.Bottom.Y;
+        peak=Math.Max(peak,climbed);
         float coast=p.velocity.Y<0 ? p.velocity.Y*p.velocity.Y/(2*p.gravity) : 0;
         p.controlJump=grounded || p.jump>0 && climbed+coast<rise*16;
         if (!grounded && p.jump==0 && p.releaseJump && p.AnyExtraJumpUsable()
